@@ -77,6 +77,28 @@ struct _FilterXAtomicFrame
   gint error_count;
 };
 
+/*
+ * FilterXEvalContinuation: a point to resume evaluation at later, e.g.
+ * once a function call within a statement (like aggregate()) decides that
+ * a delayed continuation is needed.
+ *
+ * Each statement of a compound has one, owned by the compound: it lives as
+ * long as the expression tree does, so a pointer to it can be kept.
+ * Resuming re-enters parent_compound at statement_index, then continues
+ * each enclosing compound after the statement holding the inner one,
+ * following outer, until the top level (outer == NULL) is done.
+ *
+ * Without parent_compound, statement_expr is evaluated on its own.
+ */
+typedef struct _FilterXEvalContinuation FilterXEvalContinuation;
+struct _FilterXEvalContinuation
+{
+  FilterXExpr *statement_expr;
+  FilterXExpr *parent_compound;
+  gsize statement_index;
+  const FilterXEvalContinuation *outer;
+};
+
 typedef struct _FilterXEvalContext FilterXEvalContext;
 struct _FilterXEvalContext
 {
@@ -107,6 +129,8 @@ struct _FilterXEvalContext
   GArray *failure_info;
   gint weak_refs_offset;
   FilterXEnvironment *env;
+  /* NOTE: Only meaningful while this context is active during compilation */
+  const FilterXEvalContinuation *continuation;
 
   /* NOTE: this must be the last member: the functions beginning a context only
    * zero the members before it, a slot is initialized when an error is
@@ -148,6 +172,16 @@ filterx_eval_set_context(FilterXEvalContext *context)
 #endif
 
 FilterXScope *filterx_eval_get_scope(void);
+
+/* the continuation of the statement being initialized: valid as long as
+ * the expression tree is, see FilterXEvalContinuation */
+static inline const FilterXEvalContinuation *
+filterx_eval_get_continuation(void)
+{
+  FilterXEvalContext *context = filterx_eval_get_context();
+  return context ? context->continuation : NULL;
+}
+
 void filterx_eval_update_error_location_from_expr(FilterXExpr *expr);
 void filterx_eval_push_error(const gchar *message, FilterXObject *object);
 void filterx_eval_push_falsy_error(const gchar *message, FilterXObject *object);

@@ -264,6 +264,7 @@ static void
 _build_switch_table(FilterXSwitch *self, GList *body)
 {
   self->body = filterx_compound_expr_new(FALSE);
+  filterx_compound_expr_set_break_target(self->body);
   for (GList *l = body; l; l = l->next)
     {
       FilterXExpr *expr = (FilterXExpr *) l->data;
