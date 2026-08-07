@@ -37,6 +37,10 @@ typedef struct _FilterXCompoundExpr
   FilterXExprList exprs;
   /* whether this is a statement expression */
   gboolean return_value_of_last_expr;
+  /* a break stops here: the body of a switch */
+  gboolean break_target;
+  /* one per statement, see _init_child_with_own_continuation() */
+  FilterXEvalContinuation *continuations;
 } FilterXCompoundExpr;
 
 FILTERX_EXPR_DEFINE_TYPE(compound);
@@ -181,6 +185,22 @@ filterx_compound_expr_eval_ext(FilterXExpr *s, gsize start_index)
   return _eval_compound_start(self, start_index);
 }
 
+void
+filterx_compound_expr_set_break_target(FilterXExpr *s)
+{
+  FilterXCompoundExpr *self = (FilterXCompoundExpr *) s;
+
+  self->break_target = TRUE;
+}
+
+gboolean
+filterx_compound_expr_is_break_target(FilterXExpr *s)
+{
+  FilterXCompoundExpr *self = (FilterXCompoundExpr *) s;
+
+  return self->break_target;
+}
+
 static gboolean
 _init(FilterXExpr *s, GlobalConfig *cfg)
 {
@@ -196,6 +216,7 @@ _free(FilterXExpr *s)
   FilterXCompoundExpr *self = (FilterXCompoundExpr *) s;
 
   filterx_expr_list_clear(&self->exprs);
+  g_free(self->continuations);
   filterx_expr_free_method(s);
 }
 
@@ -246,6 +267,52 @@ _compound_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 
   gpointer args[] =  { s, f, user_data };
   return filterx_expr_list_foreach_ref(&self->exprs, _expr_walk_cb, args);
+}
+
+/*
+ * Give each of our own statements a FilterXEvalContinuation of their own,
+ * with parent_compound = s, so that resuming it later re-enters us at the
+ * right index (via filterx_compound_expr_eval_ext()) instead of just
+ * re-running the statement in isolation.  The continuation of the
+ * statement we are nested in becomes outer, so that the enclosing
+ * compounds continue too.  The index is looked up here (once, at init
+ * time) rather than at resume time, since resuming isn't rare enough to
+ * justify a scan on that path.
+ *
+ * The continuations live in an array of ours, so they remain valid as long
+ * as we do.
+ */
+static gboolean
+_init_child_with_own_continuation(FilterXExpr *s, FilterXExpr *child, GlobalConfig *cfg)
+{
+  FilterXCompoundExpr *self = (FilterXCompoundExpr *) s;
+  FilterXEvalContext *compile_context = filterx_eval_get_context();
+
+  /* no context, no continuation to track (e.g. a bare init in a test) */
+  if (!compile_context)
+    return filterx_expr_init(child, cfg);
+
+  const FilterXEvalContinuation *outer_continuation = compile_context->continuation;
+
+  if (!self->continuations)
+    self->continuations = g_new0(FilterXEvalContinuation, filterx_expr_list_get_length(&self->exprs));
+
+  gsize statement_index = filterx_expr_list_index_of(&self->exprs, child);
+  FilterXEvalContinuation *continuation = &self->continuations[statement_index];
+
+  *continuation = (FilterXEvalContinuation)
+  {
+    .statement_expr = child,
+    .parent_compound = s,
+    .statement_index = statement_index,
+    .outer = outer_continuation,
+  };
+  compile_context->continuation = continuation;
+
+  gboolean ok = filterx_expr_init(child, cfg);
+
+  compile_context->continuation = outer_continuation;
+  return ok;
 }
 
 #if SYSLOG_NG_ENABLE_JIT
@@ -420,6 +487,7 @@ filterx_compound_expr_new(gboolean return_value_of_last_expr)
   self->super.eval = _eval_compound;
   self->super.init = _init;
   self->super.walk_children = _compound_walk;
+  self->super.init_child = _init_child_with_own_continuation;
   self->super.free_fn = _free;
 #if SYSLOG_NG_ENABLE_JIT
   self->super.infer_types = _compound_infer_types;
