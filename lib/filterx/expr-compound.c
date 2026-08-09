@@ -185,6 +185,37 @@ filterx_compound_expr_eval_ext(FilterXExpr *s, gsize start_index)
   return _eval_compound_start(self, start_index);
 }
 
+/*
+ * Continue after the statement at @index, as if it had just been evaluated
+ * to @statement_result (consumed): used to resume a continuation, once the
+ * compound nested in that statement is done.
+ */
+FilterXObject *
+filterx_compound_expr_continue_after(FilterXExpr *s, gsize index, FilterXObject *statement_result)
+{
+  FilterXCompoundExpr *self = (FilterXCompoundExpr *) s;
+  FilterXEvalContext *context = filterx_eval_get_context();
+
+  FilterXExpr *expr = filterx_expr_list_index_fast(&self->exprs, index);
+  if (!_process_expr_result(expr, statement_result))
+    {
+      filterx_object_unref(statement_result);
+      return NULL;
+    }
+
+  if (_is_control_modifier_set(context))
+    {
+      filterx_object_unref(statement_result);
+      return _process_compound_result(self, TRUE, NULL);
+    }
+
+  if (index + 1 >= filterx_expr_list_get_length(&self->exprs))
+    return _process_compound_result(self, TRUE, statement_result);
+
+  filterx_object_unref(statement_result);
+  return _eval_compound_start(self, index + 1);
+}
+
 void
 filterx_compound_expr_set_break_target(FilterXExpr *s)
 {

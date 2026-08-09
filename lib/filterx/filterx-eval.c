@@ -23,6 +23,7 @@
 #include "filterx/filterx-error.h"
 #include "filterx/filterx-expr.h"
 #include "filterx/filterx-config.h"
+#include "filterx/expr-compound.h"
 #include "filterx/filterx-stashed-object.h"
 #include "filterx/filterx-ref.h"
 #include "logpipe.h"
@@ -340,16 +341,12 @@ _clear_failure_info(GArray *failure_info)
   g_array_set_size(failure_info, 0);
 }
 
-FilterXEvalResult
-filterx_eval_exec(FilterXEvalContext *context, FilterXExpr *expr, FilterXJITExecFunc jit_exec)
+/* turn the value of a block (@expr) into the result of an evaluation,
+ * consumes @res */
+static FilterXEvalResult
+_finish_eval(FilterXEvalContext *context, FilterXExpr *expr, FilterXObject *res)
 {
   FilterXEvalResult result = FXE_FAILURE;
-
-  FilterXObject *res = NULL;
-  if (jit_exec)
-    res = jit_exec(context);
-  else
-    res = filterx_expr_eval(expr);
 
   if (!res)
     {
@@ -386,6 +383,73 @@ exit:
   filterx_object_unref(res);
   filterx_scope_set_dirty(context->scope);
   return result;
+}
+
+FilterXEvalResult
+filterx_eval_exec(FilterXEvalContext *context, FilterXExpr *expr, FilterXJITExecFunc jit_exec)
+{
+  FilterXObject *res = NULL;
+  if (jit_exec)
+    res = jit_exec(context);
+  else
+    res = filterx_expr_eval(expr);
+
+  return _finish_eval(context, expr, res);
+}
+
+/* re-enter the innermost compound, then continue each enclosing one after
+ * the statement the inner one is nested in */
+static FilterXObject *
+_resume_frames(FilterXEvalContext *context, const FilterXEvalContinuation *frame)
+{
+  if (!frame->parent_compound)
+    return filterx_expr_eval(frame->statement_expr);
+
+  FilterXObject *res = filterx_compound_expr_eval_ext(frame->parent_compound, frame->statement_index);
+  for (; res && frame->outer; frame = frame->outer)
+    {
+      /* the body of a switch is done: a break ends there, see expr-switch.c */
+      if (context->eval_control_modifier == FXC_BREAK && filterx_compound_expr_is_break_target(frame->parent_compound))
+        context->eval_control_modifier = FXC_UNSET;
+
+      res = filterx_compound_expr_continue_after(frame->outer->parent_compound, frame->outer->statement_index, res);
+    }
+  return res;
+}
+
+/* the block a continuation belongs to, the equivalent of the block passed
+ * to filterx_eval_exec() */
+static FilterXExpr *
+_continuation_block(const FilterXEvalContinuation *frame)
+{
+  while (frame->outer)
+    frame = frame->outer;
+  return frame->parent_compound ? frame->parent_compound : frame->statement_expr;
+}
+
+/*
+ * Resume evaluation in @context (the active one) at @continuation, with
+ * @resume_value handed to whoever takes it (filterx_eval_take_resume_value()).
+ * The result is the same as that of a filterx_eval_exec() of the whole
+ * block would be.
+ */
+FilterXEvalResult
+filterx_eval_resume_continuation(FilterXEvalContext *context, const FilterXEvalContinuation *continuation,
+                                 FilterXObject *resume_value)
+{
+  g_assert(context == filterx_eval_get_context());
+
+  context->eval_control_modifier = FXC_UNSET;
+  context->resume_value = filterx_object_ref(resume_value);
+
+  FilterXObject *res = _resume_frames(context, continuation);
+
+  /* whoever the continuation resumed into was supposed to consume this via
+   * filterx_eval_take_resume_value(); if it's still here, nothing did */
+  filterx_object_unref(context->resume_value);
+  context->resume_value = NULL;
+
+  return _finish_eval(context, _continuation_block(continuation), res);
 }
 
 static GPtrArray *
@@ -773,7 +837,7 @@ filterx_eval_context_dup(FilterXEvalContext *context, FilterXEnvironment *config
   g_assert(config_env);
 
   /* A snapshot is a fork that runs later, so sync first, like
-   * filterx_eval_prepare_for_fork(). */
+   * filterx_eval_begin_fork(). */
   g_assert(context->path_options || !log_msg_is_write_protected(context->msg));
 
   /* The dirty flag gates filterx_scope_sync(), but an assignment does not set
@@ -803,6 +867,7 @@ filterx_eval_context_dup(FilterXEvalContext *context, FilterXEnvironment *config
    * freeze objects, which a running evaluation does not do */
   new_context->eval_control_modifier = FXC_UNSET;
   new_context->allocations_shared = FALSE;
+  new_context->pipe = log_pipe_ref(context->pipe);
 
   /* the clones made below store their weak refs in the current context,
    * which has to be the new one */
@@ -829,6 +894,7 @@ filterx_eval_context_free_dup(FilterXEvalContext *context)
     return;
 
   filterx_scope_free(context->scope);
+  log_pipe_unref(context->pipe);
 
   filterx_object_unref(context->current_frame_meta);
   _clear_errors(context);

@@ -38,6 +38,76 @@ typedef struct _LogFilterXPipe
   FilterXJITExecFunc jit_exec;
 } LogFilterXPipe;
 
+/*
+ * Resume @continuation in @saved_context (a snapshot taken with
+ * filterx_eval_context_dup()) and pass the message on the way
+ * log_filterx_pipe_queue() would have: forwarded by the pipe it went
+ * through if the block succeeds, dropped (and marked unmatched on failure)
+ * otherwise.
+ */
+void
+log_filterx_pipe_resume_and_forward(FilterXEvalContext *saved_context, const FilterXEvalContinuation *continuation,
+                                    FilterXObject *resume_value)
+{
+  LogFilterXPipe *self = (LogFilterXPipe *) saved_context->pipe;
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT_NOACK;
+
+  g_assert(self);
+  /* we must not already be in the middle of some other filterx evaluation
+   * when a continuation gets resumed, this is assumed to be called from an
+   * async event, like a timer */
+  g_assert(filterx_eval_get_context() == NULL);
+  filterx_eval_set_context(saved_context);
+  /* a resumed block may write the message, which needs path_options to
+   * clone a write protected one */
+  saved_context->path_options = &path_options;
+
+  msg_trace(">>>>>> filterx rule evaluation resumed",
+            evt_tag_str("rule", self->name),
+            log_pipe_location_tag(&self->super),
+            evt_tag_msg_reference(saved_context->msg));
+
+  FilterXEvalResult eval_res = filterx_eval_resume_continuation(saved_context, continuation, resume_value);
+
+  msg_trace("<<<<<< filterx rule evaluation result",
+            filterx_format_eval_result(eval_res),
+            evt_tag_str("rule", self->name),
+            log_pipe_location_tag(&self->super),
+            evt_tag_int("dirty", filterx_scope_is_dirty(saved_context->scope)),
+            evt_tag_msg_reference(saved_context->msg));
+
+  LogMessage *msg = log_msg_ref(saved_context->msg);
+  switch (eval_res)
+    {
+    case FXE_SUCCESS:
+    {
+      /* the snapshot is shared by whatever follows: sync it to the message
+       * now, and keep the evaluations downstream from moving its variables
+       * or leaving their allocations in its arena */
+      FilterXFork fork;
+      filterx_eval_begin_fork(&fork, saved_context, &msg, &path_options);
+      path_options.filterx_context = saved_context;
+      log_pipe_forward_msg(&self->super, msg, &path_options);
+      filterx_eval_end_fork(&fork);
+      break;
+    }
+
+    case FXE_FAILURE:
+      log_path_options_mark_unmatched(&path_options);
+    /* FALLTHROUGH */
+    case FXE_DROP:
+      log_msg_drop(msg, &path_options, AT_PROCESSED);
+      break;
+
+    default:
+      g_assert_not_reached();
+      break;
+    }
+
+  saved_context->path_options = NULL;
+  filterx_eval_set_context(NULL);
+}
+
 static inline const gchar *
 _jit_block_name(LogFilterXPipe *self, gchar *block_name_buf, gsize block_name_buf_size)
 {
@@ -172,6 +242,7 @@ log_filterx_pipe_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_o
 
     path_options = log_path_options_chain(&local_path_options, path_options);
     eval_context.path_options = path_options;
+    eval_context.pipe = s;
 
     msg_trace(">>>>>> filterx rule evaluation begin",
               evt_tag_str("rule", self->name),

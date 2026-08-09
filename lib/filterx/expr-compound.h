@@ -25,6 +25,7 @@
 #include "filterx/filterx-expr.h"
 
 FilterXObject *filterx_compound_expr_eval_ext(FilterXExpr *s, gsize start_index);
+FilterXObject *filterx_compound_expr_continue_after(FilterXExpr *s, gsize index, FilterXObject *statement_result);
 void filterx_compound_expr_set_break_target(FilterXExpr *s);
 gboolean filterx_compound_expr_is_break_target(FilterXExpr *s);
 void filterx_compound_expr_add_ref(FilterXExpr *s, FilterXExpr *expr);
