@@ -24,8 +24,13 @@
 #define FILTERX_PIPE_H_INCLUDED
 
 #include "filterx/filterx-expr.h"
+#include "filterx/filterx-eval.h"
 #include "logpipe.h"
 
 LogPipe *log_filterx_pipe_new(FilterXExpr *expr, GlobalConfig *cfg);
+
+void log_filterx_pipe_resume_and_forward(FilterXEvalContext *saved_context,
+                                         const FilterXEvalContinuation *continuation,
+                                         FilterXObject *resume_value);
 
 #endif
