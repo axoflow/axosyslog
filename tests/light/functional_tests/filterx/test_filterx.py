@@ -853,6 +853,24 @@ non_existent_var[update_metric("skipped_operand_evaluated")];
     assert _metric_value(config, "skipped_operand_evaluated") == 0
 
 
+def test_setattr_skips_the_object_on_a_failing_rhs(config, syslog_ng):
+    # the guarded operand is the rhs, so the side effect sits in the object expression
+    (file_true, file_false) = create_config(
+        config, """
+update_metric("block_started");
+update_metric("skipped_operand_evaluated").attr = non_existent_var;
+""",
+    )
+    syslog_ng.start(config)
+
+    assert "processed" not in file_true.get_stats()
+    assert file_false.get_stats()["processed"] == 1
+    assert file_false.read_log() == "foobar"
+    # a failed block discards its message writes, a metric outlives it
+    assert _metric_value(config, "block_started") == 1
+    assert _metric_value(config, "skipped_operand_evaluated") == 0
+
+
 def test_literal_generator_assignment(config, syslog_ng):
     (file_true, file_false) = create_config(
         config, r"""
