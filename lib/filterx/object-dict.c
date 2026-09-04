@@ -856,6 +856,12 @@ filterx_dict_new_bare(void)
 }
 
 FilterXObject *
+filterx_dict_get_subscript(FilterXObject *s, FilterXObject *key)
+{
+  return _filterx_dict_get_subscript(filterx_ref_unwrap_ro(s), key);
+}
+
+FilterXObject *
 filterx_dict_new(void)
 {
   FilterXObject *self = filterx_dict_new_bare();

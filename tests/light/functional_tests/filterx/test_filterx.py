@@ -29,6 +29,7 @@ from datetime import timezone
 import pytest
 from axosyslog_light.common.operations import ignore_asan_memleaks
 from axosyslog_light.syslog_ng_config.renderer import render_statement
+from axosyslog_light.syslog_ng_ctl.prometheus_stats_handler import MetricFilter
 
 
 def create_config(config, filterx_expr_1, filterx_expr_2=None, msg="foobar", template='"$MSG\n"'):
@@ -82,6 +83,11 @@ log {{
 """
     config.set_raw_config(preamble)
     return (file_true, file_false)
+
+
+def _metric_value(config, name):
+    (sample,) = config.get_prometheus_samples([MetricFilter(f"syslogng_{name}", {})])
+    return sample.value
 
 
 def test_otel_logrecord_int32_setter_getter(config, syslog_ng):
@@ -773,6 +779,28 @@ $MSG = $list;
     assert "processed" not in file_false.get_stats()
     # foo remains unchanged while baz is changed
     assert file_true.read_log() == """foo,bar,baz"""
+
+
+# The emitted code has to stop evaluating the operands where the interpreter stops, or the
+# skipped operands run their side effects. set_pri() is the side effect these tests observe:
+# it is set to 30 first, and a 50 in the output means the guarded operand still ran.
+
+
+def test_get_subscript_skips_the_key_on_a_failing_operand(config, syslog_ng):
+    (file_true, file_false) = create_config(
+        config, """
+update_metric("block_started");
+non_existent_var[update_metric("skipped_operand_evaluated")];
+""",
+    )
+    syslog_ng.start(config)
+
+    assert "processed" not in file_true.get_stats()
+    assert file_false.get_stats()["processed"] == 1
+    assert file_false.read_log() == "foobar"
+    # a failed block discards its message writes, a metric outlives it
+    assert _metric_value(config, "block_started") == 1
+    assert _metric_value(config, "skipped_operand_evaluated") == 0
 
 
 def test_literal_generator_assignment(config, syslog_ng):
