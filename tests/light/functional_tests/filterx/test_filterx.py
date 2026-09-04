@@ -786,6 +786,24 @@ $MSG = $list;
 # it is set to 30 first, and a 50 in the output means the guarded operand still ran.
 
 
+def test_set_subscript_skips_the_key_on_a_failing_rhs(config, syslog_ng):
+    (file_true, file_false) = create_config(
+        config, """
+update_metric("block_started");
+l = [1, 2];
+l[update_metric("skipped_operand_evaluated")] = non_existent_var;
+""",
+    )
+    syslog_ng.start(config)
+
+    assert "processed" not in file_true.get_stats()
+    assert file_false.get_stats()["processed"] == 1
+    assert file_false.read_log() == "foobar"
+    # a failed block discards its message writes, a metric outlives it
+    assert _metric_value(config, "block_started") == 1
+    assert _metric_value(config, "skipped_operand_evaluated") == 0
+
+
 def test_get_subscript_skips_the_key_on_a_failing_operand(config, syslog_ng):
     (file_true, file_false) = create_config(
         config, """
