@@ -61,7 +61,8 @@ lib_filterx_tests_TESTS		 =              \
 		lib/filterx/tests/test_type_inference \
 		lib/filterx/tests/test_filterx_script \
 		lib/filterx/tests/test_filterx_retain \
-		lib/filterx/tests/test_filterx_allocator
+		lib/filterx/tests/test_filterx_allocator \
+		lib/filterx/tests/test_func_aggregate
 
 EXTRA_DIST += lib/filterx/tests/CMakeLists.txt
 EXTRA_DIST += lib/filterx/tests/fuzz/CMakeLists.txt
@@ -242,6 +243,9 @@ lib_filterx_tests_test_func_timestamp_LDADD   = $(TEST_LDADD) $(JSON_LIBS)
 
 lib_filterx_tests_test_json_repr_CFLAGS  = $(TEST_CFLAGS)
 lib_filterx_tests_test_json_repr_LDADD   = $(TEST_LDADD) $(JSON_LIBS)
+
+lib_filterx_tests_test_func_aggregate_CFLAGS  = $(TEST_CFLAGS)
+lib_filterx_tests_test_func_aggregate_LDADD   = $(TEST_LDADD) $(JSON_LIBS)
 
 lib_filterx_tests_test_filterx_retain_CFLAGS  = $(TEST_CFLAGS)
 lib_filterx_tests_test_filterx_retain_LDADD   = $(TEST_LDADD) $(JSON_LIBS)
