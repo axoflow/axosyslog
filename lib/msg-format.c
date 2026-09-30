@@ -130,12 +130,17 @@ msg_format_process_message(MsgFormatOptions *options, LogMessage *msg,
         {
           if (!g_utf8_validate((gchar *) data, length, NULL))
             {
-              gchar buf[SANITIZE_UTF8_BUFFER_SIZE(length)];
+              ScratchBuffersMarker marker;
+              GString *buf = scratch_buffers_alloc_and_mark(&marker);
+              g_string_set_size(buf, SANITIZE_UTF8_BUFFER_SIZE(length));
+
               gsize sanitized_length;
-              optimized_sanitize_utf8_to_escaped_binary(data, length, &sanitized_length, buf, sizeof(buf));
-              log_msg_set_value(msg, LM_V_MESSAGE, buf, sanitized_length);
+              optimized_sanitize_utf8_to_escaped_binary(data, length, &sanitized_length, buf->str, buf->len);
+              log_msg_set_value(msg, LM_V_MESSAGE, buf->str, sanitized_length);
               log_msg_set_tag_by_id(msg, LM_T_MSG_UTF8_SANITIZED);
               msg->flags |= LF_UTF8;
+
+              scratch_buffers_reclaim_marked(marker);
               return TRUE;
             }
           else
