@@ -364,8 +364,30 @@ main_loop_worker_assert_batch_callbacks_were_processed(void)
 static void
 _reenable_worker_jobs(void *s)
 {
+  /* NOTE:
+   *     - While shutting down, workers are re-enabled only to let the exit process
+   *       complete, so main_loop_workers_quit must stay TRUE: all threads must exit ASAP.
+   *       In every other case (first start, reload, a debugger sync call) the flag has
+   *       to be reset, otherwise new jobs are rejected and the worker loops exit.
+   *
+   *     - During a config reload, resetting this before _invoke_sync_call_actions is mandatory,
+   *       as some worker thread startups
+   *       (e.g. log_threaded_source_driver_start_workers) are currently bound to
+   *       cfg_init/cfg_tree_post_config_init/log_pipe_post_config_init calls,
+   *       which can start the worker threads immediately.
+   *       Worker thread loops that check main_loop_worker_job_quit() (or main_loop_workers_quit directly)
+   *       would immediately exit again if main_loop_workers_quit is not reset here
+   *       before the worker threads are started.
+   *
+   * FIXME: We need to fix this by decoupling worker thread startups from the config init process.
+   *        Worker thread startups should be explicit (e.g. directly triggered after the config is fully read),
+   *        and not tied to the config init logic. (by a good chance tha same is true for config deinit and worker's shutdown)
+   */
+  if (!main_loop_is_terminating(main_loop_get_instance()))
+    main_loop_workers_quit = FALSE;
+
   _invoke_sync_call_actions();
-  main_loop_workers_quit = FALSE;
+
   if (is_reloading_scheduled)
     msg_notice("Configuration reload finished");
   is_reloading_scheduled = FALSE;
