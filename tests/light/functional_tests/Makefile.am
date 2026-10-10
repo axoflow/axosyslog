@@ -102,6 +102,7 @@ EXTRA_DIST += \
 	tests/light/functional_tests/rewrites/set-tag/test_set_tag.py \
 	tests/light/functional_tests/source_drivers/file_source/test_acceptance.py \
 	tests/light/functional_tests/source_drivers/file_source/test_follow_freq_value.py \
+	tests/light/functional_tests/source_drivers/file_source/test_multi_line_timeout.py \
 	tests/light/functional_tests/source_drivers/file_source/test_no_header_flag.py \
 	tests/light/functional_tests/source_drivers/generator_source/test_generator_source.py \
 	tests/light/functional_tests/source_drivers/internal_source/test_internal_acceptance.py \

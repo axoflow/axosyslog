@@ -62,9 +62,11 @@ def test_group_lines_requires_a_mode(config, syslog_ng):
     assert "multi-line-mode() is mandatory for the group-lines() parser" in stderr
 
 
-def test_group_is_flushed_on_timeout(config, syslog_ng):
+# multi-line-timeout() is an alias of timeout()
+@pytest.mark.parametrize("timeout_option", ["timeout", "multi_line_timeout"])
+def test_group_is_flushed_on_timeout(config, syslog_ng, timeout_option):
     file_source = config.create_file_source(file_name="input.log", flags="no-parse")
-    group_lines_parser = config.create_group_lines_parser(key=config.stringify("foo"), multi_line_mode="indented", timeout=1)
+    group_lines_parser = config.create_group_lines_parser(key=config.stringify("foo"), multi_line_mode="indented", **{timeout_option: 1})
     file_destination = config.create_file_destination(file_name="output.log", template=config.stringify("$(format-welf MESSAGE)\n"))
     config.create_logpath(statements=[file_source, group_lines_parser, file_destination])
 
@@ -73,3 +75,15 @@ def test_group_is_flushed_on_timeout(config, syslog_ng):
 
     # nothing ends the group, the timeout does; freeing the expired context must not crash at shutdown
     assert file_destination.read_log().strip() == 'MESSAGE="2026-10-09 15:31:50 ERROR first\\n  at com.example.First.run(First.java:1)"'
+
+
+def test_timeout_and_multi_line_timeout_must_agree(config, syslog_ng):
+    file_source = config.create_file_source(file_name="input.log")
+    group_lines_parser = config.create_group_lines_parser(key=config.stringify("foo"), multi_line_mode="indented", timeout=10, multi_line_timeout=5)
+    file_destination = config.create_file_destination(file_name="output.log")
+    config.create_logpath(statements=[file_source, group_lines_parser, file_destination])
+
+    with pytest.raises(Exception):
+        syslog_ng.start(config)
+    stderr = Path(syslog_ng.instance_paths.get_stderr_path()).read_text()
+    assert "timeout() and multi-line-timeout() are aliases in the group-lines() parser" in stderr
