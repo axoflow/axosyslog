@@ -382,15 +382,16 @@ _lookup_field_aggregator(GArray *field_aggregators, const gchar *field_name, gsi
   return NULL;
 }
 
-/* A key of a group lives as long as the group does, which can be longer
- * than the configuration (see id=): a frozen literal of the configuration
- * is copied, anything else is retained onto the heap. */
+/* What goes into a group (a key or an incoming value) lives as long as the
+ * group does, which can be longer than the configuration (see id=): a
+ * frozen literal of the configuration is copied, anything else is retained
+ * onto the heap. */
 static FilterXObject *
-_retain_key(FilterXObject *key)
+_retain_for_group(FilterXObject *object)
 {
-  if (filterx_object_is_preserved(key))
-    return filterx_object_dup(key);
-  return filterx_eval_retain_dup(key);
+  if (filterx_object_is_preserved(object))
+    return filterx_object_dup(object);
+  return filterx_eval_retain_dup(object);
 }
 
 static gboolean
@@ -413,14 +414,17 @@ _aggregate_elem(FilterXObject *key, FilterXObject *incoming, gpointer user_data)
         }
     }
 
+  FilterXObject *durable_incoming = _retain_for_group(incoming);
+
   FilterXObject *existing = filterx_object_get_subscript(ctx->target, key);
-  FilterXObject *new_value = aggregate(existing, incoming, aux_state);
+  FilterXObject *new_value = aggregate(existing, durable_incoming, aux_state);
   filterx_object_unref(existing);
+  filterx_object_unref(durable_incoming);
 
   if (!new_value)
     return FALSE;
 
-  FilterXObject *durable_key = _retain_key(key);
+  FilterXObject *durable_key = _retain_for_group(key);
 
   gboolean ok = filterx_object_set_subscript(ctx->target, durable_key, &new_value);
   filterx_object_unref(durable_key);
