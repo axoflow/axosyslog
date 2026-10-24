@@ -80,8 +80,7 @@ struct _LogWriter
 
     StatsByteCounter written_bytes;
 
-    StatsAggregator *max_message_size;
-    StatsAggregator *average_messages_size;
+    StatsAggregator *event_size;
     StatsAggregator *CPS;
     StatsAggregator *message_latency;
 
@@ -1169,8 +1168,7 @@ log_writer_flush_finalize(LogWriter *self)
 static void
 log_writer_update_message_stats(LogWriter *self, const LogMessage *msg, gsize msg_len)
 {
-  stats_aggregator_add_data_point(self->metrics.max_message_size, msg_len);
-  stats_aggregator_add_data_point(self->metrics.average_messages_size, msg_len);
+  stats_aggregator_add_data_point(self->metrics.event_size, msg_len);
 
   if (!self->metrics.message_latency)
     return;
@@ -1440,6 +1438,23 @@ _build_message_latency_key(LogWriter *self)
 }
 
 static StatsClusterKey *
+_build_event_size_key(LogWriter *self)
+{
+  StatsClusterKeyBuilder *kb = self->metrics.stats_kb;
+  StatsClusterKey *event_size_key;
+
+  stats_cluster_key_builder_push(kb);
+  {
+    stats_cluster_key_builder_add_label(kb, stats_cluster_label("id", self->stats_id));
+    stats_cluster_key_builder_set_name(kb, METRIC(output_event_size_bytes));
+    event_size_key = stats_cluster_key_builder_build_hist(kb);
+  }
+  stats_cluster_key_builder_pop(kb);
+
+  return event_size_key;
+}
+
+static StatsClusterKey *
 _build_written_bytes_key(LogWriter *self)
 {
   StatsClusterKeyBuilder *kb = self->metrics.stats_kb;
@@ -1460,6 +1475,8 @@ static void
 _register_aggregated_stats(LogWriter *self, StatsClusterKey *sc_key_input, gint stats_level, gint stats_type)
 {
   StatsClusterKey *message_latency_key = _build_message_latency_key(self);
+  StatsClusterKey *event_size_key = _build_event_size_key(self);
+  gint hist_level = log_pipe_is_internal(&self->super) ? STATS_LEVEL3 : STATS_LEVEL2;
 
   stats_aggregator_lock();
   StatsClusterKey sc_key;
@@ -1468,24 +1485,24 @@ _register_aggregated_stats(LogWriter *self, StatsClusterKey *sc_key_input, gint 
   stats_cluster_key_builder_format_legacy_stats_instance(self->metrics.stats_kb,
                                                          stats_instance, sizeof(stats_instance));
 
-  stats_cluster_single_key_legacy_set_with_name(&sc_key, self->options->stats_source | SCS_DESTINATION, self->stats_id,
-                                                stats_instance, "msg_size_max");
-  stats_register_aggregator_maximum(stats_level, &sc_key, &self->metrics.max_message_size);
-
-  stats_cluster_single_key_legacy_set_with_name(&sc_key, self->options->stats_source | SCS_DESTINATION, self->stats_id,
-                                                stats_instance, "msg_size_avg");
-  stats_register_aggregator_average(stats_level, &sc_key, &self->metrics.average_messages_size);
+  StatsClusterKey sc_key_size_avg, sc_key_size_max;
+  stats_cluster_single_key_legacy_set_with_name(&sc_key_size_avg, self->options->stats_source | SCS_DESTINATION,
+                                                self->stats_id, stats_instance, "msg_size_avg");
+  stats_cluster_single_key_legacy_set_with_name(&sc_key_size_max, self->options->stats_source | SCS_DESTINATION,
+                                                self->stats_id, stats_instance, "msg_size_max");
+  stats_register_aggregator_hist_with_legacy(hist_level, event_size_key, round_to_log2(64), 8,
+                                             &sc_key_size_avg, &sc_key_size_max, &self->metrics.event_size);
 
   stats_cluster_single_key_legacy_set_with_name(&sc_key, self->options->stats_source | SCS_DESTINATION, self->stats_id,
                                                 stats_instance, "eps");
   stats_register_aggregator_cps(stats_level, &sc_key, sc_key_input, stats_type, &self->metrics.CPS);
 
-  gint level = log_pipe_is_internal(&self->super) ? STATS_LEVEL3 : STATS_LEVEL2;
-  stats_register_aggregator_hist(level, message_latency_key, round_to_log2(1), 20,
+  stats_register_aggregator_hist(hist_level, message_latency_key, round_to_log2(1), 20,
                                  &self->metrics.message_latency);
 
   stats_aggregator_unlock();
 
+  stats_cluster_key_free(event_size_key);
   stats_cluster_key_free(message_latency_key);
 }
 
@@ -1495,8 +1512,7 @@ _unregister_aggregated_stats(LogWriter *self)
   stats_aggregator_lock();
 
   stats_unregister_aggregator(&self->metrics.message_latency);
-  stats_unregister_aggregator(&self->metrics.max_message_size);
-  stats_unregister_aggregator(&self->metrics.average_messages_size);
+  stats_unregister_aggregator(&self->metrics.event_size);
   stats_unregister_aggregator(&self->metrics.CPS);
 
   stats_aggregator_unlock();
