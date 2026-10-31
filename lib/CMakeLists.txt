@@ -118,6 +118,7 @@ set (LIB_HEADERS
     host-resolve.h
     list-adt.h
     logbalancer.h
+    logbalancer-autoscale.h
     logmatcher.h
     logmpx.h
     logpipe.h
@@ -221,6 +222,7 @@ set(LIB_SOURCES
     hostname.c
     host-resolve.c
     logbalancer.c
+    logbalancer-autoscale.c
     logmatcher.c
     logmpx.c
     logpipe.c
