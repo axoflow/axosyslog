@@ -824,6 +824,7 @@ log_scheduler
           {
             LogPipe *scheduler_pipe = log_scheduler_pipe_new(configuration);
             last_scheduler_options = log_scheduler_pipe_get_scheduler_options(scheduler_pipe);
+            last_balancer_options = &last_scheduler_options->balancer;
             $<ptr>$ = scheduler_pipe;
           }
           log_scheduler_options ')'             { $$ = log_expr_node_new_pipe($<ptr>3, &@$); }
@@ -839,10 +840,6 @@ log_scheduler_option
           {
             last_scheduler_options->num_partitions = $3;
           }
-        | KW_WORKER_PARTITION_KEY '(' template_content ')'
-          {
-            log_scheduler_options_set_partition_key_ref(last_scheduler_options, $3);
-          }
         | KW_BATCH_SIZE '(' nonnegative_integer ')'
           {
             last_scheduler_options->batch_size = $3;
@@ -851,6 +848,7 @@ log_scheduler_option
           {
             last_scheduler_options->log_fetch_limit = $3;
           }
+        | log_balancer_option
         ;
 
 
