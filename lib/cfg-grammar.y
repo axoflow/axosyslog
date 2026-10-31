@@ -1466,10 +1466,7 @@ threaded_dest_driver_batch_option
 
 threaded_dest_driver_workers_option
         : KW_WORKERS '(' positive_integer ')'  { log_threaded_dest_driver_set_num_workers(last_driver, $3); }
-        | KW_WORKER_PARTITION_KEY '(' template_content ')' { log_threaded_dest_driver_set_worker_partition_key_ref(last_driver, $3); }
-        | KW_WORKER_PARTITION_BUCKETS '(' template_content ')' { log_threaded_dest_driver_set_worker_partition_buckets_ref(last_driver, $3); }
-        | KW_WORKER_PARTITION_AUTOSCALING '(' yesno ')' { log_threaded_dest_driver_set_worker_partition_autoscaling(last_driver, $3); }
-        | KW_WORKER_PARTITION_AUTOSCALING_WFO '(' positive_integer ')' { log_threaded_dest_driver_set_worker_partition_autoscaling_wfo(last_driver, $3); }
+        | { last_balancer_options = log_threaded_dest_driver_get_balancer_options(last_driver); } log_balancer_option
         ;
 
 /* the options of LogBalancer, shared by everything that distributes

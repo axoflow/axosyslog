@@ -35,6 +35,7 @@
 #include "mainloop-threaded-worker.h"
 #include "timeutils/misc.h"
 #include "template/templates.h"
+#include "logbalancer.h"
 
 #include <iv.h>
 #include <iv_event.h>
@@ -124,13 +125,6 @@ struct _LogThreadedDestWorker
 
 const gchar *log_threaded_result_to_str(LogThreadedResult self);
 
-typedef struct _LogThreadedDestPartitionStats
-{
-  struct timespec last_rescale;
-  GHashTable *partitions;
-  GPtrArray *orphans;
-} LogThreadedDestPartitionStats;
-
 struct _LogThreadedDestDriver
 {
   LogDestDriver super;
@@ -182,15 +176,11 @@ struct _LogThreadedDestDriver
   LogThreadedDestWorker **workers;
   gint num_workers;
   gint created_workers;
-  guint last_worker;
 
   gboolean flush_on_key_change;
-  gboolean worker_partition_autoscaling;
-  gint worker_partition_autoscaling_wfo;
-  LogTemplate *worker_partition_key;
-  LogTemplate *worker_partition_buckets;
-  LogThreadedDestPartitionStats partition_stats;
-  GMutex partition_stats_lock;
+  /* distributes messages between workers */
+  LogBalancerOptions balancer_options;
+  LogBalancer *balancer;
 
   gint stats_source;
 
@@ -305,20 +295,19 @@ log_threaded_dest_driver_flush(LogThreadedDestDriver *self)
   return log_threaded_dest_worker_flush(&self->worker.instance, LTF_FLUSH_NORMAL);
 }
 
-static inline void
-log_threaded_dest_driver_set_worker_partition_autoscaling(LogDriver *s, gboolean partition_autoscaling)
+/* the worker-partition-*() options are set through this */
+static inline LogBalancerOptions *
+log_threaded_dest_driver_get_balancer_options(LogDriver *s)
 {
   LogThreadedDestDriver *self = (LogThreadedDestDriver *) s;
 
-  self->worker_partition_autoscaling = partition_autoscaling;
+  return &self->balancer_options;
 }
 
-static inline void
-log_threaded_dest_driver_set_worker_partition_autoscaling_wfo(LogDriver *s, gint wfo)
+static inline LogTemplate *
+log_threaded_dest_driver_get_worker_partition_key(LogThreadedDestDriver *self)
 {
-  LogThreadedDestDriver *self = (LogThreadedDestDriver *) s;
-
-  self->worker_partition_autoscaling_wfo = wfo;
+  return self->balancer_options.partition_key;
 }
 
 void log_threaded_dest_worker_ack_messages(LogThreadedDestWorker *self, gint batch_size);
@@ -349,7 +338,6 @@ void log_threaded_dest_driver_free(LogPipe *s);
 void log_threaded_dest_driver_set_max_retries_on_error(LogDriver *s, gint max_retries);
 void log_threaded_dest_driver_set_num_workers(LogDriver *s, gint num_workers);
 void log_threaded_dest_driver_set_worker_partition_key_ref(LogDriver *s, LogTemplate *key);
-void log_threaded_dest_driver_set_worker_partition_buckets_ref(LogDriver *s, LogTemplate *buckets);
 void log_threaded_dest_driver_set_flush_on_worker_key_change(LogDriver *s, gboolean f);
 void log_threaded_dest_driver_set_batch_lines(LogDriver *s, gint batch_lines);
 void log_threaded_dest_driver_set_batch_timeout(LogDriver *s, gint batch_timeout);
