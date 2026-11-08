@@ -93,6 +93,36 @@ log_driver_pre_init_method(LogPipe *s)
   return success;
 }
 
+/* undoes log_driver_plugin_init() of the plugins before @until */
+static void
+_deinit_plugins(LogDriver *self, GList *until)
+{
+  for (GList *l = self->plugins; l != until; l = l->next)
+    log_driver_plugin_deinit((LogDriverPlugin *) l->data, self);
+}
+
+static gboolean
+log_driver_post_init_method(LogPipe *s)
+{
+  LogDriver *self = (LogDriver *) s;
+
+  for (GList *l = self->plugins; l; l = l->next)
+    {
+      if (!log_driver_plugin_init((LogDriverPlugin *) l->data, self))
+        {
+          _deinit_plugins(self, l);
+          return FALSE;
+        }
+    }
+  return TRUE;
+}
+
+static void
+log_driver_pre_deinit_method(LogPipe *s)
+{
+  _deinit_plugins((LogDriver *) s, NULL);
+}
+
 static void
 log_driver_post_deinit_method(LogPipe *s)
 {
@@ -151,6 +181,8 @@ log_driver_init_instance(LogDriver *self, GlobalConfig *cfg)
   self->super.free_fn = log_driver_free;
   self->super.pre_init = log_driver_pre_init_method;
   self->super.init = log_driver_init_method;
+  self->super.post_init = log_driver_post_init_method;
+  self->super.pre_deinit = log_driver_pre_deinit_method;
   self->super.deinit = log_driver_deinit_method;
   self->super.post_deinit = log_driver_post_deinit_method;
 

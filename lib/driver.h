@@ -80,6 +80,11 @@ struct _LogDriverPlugin
 
   gboolean (*attach)(LogDriverPlugin *s, LogDriver *d);
   void (*detach)(LogDriverPlugin *s, LogDriver *d);
+
+  /* optional, called after the driver is initialized and before it is
+   * deinitialized, e.g. to use what the driver set up in its init() */
+  gboolean (*init)(LogDriverPlugin *s, LogDriver *d);
+  void (*deinit)(LogDriverPlugin *s, LogDriver *d);
   void (*free_fn)(LogDriverPlugin *s);
 };
 
@@ -87,6 +92,21 @@ static inline gboolean
 log_driver_plugin_attach(LogDriverPlugin *self, LogDriver *d)
 {
   return self->attach(self, d);
+}
+
+static inline gboolean
+log_driver_plugin_init(LogDriverPlugin *self, LogDriver *d)
+{
+  if (self->init)
+    return self->init(self, d);
+  return TRUE;
+}
+
+static inline void
+log_driver_plugin_deinit(LogDriverPlugin *self, LogDriver *d)
+{
+  if (self->deinit)
+    self->deinit(self, d);
 }
 
 static inline void

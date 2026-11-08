@@ -1415,7 +1415,7 @@ inner_source
             if (!log_driver_add_plugin(last_driver, (LogDriverPlugin *) value))
               {
                 log_driver_plugin_free(value);
-                CHECK_ERROR(TRUE, @1, "Error while registering the plugin %s in this destination", $1);
+                CHECK_ERROR(FALSE, @1, "Error while registering the plugin %s in this source", p->name);
               }
           }
         ;
@@ -1447,7 +1447,7 @@ inner_dest
             if (!log_driver_add_plugin(last_driver, (LogDriverPlugin *) value))
               {
                 log_driver_plugin_free(value);
-                CHECK_ERROR(TRUE, @1, "Error while registering the plugin %s in this destination", $1);
+                CHECK_ERROR(FALSE, @1, "Error while registering the plugin %s in this destination", p->name);
               }
           }
         ;
