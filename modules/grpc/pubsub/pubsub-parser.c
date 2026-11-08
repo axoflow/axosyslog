@@ -53,4 +53,6 @@ CfgParser pubsub_parser =
   .cleanup = (void (*)(gpointer)) log_pipe_unref,
 };
 
+GRPC_HEALTH_PROBE_PARSER(pubsub, pubsub_parse);
+
 CFG_PARSER_IMPLEMENT_LEXER_BINDING(pubsub_, PUBSUB_, LogDriver **)

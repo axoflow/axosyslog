@@ -24,6 +24,7 @@
 
 #include "grpc-dest.hpp"
 #include "grpc-dest-worker.hpp"
+#include "grpc-health-probe.h"
 
 using namespace syslogng::grpc;
 
@@ -404,11 +405,44 @@ _deinit(LogPipe *s)
   return self->cpp->deinit();
 }
 
+/* the endpoint of a gRPC target, e.g. "dns:///otel:4317" -> grpc://otel:4317 */
+static std::string
+_format_endpoint_address(const std::string &url)
+{
+  static const char *schemes[] = {"dns:///", "dns:", "ipv4:", "ipv6:"};
+  std::string target = url;
+
+  for (const char *prefix : schemes)
+    {
+      if (target.rfind(prefix, 0) == 0)
+        {
+          target.erase(0, strlen(prefix));
+          break;
+        }
+    }
+
+  if (target.rfind("unix:", 0) == 0)
+    return target;
+
+  /* the default port of gRPC */
+  std::string::size_type bracket = target.rfind(']');
+  std::string::size_type colon = target.rfind(':');
+  if (colon == std::string::npos || (bracket != std::string::npos && colon < bracket))
+    target += ":443";
+  return target;
+}
+
 static LogThreadedDestWorker *
 _construct_worker(LogThreadedDestDriver *s, gint worker_index)
 {
   GrpcDestDriver *self = (GrpcDestDriver *) s;
-  return self->cpp->construct_worker(worker_index);
+  LogThreadedDestWorker *worker = self->cpp->construct_worker(worker_index);
+
+  std::string address = _format_endpoint_address(self->cpp->get_url());
+  LogDestEndpoint *endpoint = log_dest_driver_acquire_endpoint(&s->super, "grpc", address.c_str());
+  if (endpoint)
+    log_threaded_dest_worker_set_endpoint(worker, endpoint);
+  return worker;
 }
 
 static void
@@ -432,6 +466,7 @@ grpc_dd_new(GlobalConfig *cfg, const gchar *stats_name)
   self->super.super.super.super.generate_persist_name = _generate_persist_name;
 
   self->super.worker.construct = _construct_worker;
+  self->super.super.new_default_probe_options = grpc_dd_new_default_probe_options;
   self->super.stats_source = stats_register_type(stats_name);
   self->super.format_stats_key = _format_stats_key;
 

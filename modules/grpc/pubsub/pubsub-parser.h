@@ -28,6 +28,7 @@
 #include "driver.h"
 
 extern CfgParser pubsub_parser;
+extern CfgParser pubsub_grpc_health_probe_parser;
 
 CFG_PARSER_DECLARE_LEXER_BINDING(pubsub_, PUBSUB_, LogDriver **)
 

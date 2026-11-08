@@ -14,6 +14,8 @@ set(GRPC_COMMON_CPP_SOURCES
   grpc-dest.h
   grpc-dest-worker.hpp
   grpc-dest-worker.cpp
+  grpc-health-probe.h
+  grpc-health-probe.cpp
   grpc-source.hpp
   grpc-source.cpp
   grpc-source.h

@@ -34,6 +34,7 @@ EXTRA_DIST += \
 	tests/light/functional_tests/destination_drivers/network_destination/test_tls_destination_verification.py \
 	tests/light/functional_tests/destination_drivers/network_destination/test_tls_destination_write_batching.py \
 	tests/light/functional_tests/destination_drivers/opentelemetry_destination/test_opentelemetry_destination_batching.py \
+	tests/light/functional_tests/destination_drivers/opentelemetry_destination/test_opentelemetry_destination_health_check.py \
 	tests/light/functional_tests/destination_drivers/opentelemetry_destination/test_opentelemetry_destination_idle_reconnect.py \
 	tests/light/functional_tests/destination_drivers/opentelemetry_destination/test_opentelemetry_destination_prefix.py \
 	tests/light/functional_tests/destination_drivers/http/test_http_destination.py \

@@ -28,6 +28,7 @@
 #include "driver.h"
 
 extern CfgParser otel_parser;
+extern CfgParser otel_grpc_health_probe_parser;
 
 CFG_PARSER_DECLARE_LEXER_BINDING(otel_, OTEL_, void **)
 

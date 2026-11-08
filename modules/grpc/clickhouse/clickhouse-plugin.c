@@ -27,9 +27,15 @@
 #include "protos/apphook.h"
 
 extern CfgParser clickhouse_parser;
+extern CfgParser clickhouse_grpc_health_probe_parser;
 
 static Plugin clickhouse_plugins[] =
 {
+  {
+    .type = LL_CONTEXT_HEALTH_CHECK_PROBE,
+    .name = "grpc-health",
+    .parser = &clickhouse_grpc_health_probe_parser,
+  },
   {
     .type = LL_CONTEXT_DESTINATION,
     .name = "clickhouse",

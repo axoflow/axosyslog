@@ -55,4 +55,6 @@ CfgParser otel_parser =
   .cleanup = (void (*)(gpointer)) log_pipe_unref,
 };
 
+GRPC_HEALTH_PROBE_PARSER(otel, otel_parse);
+
 CFG_PARSER_IMPLEMENT_LEXER_BINDING(otel_, otel_, void **)
