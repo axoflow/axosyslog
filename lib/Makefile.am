@@ -15,6 +15,7 @@ include lib/stats/Makefile.am
 include lib/metrics/Makefile.am
 include lib/control/Makefile.am
 include lib/healthcheck/Makefile.am
+include lib/endpoint/Makefile.am
 include lib/debugger/Makefile.am
 include lib/compat/Makefile.am
 include lib/logmsg/Makefile.am
@@ -317,6 +318,7 @@ lib_libsyslog_ng_la_SOURCES		= \
 	$(metrics_sources)		\
 	$(control_sources)		\
 	$(healthcheck_sources) \
+	$(endpoint_sources)		\
 	$(debugger_sources)		\
 	$(compat_sources)     		\
 	$(logmsg_sources)		\

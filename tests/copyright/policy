@@ -103,6 +103,8 @@ lib/compat/json.\h$
 lib/compat/valgrind.\h$
 lib/healthcheck
 lib/healthcheck/tests
+lib/endpoint
+lib/endpoint/tests
 lib/file-monitor\.[ch]
 lib/cfg-source\.[ch]
 lib/metrics-pipe\.[ch]
