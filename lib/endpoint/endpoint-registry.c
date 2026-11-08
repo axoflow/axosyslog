@@ -136,6 +136,58 @@ log_dest_endpoint_registry_acquire_url(const gchar *url)
   return endpoint;
 }
 
+LogDestEndpoint *
+log_dest_endpoint_registry_lookup(const gchar *key)
+{
+  const gchar *transport_end = strstr(key, "://");
+  if (!transport_end || transport_end == key || !transport_end[3])
+    return NULL;
+
+  gchar *transport = g_ascii_strdown(key, transport_end - key);
+  gchar *address = _normalize_address(transport_end + 3);
+  gchar *normalized_key = g_strdup_printf("%s://%s", transport, address);
+
+  g_mutex_lock(&registry_lock);
+  LogDestEndpoint *endpoint = g_hash_table_lookup(registry, normalized_key);
+  if (endpoint)
+    endpoint->ref_cnt++;
+  g_mutex_unlock(&registry_lock);
+
+  g_free(normalized_key);
+  g_free(address);
+  g_free(transport);
+  return endpoint;
+}
+
+static gint
+_compare_keys(gconstpointer a, gconstpointer b)
+{
+  const LogDestEndpoint *endpoint_a = *(const LogDestEndpoint **) a;
+  const LogDestEndpoint *endpoint_b = *(const LogDestEndpoint **) b;
+
+  return strcmp(endpoint_a->key, endpoint_b->key);
+}
+
+void
+log_dest_endpoint_registry_foreach(LogDestEndpointFunc func, gpointer user_data)
+{
+  g_mutex_lock(&registry_lock);
+
+  GPtrArray *endpoints = g_ptr_array_sized_new(g_hash_table_size(registry));
+  GHashTableIter iter;
+  gpointer value;
+  g_hash_table_iter_init(&iter, registry);
+  while (g_hash_table_iter_next(&iter, NULL, &value))
+    g_ptr_array_add(endpoints, value);
+  g_ptr_array_sort(endpoints, _compare_keys);
+
+  for (guint i = 0; i < endpoints->len; i++)
+    func(g_ptr_array_index(endpoints, i), user_data);
+
+  g_mutex_unlock(&registry_lock);
+  g_ptr_array_free(endpoints, TRUE);
+}
+
 /* an endpoint with an admin override is kept even if nobody holds it, so
  * the override applies when a driver acquires it again, e.g. after a
  * reload */

@@ -215,6 +215,71 @@ Test(endpoint, unconnected_subscribers_are_woken_up_when_the_endpoint_becomes_re
   log_dest_endpoint_free(endpoint);
 }
 
+Test(endpoint, status_is_a_snapshot_of_the_endpoint)
+{
+  LogDestEndpoint *endpoint = log_dest_endpoint_new("tcp", "host:514");
+  LogDestEndpointReporter a, b;
+  log_dest_endpoint_reporter_init(&a, endpoint);
+  log_dest_endpoint_reporter_init(&b, endpoint);
+
+  log_dest_endpoint_reporter_failed(&a, "refused");
+  log_dest_endpoint_reporter_connected(&b);
+  log_dest_endpoint_set_admin_state(endpoint, LDE_ADMIN_DISABLED);
+
+  LogDestEndpointStatus status;
+  log_dest_endpoint_get_status(endpoint, &status);
+  cr_assert_not(status.reachable);
+  cr_assert_str_eq(log_dest_endpoint_observed_state_to_str(status.observed_state), "reachable");
+  cr_assert_str_eq(log_dest_endpoint_admin_state_to_str(status.admin_state), "disabled");
+  cr_assert_eq(status.connected_reporters, 1);
+  cr_assert_eq(status.last_change, log_dest_endpoint_get_last_change(endpoint));
+  cr_assert_str_eq(status.last_error, "refused");
+  log_dest_endpoint_status_clear(&status);
+  cr_assert_null(status.last_error);
+
+  log_dest_endpoint_set_admin_state(endpoint, LDE_ADMIN_AUTO);
+  log_dest_endpoint_reporter_deinit(&a);
+  log_dest_endpoint_reporter_deinit(&b);
+  log_dest_endpoint_free(endpoint);
+}
+
+static void
+_collect_reporter_name(LogDestEndpointReporter *reporter, gpointer user_data)
+{
+  GString *names = user_data;
+
+  g_string_append_printf(names, "%s;", reporter->name);
+}
+
+Test(endpoint, reporters_can_be_listed_by_name_and_woken_up_on_demand)
+{
+  LogDestEndpoint *endpoint = log_dest_endpoint_new("tcp", "host:514");
+  LogDestEndpointReporter a, b;
+  gint a_wakeups = 0, b_wakeups = 0;
+  log_dest_endpoint_reporter_init(&a, endpoint);
+  log_dest_endpoint_reporter_set_name(&a, "d_network#0");
+  log_dest_endpoint_reporter_init(&b, endpoint);
+  log_dest_endpoint_reporter_set_name(&b, "d_syslog#0");
+  log_dest_endpoint_reporter_subscribe(&a, _count_wakeup, &a_wakeups);
+  log_dest_endpoint_reporter_subscribe(&b, _count_wakeup, &b_wakeups);
+
+  GString *names = g_string_new("");
+  log_dest_endpoint_foreach_reporter(endpoint, _collect_reporter_name, names);
+  cr_assert(g_str_equal(names->str, "d_network#0;d_syslog#0;") || g_str_equal(names->str, "d_syslog#0;d_network#0;"),
+            "unexpected reporters: %s", names->str);
+  g_string_free(names, TRUE);
+
+  /* syslog-ng-ctl endpoint probe: only those without a connection retry */
+  log_dest_endpoint_reporter_connected(&a);
+  log_dest_endpoint_wake_up_reporters(endpoint);
+  cr_assert_eq(a_wakeups, 0);
+  cr_assert_eq(b_wakeups, 1);
+
+  log_dest_endpoint_reporter_deinit(&a);
+  log_dest_endpoint_reporter_deinit(&b);
+  log_dest_endpoint_free(endpoint);
+}
+
 Test(endpoint, metrics_follow_the_endpoint)
 {
   LogDestEndpoint *endpoint = log_dest_endpoint_new("tcp", "host:514");

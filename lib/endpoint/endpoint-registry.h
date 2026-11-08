@@ -40,6 +40,14 @@ LogDestEndpoint *log_dest_endpoint_registry_acquire(const gchar *transport, cons
 LogDestEndpoint *log_dest_endpoint_registry_acquire_url(const gchar *url);
 void log_dest_endpoint_registry_release(LogDestEndpoint *endpoint);
 
+/* acquires an existing endpoint by its key, e.g. "tcp://10.0.0.1:514" */
+LogDestEndpoint *log_dest_endpoint_registry_lookup(const gchar *key);
+
+typedef void (*LogDestEndpointFunc)(LogDestEndpoint *endpoint, gpointer user_data);
+
+/* in the order of their keys, @func runs with the registry locked */
+void log_dest_endpoint_registry_foreach(LogDestEndpointFunc func, gpointer user_data);
+
 void log_dest_endpoint_registry_global_init(void);
 void log_dest_endpoint_registry_global_deinit(void);
 

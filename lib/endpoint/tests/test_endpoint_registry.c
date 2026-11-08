@@ -114,6 +114,62 @@ Test(endpoint_registry, an_endpoint_nobody_holds_is_forgotten)
   log_dest_endpoint_registry_release(endpoint);
 }
 
+Test(endpoint_registry, lookup_finds_existing_endpoints_by_their_key)
+{
+  LogDestEndpoint *endpoint = log_dest_endpoint_registry_acquire("tcp", "host:514");
+
+  LogDestEndpoint *found = log_dest_endpoint_registry_lookup("TCP://Host:514");
+  cr_assert_eq(found, endpoint);
+  log_dest_endpoint_registry_release(found);
+
+  cr_assert_null(log_dest_endpoint_registry_lookup("udp://host:514"));
+  cr_assert_null(log_dest_endpoint_registry_lookup("host:514"));
+  cr_assert_null(log_dest_endpoint_registry_lookup("tcp://"));
+
+  log_dest_endpoint_registry_release(endpoint);
+}
+
+Test(endpoint_registry, an_endpoint_kept_for_its_admin_override_is_forgotten_once_enabled)
+{
+  LogDestEndpoint *endpoint = log_dest_endpoint_registry_acquire("tcp", "host:514");
+  log_dest_endpoint_set_admin_state(endpoint, LDE_ADMIN_DISABLED);
+  log_dest_endpoint_registry_release(endpoint);
+
+  /* syslog-ng-ctl endpoint enable */
+  endpoint = log_dest_endpoint_registry_lookup("tcp://host:514");
+  cr_assert_not_null(endpoint);
+  log_dest_endpoint_set_admin_state(endpoint, LDE_ADMIN_AUTO);
+  log_dest_endpoint_registry_release(endpoint);
+
+  cr_assert_null(log_dest_endpoint_registry_lookup("tcp://host:514"));
+}
+
+static void
+_collect_key(LogDestEndpoint *endpoint, gpointer user_data)
+{
+  GString *keys = user_data;
+
+  g_string_append_printf(keys, "%s;", log_dest_endpoint_get_key(endpoint));
+}
+
+Test(endpoint_registry, foreach_walks_the_endpoints_in_the_order_of_their_keys)
+{
+  LogDestEndpoint *endpoints[] =
+  {
+    log_dest_endpoint_registry_acquire("udp", "b:514"),
+    log_dest_endpoint_registry_acquire("tcp", "b:514"),
+    log_dest_endpoint_registry_acquire("tcp", "a:514"),
+  };
+  GString *keys = g_string_new("");
+
+  log_dest_endpoint_registry_foreach(_collect_key, keys);
+  cr_assert_str_eq(keys->str, "tcp://a:514;tcp://b:514;udp://b:514;");
+
+  g_string_free(keys, TRUE);
+  for (gint i = 0; i < G_N_ELEMENTS(endpoints); i++)
+    log_dest_endpoint_registry_release(endpoints[i]);
+}
+
 static gboolean
 _collect_driver_endpoint_key(LogDestEndpoint *endpoint, gpointer user_data)
 {
@@ -160,6 +216,7 @@ Test(endpoint_registry, destination_drivers_list_the_endpoints_they_acquired)
 
   /* the driver releases what is left when freed */
   log_pipe_unref(&dd->super.super);
+  cr_assert_null(log_dest_endpoint_registry_lookup("http://collector:8080"));
   cfg_free(cfg);
 }
 

@@ -98,6 +98,9 @@ typedef struct _LogDestEndpointReporter
 {
   LogDestEndpoint *endpoint;
 
+  /* identifies the owner (driver or worker) in syslog-ng-ctl, read-only after init */
+  gchar *name;
+
   /* the outcome of this reporter's own last attempt, read without locking */
   gint failed;
 
@@ -135,6 +138,27 @@ log_dest_endpoint_get_key(LogDestEndpoint *self)
   return self->key;
 }
 
+/* a consistent snapshot of an endpoint, e.g. for syslog-ng-ctl */
+typedef struct _LogDestEndpointStatus
+{
+  gboolean reachable;
+  LogDestEndpointObservedState observed_state;
+  LogDestEndpointAdminState admin_state;
+  gint connected_reporters;
+  gint64 last_change;
+  gchar *last_error;
+} LogDestEndpointStatus;
+
+typedef void (*LogDestEndpointReporterFunc)(LogDestEndpointReporter *reporter, gpointer user_data);
+
+const gchar *log_dest_endpoint_observed_state_to_str(LogDestEndpointObservedState state);
+const gchar *log_dest_endpoint_admin_state_to_str(LogDestEndpointAdminState state);
+
+void log_dest_endpoint_get_status(LogDestEndpoint *self, LogDestEndpointStatus *status);
+void log_dest_endpoint_status_clear(LogDestEndpointStatus *status);
+void log_dest_endpoint_foreach_reporter(LogDestEndpoint *self, LogDestEndpointReporterFunc func, gpointer user_data);
+void log_dest_endpoint_wake_up_reporters(LogDestEndpoint *self);
+
 LogDestEndpointObservedState log_dest_endpoint_get_observed_state(LogDestEndpoint *self);
 LogDestEndpointAdminState log_dest_endpoint_get_admin_state(LogDestEndpoint *self);
 void log_dest_endpoint_set_admin_state(LogDestEndpoint *self, LogDestEndpointAdminState admin_state);
@@ -142,6 +166,7 @@ gchar *log_dest_endpoint_dup_last_error(LogDestEndpoint *self);
 gint64 log_dest_endpoint_get_last_change(LogDestEndpoint *self);
 
 void log_dest_endpoint_reporter_init(LogDestEndpointReporter *self, LogDestEndpoint *endpoint);
+void log_dest_endpoint_reporter_set_name(LogDestEndpointReporter *self, const gchar *name);
 void log_dest_endpoint_reporter_deinit(LogDestEndpointReporter *self);
 void log_dest_endpoint_reporter_connected(LogDestEndpointReporter *self);
 void log_dest_endpoint_reporter_failed(LogDestEndpointReporter *self, const gchar *error);

@@ -134,6 +134,7 @@ _add_endpoint(AFSocketDestDriver *self, const gchar *dest_name)
 
   reporter = g_new0(LogDestEndpointReporter, 1);
   log_dest_endpoint_reporter_init(reporter, endpoint);
+  log_dest_endpoint_reporter_set_name(reporter, self->super.super.id);
   g_ptr_array_add(self->endpoint_reporters, reporter);
   return reporter;
 }

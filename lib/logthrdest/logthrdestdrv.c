@@ -1160,6 +1160,10 @@ log_threaded_dest_worker_set_endpoint(LogThreadedDestWorker *self, LogDestEndpoi
 {
   g_assert(!_has_endpoint(self));
   log_dest_endpoint_reporter_init(&self->endpoint_reporter, endpoint);
+
+  gchar *name = g_strdup_printf("%s#%d", self->owner->super.super.id, self->worker_index);
+  log_dest_endpoint_reporter_set_name(&self->endpoint_reporter, name);
+  g_free(name);
 }
 
 void

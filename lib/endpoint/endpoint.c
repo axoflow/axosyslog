@@ -90,6 +90,75 @@ _update_reachability(LogDestEndpoint *self)
     _wake_up_subscribers(self);
 }
 
+const gchar *
+log_dest_endpoint_observed_state_to_str(LogDestEndpointObservedState state)
+{
+  switch (state)
+    {
+    case LDE_OBSERVED_REACHABLE:
+      return "reachable";
+    case LDE_OBSERVED_UNREACHABLE:
+      return "unreachable";
+    case LDE_OBSERVED_UNKNOWN:
+    default:
+      return "unknown";
+    }
+}
+
+const gchar *
+log_dest_endpoint_admin_state_to_str(LogDestEndpointAdminState state)
+{
+  switch (state)
+    {
+    case LDE_ADMIN_DISABLED:
+      return "disabled";
+    case LDE_ADMIN_FORCED_UP:
+      return "forced-up";
+    case LDE_ADMIN_AUTO:
+    default:
+      return "auto";
+    }
+}
+
+void
+log_dest_endpoint_get_status(LogDestEndpoint *self, LogDestEndpointStatus *status)
+{
+  g_mutex_lock(&self->lock);
+  status->reachable = log_dest_endpoint_is_reachable(self);
+  status->observed_state = _observed_state(self);
+  status->admin_state = self->admin_state;
+  status->connected_reporters = self->connected_reporters;
+  status->last_change = self->last_change;
+  status->last_error = g_strdup(self->last_error);
+  g_mutex_unlock(&self->lock);
+}
+
+void
+log_dest_endpoint_status_clear(LogDestEndpointStatus *status)
+{
+  g_free(status->last_error);
+  status->last_error = NULL;
+}
+
+/* @func runs with the endpoint locked, see log_dest_endpoint_reporter_subscribe() */
+void
+log_dest_endpoint_foreach_reporter(LogDestEndpoint *self, LogDestEndpointReporterFunc func, gpointer user_data)
+{
+  g_mutex_lock(&self->lock);
+  for (GList *l = self->subscribers; l; l = l->next)
+    func((LogDestEndpointReporter *) l->data, user_data);
+  g_mutex_unlock(&self->lock);
+}
+
+/* e.g. after the server was fixed: retry now instead of at time-reopen() */
+void
+log_dest_endpoint_wake_up_reporters(LogDestEndpoint *self)
+{
+  g_mutex_lock(&self->lock);
+  _wake_up_subscribers(self);
+  g_mutex_unlock(&self->lock);
+}
+
 LogDestEndpointObservedState
 log_dest_endpoint_get_observed_state(LogDestEndpoint *self)
 {
@@ -230,10 +299,20 @@ log_dest_endpoint_reporter_unsubscribe(LogDestEndpointReporter *self)
   g_mutex_unlock(&endpoint->lock);
 }
 
+/* must be called before subscribing */
+void
+log_dest_endpoint_reporter_set_name(LogDestEndpointReporter *self, const gchar *name)
+{
+  g_assert(!self->wakeup);
+  g_free(self->name);
+  self->name = g_strdup(name);
+}
+
 void
 log_dest_endpoint_reporter_init(LogDestEndpointReporter *self, LogDestEndpoint *endpoint)
 {
   self->endpoint = endpoint;
+  self->name = NULL;
   self->failed = FALSE;
   self->connected = FALSE;
   self->wakeup = NULL;
@@ -249,6 +328,8 @@ log_dest_endpoint_reporter_deinit(LogDestEndpointReporter *self)
   log_dest_endpoint_reporter_unsubscribe(self);
   log_dest_endpoint_reporter_disconnected(self);
   self->endpoint = NULL;
+  g_free(self->name);
+  self->name = NULL;
 }
 
 /* LogDestEndpoint */
