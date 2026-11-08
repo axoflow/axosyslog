@@ -27,6 +27,7 @@
 #include "libtest/cr_template.h"
 
 #include "logthrdest/logthrdestdrv.h"
+#include "endpoint/endpoint-registry.h"
 #include "mainloop-worker.h"
 #include "apphook.h"
 
@@ -840,7 +841,12 @@ TestSuite(logthrdestdrv, .init = setup, .fini = teardown);
 #define FAILOVER_UP_WORKER 0
 #define FAILOVER_DOWN_WORKER 1
 
+#define FAILOVER_ENDPOINT_TRANSPORT "tcp"
+#define FAILOVER_ENDPOINT_ADDRESS "failover.test:514"
+
 static gint failover_down_workers;
+static gboolean failover_use_endpoint;
+static gint failover_time_reopen;
 static gint failover_connect_attempts[FAILOVER_NUM_WORKERS];
 static gint failover_inserts[FAILOVER_NUM_WORKERS];
 static TestThreadedDestDriver *fdd;
@@ -867,7 +873,26 @@ _failover_worker_construct(LogThreadedDestDriver *o, gint worker_index)
   log_threaded_dest_worker_init_instance(self, o, worker_index);
   self->connect = _failover_worker_connect;
   self->insert = _failover_worker_insert;
+  if (failover_use_endpoint)
+    log_threaded_dest_worker_set_endpoint(self, log_dest_driver_acquire_endpoint(&o->super, FAILOVER_ENDPOINT_TRANSPORT,
+                                          FAILOVER_ENDPOINT_ADDRESS));
   return self;
+}
+
+/* the worker's own attempt failed, not just its endpoint went down due to another worker */
+static void
+_wait_for_worker_failure(gint worker_index)
+{
+  LogDestEndpointReporter *reporter = &fdd->super.workers[worker_index]->endpoint_reporter;
+  gint c = 0;
+
+  while (!g_atomic_int_get(&reporter->failed) && c < MAX_SPIN_ITERATIONS)
+    {
+      _sleep_msec(1);
+      c++;
+    }
+  gboolean failed = g_atomic_int_get(&reporter->failed);
+  cr_assert(failed, "worker %d did not fail to connect", worker_index);
 }
 
 static gboolean
@@ -901,7 +926,7 @@ _setup_failover_dd(gint down_workers, const gchar *partition_key)
 
   fdd = test_threaded_dd_new(cfg);
   fdd->super.worker.construct = _failover_worker_construct;
-  fdd->super.time_reopen = 1;
+  fdd->super.time_reopen = failover_time_reopen;
   log_threaded_dest_driver_set_num_workers(&fdd->super.super.super, FAILOVER_NUM_WORKERS);
   if (partition_key)
     {
@@ -914,10 +939,20 @@ _setup_failover_dd(gint down_workers, const gchar *partition_key)
   cr_assert(log_pipe_init(&fdd->super.super.super.super));
   cr_assert(log_pipe_post_config_init(&fdd->super.super.super.super));
 
-  /* a worker marks itself unreachable right after its failed connect
-   * attempt, the second attempt proves the first one was accounted for */
   for (gint i = 0; i < FAILOVER_NUM_WORKERS; i++)
-    _wait_for_connect_attempts(i, (down_workers & (1 << i)) ? 2 : 1);
+    {
+      gboolean down = !!(down_workers & (1 << i));
+
+      if (down && failover_use_endpoint)
+        {
+          _wait_for_worker_failure(i);
+          continue;
+        }
+
+      /* a worker marks itself unreachable right after its failed connect
+       * attempt, the second attempt proves the first one was accounted for */
+      _wait_for_connect_attempts(i, down ? 2 : 1);
+    }
 }
 
 /* returns whether the destination accepted the message */
@@ -1139,9 +1174,51 @@ Test(logthrdestdrv_failover, worker_is_reachable_again_after_exhausting_its_retr
   _spin_for_counter_value(fdd->super.metrics.written_messages, 1);
 }
 
+Test(logthrdestdrv_failover, workers_of_a_disabled_endpoint_reject_on_destination_failover)
+{
+  failover_use_endpoint = TRUE;
+  _setup_failover_dd(0, NULL);
+
+  LogDestEndpoint *endpoint = fdd->super.workers[0]->endpoint_reporter.endpoint;
+  cr_assert_eq(endpoint, fdd->super.workers[1]->endpoint_reporter.endpoint);
+  cr_assert(_queue_message("1", TRUE));
+
+  log_dest_endpoint_set_admin_state(endpoint, LDE_ADMIN_DISABLED);
+  cr_assert_not(_queue_message("1", TRUE));
+  cr_assert(_queue_message("1", FALSE));
+
+  log_dest_endpoint_set_admin_state(endpoint, LDE_ADMIN_AUTO);
+  cr_assert(_queue_message("1", TRUE));
+}
+
+Test(logthrdestdrv_failover, workers_retry_as_soon_as_their_endpoint_becomes_reachable)
+{
+  failover_use_endpoint = TRUE;
+  failover_time_reopen = 3600;
+  _setup_failover_dd((1 << FAILOVER_UP_WORKER) | (1 << FAILOVER_DOWN_WORKER), NULL);
+  cr_assert_not(_queue_message("1", TRUE));
+
+  /* the server is back, and another driver sending to it noticed first */
+  g_atomic_int_set(&failover_down_workers, 0);
+  LogDestEndpointReporter other_driver;
+  log_dest_endpoint_reporter_init(&other_driver, fdd->super.workers[0]->endpoint_reporter.endpoint);
+  log_dest_endpoint_reporter_connected(&other_driver);
+
+  /* well before time-reopen() */
+  _wait_for_connect_attempts(FAILOVER_UP_WORKER, 2);
+  _wait_for_connect_attempts(FAILOVER_DOWN_WORKER, 2);
+  log_dest_endpoint_reporter_deinit(&other_driver);
+
+  cr_assert(_queue_message("1", TRUE));
+  _spin_for_counter_value(fdd->super.metrics.written_messages, 1);
+}
+
 static void
 failover_setup(void)
 {
+  failover_use_endpoint = FALSE;
+  failover_time_reopen = 1;
+
   app_startup();
 
   main_loop = main_loop_get_instance();

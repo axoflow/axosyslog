@@ -35,6 +35,7 @@
 #include "mainloop-threaded-worker.h"
 #include "timeutils/misc.h"
 #include "template/templates.h"
+#include "endpoint/endpoint.h"
 
 #include <iv.h>
 #include <iv_event.h>
@@ -101,6 +102,9 @@ struct _LogThreadedDestWorker
   time_t time_reopen;
 
   gboolean unreachable;
+
+  /* optional, set by the driver using log_threaded_dest_worker_set_endpoint() */
+  LogDestEndpointReporter endpoint_reporter;
 
   struct
   {
@@ -201,6 +205,14 @@ struct _LogThreadedDestDriver
   gint num_workers;
   gint created_workers;
   guint last_worker;
+
+  /* the endpoint the workers report to, see log_threaded_dest_driver_set_endpoint() */
+  struct
+  {
+    gchar *transport;
+    gchar *address;
+    gchar *url;
+  } endpoint;
 
   gboolean flush_on_key_change;
   gboolean worker_partition_autoscaling;
@@ -350,6 +362,14 @@ void log_threaded_dest_worker_init_instance(LogThreadedDestWorker *self,
                                             gint worker_index);
 void log_threaded_dest_worker_free_method(LogThreadedDestWorker *self);
 void log_threaded_dest_worker_free(LogThreadedDestWorker *self);
+void log_threaded_dest_worker_set_endpoint(LogThreadedDestWorker *self, LogDestEndpoint *endpoint);
+
+/* The endpoint all workers send to, so that each reports to it, unless
+ * the driver sets the endpoint of its workers on its own.  Call before
+ * log_threaded_dest_driver_init_method(). */
+void log_threaded_dest_driver_set_endpoint(LogThreadedDestDriver *self, const gchar *transport,
+                                           const gchar *host, gint port);
+void log_threaded_dest_driver_set_endpoint_url(LogThreadedDestDriver *self, const gchar *url);
 
 void log_threaded_dest_worker_written_bytes_add(LogThreadedDestWorker *self, gsize b);
 void log_threaded_dest_driver_insert_msg_length_stats(LogThreadedDestDriver *self, gsize len);
