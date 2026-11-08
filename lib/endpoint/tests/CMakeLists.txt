@@ -1,1 +1,2 @@
 add_unit_test(CRITERION TARGET test_endpoint)
+add_unit_test(CRITERION TARGET test_endpoint_registry)

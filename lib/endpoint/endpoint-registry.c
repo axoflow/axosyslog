@@ -1,0 +1,166 @@
+/*
+ * Copyright (c) 2026 Axoflow
+ * Copyright (c) 2026 Balazs Scheidler <balazs.scheidler@axoflow.com>
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * As an additional exemption you are allowed to compile & link against the
+ * OpenSSL libraries as published by the OpenSSL project. See the file
+ * COPYING for details.
+ *
+ */
+
+#include "endpoint/endpoint-registry.h"
+
+#include <string.h>
+
+static GMutex registry_lock;
+static GHashTable *registry;
+
+/* host names are case insensitive, file system paths (anything from the
+ * first slash, e.g. "localhost.afunix:/run/socket") are not */
+static gchar *
+_normalize_address(const gchar *address)
+{
+  gsize host_len = strcspn(address, "/");
+  gchar *normalized = g_strdup(address);
+
+  for (gsize i = 0; i < host_len; i++)
+    normalized[i] = g_ascii_tolower(normalized[i]);
+  return normalized;
+}
+
+static gboolean
+_has_port(const gchar *authority)
+{
+  const gchar *host_end = authority;
+
+  if (authority[0] == '[')
+    {
+      host_end = strchr(authority, ']');
+      if (!host_end)
+        return FALSE;
+    }
+  return strchr(host_end, ':') != NULL;
+}
+
+static const gchar *
+_default_port(const gchar *scheme)
+{
+  if (strcmp(scheme, "http") == 0)
+    return "80";
+  if (strcmp(scheme, "https") == 0)
+    return "443";
+  return NULL;
+}
+
+/* NOTE: runs with registry_lock held, takes ownership of @transport and @address */
+static LogDestEndpoint *
+_acquire(gchar *transport, gchar *address)
+{
+  gchar *key = g_strdup_printf("%s://%s", transport, address);
+
+  LogDestEndpoint *endpoint = g_hash_table_lookup(registry, key);
+  if (!endpoint)
+    {
+      endpoint = log_dest_endpoint_new(transport, address);
+      g_hash_table_insert(registry, endpoint->key, endpoint);
+    }
+  endpoint->ref_cnt++;
+
+  g_free(key);
+  g_free(transport);
+  g_free(address);
+  return endpoint;
+}
+
+LogDestEndpoint *
+log_dest_endpoint_registry_acquire(const gchar *transport, const gchar *address)
+{
+  g_assert(transport && transport[0] && address && address[0]);
+
+  g_mutex_lock(&registry_lock);
+  LogDestEndpoint *endpoint = _acquire(g_ascii_strdown(transport, -1), _normalize_address(address));
+  g_mutex_unlock(&registry_lock);
+
+  return endpoint;
+}
+
+/* The endpoint of a URL is its scheme and authority: the user info, path,
+ * query and fragment are dropped, and the default port of http/https is
+ * made explicit.  Returns NULL if @url has no scheme or host. */
+LogDestEndpoint *
+log_dest_endpoint_registry_acquire_url(const gchar *url)
+{
+  const gchar *scheme_end = strstr(url, "://");
+  if (!scheme_end || scheme_end == url)
+    return NULL;
+
+  const gchar *authority = scheme_end + 3;
+  gsize authority_len = strcspn(authority, "/?#");
+  const gchar *userinfo_end = memchr(authority, '@', authority_len);
+  if (userinfo_end)
+    {
+      authority_len -= userinfo_end + 1 - authority;
+      authority = userinfo_end + 1;
+    }
+  if (authority_len == 0)
+    return NULL;
+
+  gchar *transport = g_ascii_strdown(url, scheme_end - url);
+  gchar *address = g_ascii_strdown(authority, authority_len);
+
+  const gchar *default_port = _default_port(transport);
+  if (default_port && !_has_port(address))
+    {
+      gchar *address_with_port = g_strdup_printf("%s:%s", address, default_port);
+      g_free(address);
+      address = address_with_port;
+    }
+
+  g_mutex_lock(&registry_lock);
+  LogDestEndpoint *endpoint = _acquire(transport, address);
+  g_mutex_unlock(&registry_lock);
+
+  return endpoint;
+}
+
+/* an endpoint with an admin override is kept even if nobody holds it, so
+ * the override applies when a driver acquires it again, e.g. after a
+ * reload */
+void
+log_dest_endpoint_registry_release(LogDestEndpoint *endpoint)
+{
+  if (!endpoint)
+    return;
+
+  g_mutex_lock(&registry_lock);
+  g_assert(endpoint->ref_cnt > 0);
+  if (--endpoint->ref_cnt == 0 && log_dest_endpoint_get_admin_state(endpoint) == LDE_ADMIN_AUTO)
+    g_hash_table_remove(registry, endpoint->key);
+  g_mutex_unlock(&registry_lock);
+}
+
+void
+log_dest_endpoint_registry_global_init(void)
+{
+  registry = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, (GDestroyNotify) log_dest_endpoint_free);
+}
+
+void
+log_dest_endpoint_registry_global_deinit(void)
+{
+  g_hash_table_destroy(registry);
+  registry = NULL;
+}
