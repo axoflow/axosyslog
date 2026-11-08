@@ -60,6 +60,7 @@ struct _LogDestEndpointProbe
    * waiting in time. */
   void (*start)(LogDestEndpointProbe *self, gint timeout, LogDestEndpointProbeDoneFunc done, gpointer user_data);
   void (*cancel)(LogDestEndpointProbe *self);
+  /* frees the probe, see log_dest_endpoint_probe_free_method() */
   void (*free_fn)(LogDestEndpointProbe *self);
 };
 
@@ -94,6 +95,7 @@ log_dest_endpoint_probe_cancel(LogDestEndpointProbe *self)
 }
 
 void log_dest_endpoint_probe_init_instance(LogDestEndpointProbe *self, LogDestEndpoint *endpoint);
+void log_dest_endpoint_probe_free_method(LogDestEndpointProbe *self);
 void log_dest_endpoint_probe_free(LogDestEndpointProbe *self);
 
 void log_dest_endpoint_probe_options_init_instance(LogDestEndpointProbeOptions *self, const gchar *name);

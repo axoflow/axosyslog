@@ -31,9 +31,10 @@ log_dest_endpoint_probe_error_quark(void)
 
 /* LogDestEndpointProbe */
 
-static void
+void
 log_dest_endpoint_probe_free_method(LogDestEndpointProbe *self)
 {
+  g_free(self);
 }
 
 void
@@ -50,7 +51,6 @@ log_dest_endpoint_probe_free(LogDestEndpointProbe *self)
     return;
 
   self->free_fn(self);
-  g_free(self);
 }
 
 /* LogDestEndpointProbeOptions */

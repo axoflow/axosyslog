@@ -1,2 +1,3 @@
 add_unit_test(CRITERION TARGET test_endpoint)
 add_unit_test(CRITERION LIBTEST TARGET test_endpoint_registry)
+add_unit_test(CRITERION TARGET test_endpoint_threaded_probe)

@@ -3,6 +3,7 @@ set(ENDPOINT_HEADERS
     endpoint/endpoint-registry.h
     endpoint/endpoint-control.h
     endpoint/endpoint-probe.h
+    endpoint/endpoint-threaded-probe.h
     PARENT_SCOPE)
 
 set(ENDPOINT_SOURCES
@@ -10,6 +11,7 @@ set(ENDPOINT_SOURCES
     endpoint/endpoint-registry.c
     endpoint/endpoint-control.c
     endpoint/endpoint-probe.c
+    endpoint/endpoint-threaded-probe.c
     PARENT_SCOPE)
 
 add_test_subdirectory(tests)
