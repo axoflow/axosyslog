@@ -233,6 +233,34 @@ log {{ source(s_generator); destination(d_server); }};
         server.stop_listening()
 
 
+@pytest.mark.parametrize(
+    "driver,key,probe", [
+        # do not wait for the unreachable broker when stopping
+        (
+            'kafka(bootstrap-servers("127.0.0.1:{port}") topic("topic") flush-timeout-on-shutdown(0)',
+            "kafka://127.0.0.1:{port}", "kafka-metadata()",
+        ),
+        ('mongodb(uri("mongodb://127.0.0.1:{port}/db") collection("collection")', "mongodb://127.0.0.1:{port}", "mongodb-ping()"),
+    ],
+)
+def test_health_check_of_drivers_with_a_cluster_uses_their_client(config, syslog_ng, syslog_ng_ctl, port_allocator, driver, key, probe):
+    # nothing listens there
+    port = port_allocator()
+    key = key.format(port=port)
+    config.add_preamble(
+        """
+source s_generator {{ example-msg-generator(num(1) template("message")); }};
+destination d_cluster {{ {driver} health-check(interval(2) timeout(1) rise(1) fall(1))); }};
+log {{ source(s_generator); destination(d_cluster); }};
+""".format(driver=driver.format(port=port)),
+    )
+    syslog_ng.start(config)
+
+    assert wait_until_true(lambda: " health-check=unreachable" in _endpoint_line_of(syslog_ng_ctl, key))
+    show = syslog_ng_ctl.endpoint("show", key)["stdout"]
+    assert "health-check: {} mode(liveness)".format(probe) in show
+
+
 def _endpoint_line_of(syslog_ng_ctl, key):
     lines = [line for line in syslog_ng_ctl.endpoint("list")["stdout"].splitlines() if line.startswith("endpoint={} ".format(key))]
     return lines[0] if lines else ""
