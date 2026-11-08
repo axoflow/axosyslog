@@ -535,6 +535,67 @@ Test(http_loadbalancer, failed_targets_are_back_as_soon_as_their_endpoint_is_rea
   _free_load_balancer_with_endpoints(lb, endpoints, 2);
 }
 
+Test(http_loadbalancer, unreachable_if_the_endpoints_of_all_targets_are_down)
+{
+  LogDestEndpoint *endpoints[2];
+  HTTPLoadBalancer *lb = _construct_load_balancer_with_endpoints(endpoints, 2);
+
+  cr_assert(http_load_balancer_is_reachable(lb));
+  log_dest_endpoint_set_admin_state(endpoints[0], LDE_ADMIN_DISABLED);
+  cr_assert(http_load_balancer_is_reachable(lb));
+  log_dest_endpoint_set_admin_state(endpoints[1], LDE_ADMIN_DISABLED);
+  cr_assert_not(http_load_balancer_is_reachable(lb));
+
+  log_dest_endpoint_set_admin_state(endpoints[0], LDE_ADMIN_AUTO);
+  log_dest_endpoint_set_admin_state(endpoints[1], LDE_ADMIN_AUTO);
+  cr_assert(http_load_balancer_is_reachable(lb));
+  _free_load_balancer_with_endpoints(lb, endpoints, 2);
+}
+
+Test(http_loadbalancer, failed_targets_make_it_reachable_once_due_to_be_retried)
+{
+  LogDestEndpoint *endpoints[2];
+  HTTPLoadBalancer *lb = _construct_load_balancer_with_endpoints(endpoints, 2);
+  http_load_balancer_set_recovery_timeout(lb, 3600);
+
+  http_load_balancer_set_target_failed(lb, &lb->targets[0]);
+  http_load_balancer_set_target_failed(lb, &lb->targets[1]);
+  cr_assert_not(http_load_balancer_is_reachable(lb));
+
+  http_load_balancer_set_recovery_timeout(lb, 0);
+  cr_assert(http_load_balancer_is_reachable(lb));
+  _free_load_balancer_with_endpoints(lb, endpoints, 2);
+}
+
+static void
+_count_recoveries(gpointer user_data)
+{
+  (*(gint *) user_data)++;
+}
+
+Test(http_loadbalancer, the_owner_is_notified_when_the_endpoint_of_a_target_recovers)
+{
+  LogDestEndpoint *endpoints[2];
+  HTTPLoadBalancer *lb = _construct_load_balancer_with_endpoints(endpoints, 2);
+  gint recoveries = 0;
+  http_load_balancer_set_on_target_recovered(lb, _count_recoveries, &recoveries);
+  http_load_balancer_set_recovery_timeout(lb, 3600);
+
+  http_load_balancer_set_target_failed(lb, &lb->targets[0]);
+  http_load_balancer_set_target_failed(lb, &lb->targets[1]);
+  cr_assert_not(http_load_balancer_is_reachable(lb));
+
+  /* e.g. a health check gets through */
+  LogDestEndpointReporter other;
+  log_dest_endpoint_reporter_init(&other, endpoints[1]);
+  log_dest_endpoint_reporter_connected(&other);
+  cr_assert_eq(recoveries, 1);
+  cr_assert(http_load_balancer_is_reachable(lb));
+
+  log_dest_endpoint_reporter_deinit(&other);
+  _free_load_balancer_with_endpoints(lb, endpoints, 2);
+}
+
 void
 setup(void)
 {

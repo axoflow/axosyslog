@@ -271,8 +271,47 @@ static void
 _endpoint_became_reachable(gpointer user_data)
 {
   HTTPLoadBalancerTarget *target = (HTTPLoadBalancerTarget *) user_data;
+  HTTPLoadBalancer *self = target->load_balancer;
 
   g_atomic_int_set(&target->endpoint_recovered, TRUE);
+  if (self->on_target_recovered)
+    self->on_target_recovered(self->on_target_recovered_user_data);
+}
+
+void
+http_load_balancer_set_on_target_recovered(HTTPLoadBalancer *self, void (*func)(gpointer user_data),
+                                           gpointer user_data)
+{
+  self->on_target_recovered = func;
+  self->on_target_recovered_user_data = user_data;
+}
+
+static gboolean
+_is_recovery_due(HTTPLoadBalancer *self)
+{
+  /* self->lock must be held, see _check_recovery() */
+  return self->num_failed_targets > 0 && self->last_recovery_attempt != 0 &&
+         time(NULL) - self->last_recovery_attempt >= self->recovery_timeout;
+}
+
+gboolean
+http_load_balancer_is_reachable(HTTPLoadBalancer *self)
+{
+  gboolean reachable = FALSE;
+
+  g_mutex_lock(&self->lock);
+  _apply_endpoint_recoveries(self);
+  gboolean recovery_due = _is_recovery_due(self);
+  for (gint i = 0; i < self->num_targets && !reachable; i++)
+    {
+      HTTPLoadBalancerTarget *target = &self->targets[i];
+
+      /* a target down by its own failure is retried, one known to be down
+       * by its endpoint (e.g. a health check) is not */
+      reachable = _is_target_usable(target) || (target->state == HTTP_TARGET_FAILED && recovery_due);
+    }
+  g_mutex_unlock(&self->lock);
+  return reachable;
 }
 
 void
@@ -281,6 +320,7 @@ http_load_balancer_attach_endpoint(HTTPLoadBalancer *self, HTTPLoadBalancerTarge
 {
   g_assert(!_has_endpoint(target));
 
+  target->load_balancer = self;
   log_dest_endpoint_reporter_init(&target->endpoint_reporter, endpoint);
   log_dest_endpoint_reporter_set_name(&target->endpoint_reporter, name);
   log_dest_endpoint_reporter_subscribe(&target->endpoint_reporter, _endpoint_became_reachable, target);
@@ -499,6 +539,10 @@ http_load_balancer_set_target_failed(HTTPLoadBalancer *self, HTTPLoadBalancerTar
     }
   target->last_failure_time = time(NULL);
   target->endpoint_connected = FALSE;
+  /* start counting towards retrying failed targets, even if no messages
+   * come to choose a target, see http_load_balancer_is_reachable() */
+  if (self->last_recovery_attempt == 0)
+    self->last_recovery_attempt = target->last_failure_time;
 
   if (_has_endpoint(target))
     log_dest_endpoint_reporter_failed(&target->endpoint_reporter, "delivery-failed");

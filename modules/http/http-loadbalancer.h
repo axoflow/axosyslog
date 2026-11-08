@@ -63,6 +63,7 @@ struct _HTTPLoadBalancerTarget
   gboolean endpoint_connected;
   /* set when the endpoint becomes reachable, atomic */
   gint endpoint_recovered;
+  HTTPLoadBalancer *load_balancer;
 };
 
 gboolean http_lb_target_is_url_templated(HTTPLoadBalancerTarget *self);
@@ -89,6 +90,10 @@ struct _HTTPLoadBalancer
   gint num_failed_targets;
   gint recovery_timeout;
   time_t last_recovery_attempt;
+
+  /* called when the endpoint of a target becomes reachable, in any thread */
+  void (*on_target_recovered)(gpointer user_data);
+  gpointer on_target_recovered_user_data;
 };
 
 HTTPLoadBalancerTarget *http_load_balancer_choose_target(HTTPLoadBalancer *self, HTTPLoadBalancerClient *lbc);
@@ -106,6 +111,12 @@ void http_load_balancer_set_recovery_timeout(HTTPLoadBalancer *self, gint recove
 void http_load_balancer_attach_endpoint(HTTPLoadBalancer *self, HTTPLoadBalancerTarget *target,
                                         LogDestEndpoint *endpoint, const gchar *name);
 LogDestEndpoint *http_load_balancer_detach_endpoint(HTTPLoadBalancer *self, HTTPLoadBalancerTarget *target);
+
+/* FALSE if no target can be used: their endpoints are known to be down,
+ * and failed ones are not due to be retried yet; may run in any thread */
+gboolean http_load_balancer_is_reachable(HTTPLoadBalancer *self);
+void http_load_balancer_set_on_target_recovered(HTTPLoadBalancer *self, void (*func)(gpointer user_data),
+                                                gpointer user_data);
 HTTPLoadBalancer *http_load_balancer_new(void);
 void http_load_balancer_free(HTTPLoadBalancer *self);
 

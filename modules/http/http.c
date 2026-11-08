@@ -436,6 +436,25 @@ _is_any_header_templated(HTTPDestinationDriver *self)
  * reports to them.  A single url() is reported to by the workers, see
  * http-worker.c.  Templated urls are tracked by their scheme and
  * authority, unless those are templated too. */
+/* the workers report to no endpoint, the targets do: the driver is
+ * reachable if the load balancer has a target to use */
+static gboolean
+_is_reachable(LogThreadedDestDriver *s)
+{
+  HTTPDestinationDriver *self = (HTTPDestinationDriver *) s;
+
+  return http_load_balancer_is_reachable(self->load_balancer);
+}
+
+/* NOTE: runs in any thread */
+static void
+_wake_up_workers(gpointer user_data)
+{
+  HTTPDestinationDriver *self = (HTTPDestinationDriver *) user_data;
+
+  log_threaded_dest_driver_wake_up_workers(&self->super);
+}
+
 static void
 _attach_target_endpoints(HTTPDestinationDriver *self)
 {
@@ -443,6 +462,9 @@ _attach_target_endpoints(HTTPDestinationDriver *self)
 
   if (lb->num_targets < 2)
     return;
+
+  self->super.is_reachable = _is_reachable;
+  http_load_balancer_set_on_target_recovered(lb, _wake_up_workers, self);
 
   for (gint i = 0; i < lb->num_targets; i++)
     {
@@ -469,6 +491,7 @@ _detach_target_endpoints(HTTPDestinationDriver *self)
 
   for (gint i = 0; i < lb->num_targets; i++)
     log_dest_driver_release_endpoint(&self->super.super, http_load_balancer_detach_endpoint(lb, &lb->targets[i]));
+  http_load_balancer_set_on_target_recovered(lb, NULL, NULL);
 }
 
 gboolean
