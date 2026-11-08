@@ -94,6 +94,59 @@ DestDriver::set_worker_partition_key()
   return true;
 }
 
+std::shared_ptr<::grpc::ChannelCredentials>
+DestDriver::create_credentials()
+{
+  return this->credentials_builder.build();
+}
+
+::grpc::ChannelArguments
+DestDriver::create_channel_args()
+{
+  ::grpc::ChannelArguments args;
+
+  if (this->keepalive_time != -1)
+    args.SetInt(GRPC_ARG_KEEPALIVE_TIME_MS, this->keepalive_time);
+  if (this->keepalive_timeout != -1)
+    args.SetInt(GRPC_ARG_KEEPALIVE_TIMEOUT_MS, this->keepalive_timeout);
+  if (this->keepalive_max_pings_without_data != -1)
+    args.SetInt(GRPC_ARG_HTTP2_MAX_PINGS_WITHOUT_DATA, this->keepalive_max_pings_without_data);
+
+  if (this->compression)
+    args.SetCompressionAlgorithm(GRPC_COMPRESS_GZIP);
+
+  args.SetInt(GRPC_ARG_KEEPALIVE_PERMIT_WITHOUT_CALLS, 1);
+  args.SetInt(GRPC_ARG_USE_LOCAL_SUBCHANNEL_POOL, 1);
+
+  for (auto nv : this->int_extra_channel_args)
+    args.SetInt(nv.first, nv.second);
+  for (auto nv : this->string_extra_channel_args)
+    args.SetString(nv.first, nv.second);
+
+  return args;
+}
+
+std::shared_ptr<::grpc::Channel>
+DestDriver::create_channel()
+{
+  ::grpc::ChannelArguments args = this->create_channel_args();
+  auto credentials = this->create_credentials();
+  if (!credentials)
+    {
+      msg_error("Error querying gRPC credentials", log_pipe_location_tag((LogPipe *) this->super));
+      return nullptr;
+    }
+
+  auto channel_ = ::grpc::CreateCustomChannel(this->get_url(), credentials, args);
+  if (!channel_)
+    {
+      msg_error("Error creating gRPC channel", log_pipe_location_tag((LogPipe *) this->super));
+      return nullptr;
+    }
+
+  return channel_;
+}
+
 bool
 DestDriver::init()
 {
