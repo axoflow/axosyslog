@@ -105,6 +105,8 @@ lib/healthcheck
 lib/healthcheck/tests
 lib/endpoint
 lib/endpoint/tests
+modules/health-check
+modules/health-check/tests
 lib/file-monitor\.[ch]
 lib/cfg-source\.[ch]
 lib/metrics-pipe\.[ch]
