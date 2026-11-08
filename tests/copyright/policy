@@ -145,6 +145,7 @@ lib/transport/transport-globals\.[ch]
 syslog-ng-ctl/commands/log-level.[ch]
 syslog-ng-ctl/commands/attach.[ch]
 syslog-ng-ctl/commands/healthcheck.[ch]
+syslog-ng-ctl/commands/endpoint\.[ch]
 modules/python-modules/syslogng/confgen\.py
 modules/python-modules/syslogng/dest\.py
 modules/python-modules/syslogng/logger\.py

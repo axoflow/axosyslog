@@ -36,6 +36,7 @@
 #include "commands/query.h"
 #include "commands/license.h"
 #include "commands/healthcheck.h"
+#include "commands/endpoint.h"
 #include "commands/attach.h"
 
 #include <stdio.h>
@@ -138,6 +139,7 @@ static CommandDescriptor modes[] =
   { "list-files", no_options, "Print files present in config", slng_listfiles, NULL },
   { "export-config-graph", no_options, "export configuration graph", slng_export_config_graph, NULL },
   { "healthcheck", healthcheck_options, "Health check", slng_healthcheck, NULL },
+  { "endpoint", no_options, "Query and control the reachability of destination endpoints", NULL, endpoint_commands },
   { NULL, NULL },
 };
 
