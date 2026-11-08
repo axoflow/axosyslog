@@ -611,6 +611,7 @@ afsmtp_dd_init(LogPipe *s)
   if (!__check_required_options(self))
     return FALSE;
 
+  log_threaded_dest_driver_set_endpoint(&self->super, "smtp", self->host, self->port);
   if (!log_threaded_dest_driver_init_method(s))
     return FALSE;
 

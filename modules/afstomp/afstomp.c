@@ -355,6 +355,7 @@ afstomp_dd_init(LogPipe *s)
   STOMPDestDriver *self = (STOMPDestDriver *) s;
   GlobalConfig *cfg = log_pipe_get_config(s);
 
+  log_threaded_dest_driver_set_endpoint(&self->super, "stomp", self->host, self->port);
   if (!log_threaded_dest_driver_init_method(s))
     return FALSE;
 

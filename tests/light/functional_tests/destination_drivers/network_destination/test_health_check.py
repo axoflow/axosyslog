@@ -63,6 +63,25 @@ class _LineCollector(socketserver.ThreadingTCPServer):
         return all(any(message in line for line in self.lines) for message in messages)
 
 
+class _ClosingServer(socketserver.ThreadingTCPServer):
+    """accepts connections and closes them right away: enough for tcp-connect(), drivers fail fast"""
+
+    allow_reuse_address = True
+    daemon_threads = True
+
+    class _Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            pass
+
+    def __init__(self, port):
+        super().__init__(("127.0.0.1", port), self._Handler)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def stop_listening(self):
+        self.shutdown()
+        self.server_close()
+
+
 def _create_failover_config(config, port_allocator, health_check, time_reopen=1):
     # log {
     #     source(source);
@@ -180,6 +199,43 @@ def test_health_check_without_a_probe_of_a_udp_destination_is_an_error(config, s
     with pytest.raises(Exception):
         syslog_ng.start(config)
     assert syslog_ng.is_message_in_console_log("tcp-connect() needs a TCP endpoint")
+
+
+@pytest.mark.parametrize(
+    "driver,key_scheme", [
+        ('redis(host("127.0.0.1") port({port}) command("SET" "key" "$MSG")', "redis"),
+        ('mqtt(address("tcp://127.0.0.1:{port}") topic("topic")', "tcp"),
+        ('riemann(server("127.0.0.1") port({port})', "tcp"),
+        ('stomp(host("127.0.0.1") port({port})', "stomp"),
+        ('amqp(host("127.0.0.1") port({port}) username("user") password("password")', "amqp"),
+        ('smtp(host("127.0.0.1") port({port}) from("a@example.com") to("b@example.com") subject("s") body("b")', "smtp"),
+    ],
+)
+def test_health_check_of_drivers_with_a_server_defaults_to_tcp_connect(config, syslog_ng, syslog_ng_ctl, port_allocator, driver, key_scheme):
+    port = port_allocator()
+    # the driver options are left open, health-check() is appended
+    driver = driver.format(port=port)
+    config.add_preamble(
+        """
+source s_generator {{ example-msg-generator(num(1) template("message")); }};
+destination d_server {{ {driver} health-check(interval(1) timeout(1) rise(1))); }};
+log {{ source(s_generator); destination(d_server); }};
+""".format(driver=driver),
+    )
+    server = _ClosingServer(port)
+    try:
+        syslog_ng.start(config)
+        key = "{}://127.0.0.1:{}".format(key_scheme, port)
+        assert wait_until_true(lambda: " health-check=reachable" in _endpoint_line_of(syslog_ng_ctl, key))
+        show = syslog_ng_ctl.endpoint("show", key)["stdout"]
+        assert "health-check: tcp-connect() mode(liveness)" in show
+    finally:
+        server.stop_listening()
+
+
+def _endpoint_line_of(syslog_ng_ctl, key):
+    lines = [line for line in syslog_ng_ctl.endpoint("list")["stdout"].splitlines() if line.startswith("endpoint={} ".format(key))]
+    return lines[0] if lines else ""
 
 
 def test_health_check_of_an_endpoint_in_two_destinations_is_an_error(config, syslog_ng, port_allocator):

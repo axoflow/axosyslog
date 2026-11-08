@@ -1245,6 +1245,39 @@ _initialize_dbi(AFSqlDestDriver *self)
   return TRUE;
 }
 
+/* the default ports of the network databases, file based ones (sqlite)
+ * have no endpoint */
+static gint
+_default_port(const gchar *type)
+{
+  static const struct
+  {
+    const gchar *type;
+    gint port;
+  } defaults[] =
+  {
+    { "mysql", 3306 },
+    { "pgsql", 5432 },
+    { "freetds", 1433 },
+    { "oracle", 1521 },
+  };
+
+  for (gsize i = 0; i < G_N_ELEMENTS(defaults); i++)
+    {
+      if (strcmp(defaults[i].type, type) == 0)
+        return defaults[i].port;
+    }
+  return -1;
+}
+
+static void
+_set_endpoint(AFSqlDestDriver *self)
+{
+  gint port = self->port && self->port[0] ? atoi(self->port) : _default_port(self->type);
+
+  log_threaded_dest_driver_set_endpoint(&self->super, self->type, self->host, port);
+}
+
 static gboolean
 afsql_dd_init(LogPipe *s)
 {
@@ -1272,6 +1305,7 @@ afsql_dd_init(LogPipe *s)
   if (!_init_fields_from_columns_and_values(self))
     return FALSE;
 
+  _set_endpoint(self);
   if (!log_threaded_dest_driver_init_method(s))
     return FALSE;
 
