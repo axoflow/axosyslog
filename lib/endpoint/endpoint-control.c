@@ -67,6 +67,8 @@ _format_endpoint_line(LogDestEndpoint *endpoint, gpointer user_data)
                          log_dest_endpoint_admin_state_to_str(status.admin_state),
                          status.connected_reporters);
   _format_time(result, status.last_change);
+  if (status.health_check_owner)
+    g_string_append_printf(result, " health-check=%s", log_dest_endpoint_observed_state_to_str(status.probe_verdict));
   if (status.last_error)
     g_string_append_printf(result, " last-error=%s", status.last_error);
   g_string_append_c(result, '\n');
@@ -102,6 +104,12 @@ _show(LogDestEndpoint *endpoint, GString *result)
                          status.connected_reporters);
   _format_time(result, status.last_change);
   g_string_append_printf(result, "\nlast-error: %s\n", status.last_error ? : "");
+  if (status.health_check_owner)
+    g_string_append_printf(result, "health-check: %s, configured in %s, verdict: %s\n",
+                           status.health_check_description, status.health_check_owner,
+                           log_dest_endpoint_observed_state_to_str(status.probe_verdict));
+  else
+    g_string_append(result, "health-check: none\n");
   g_string_append(result, "destinations:\n");
   log_dest_endpoint_foreach_reporter(endpoint, _format_reporter, result);
   log_dest_endpoint_status_clear(&status);

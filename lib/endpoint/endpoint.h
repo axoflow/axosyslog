@@ -89,6 +89,13 @@ typedef struct _LogDestEndpoint
   gchar *last_error;
   GList *subscribers;
 
+  /* the destination owning the health check of this endpoint, if any */
+  gchar *health_check_owner;
+  gchar *health_check_description;
+  /* liveness probes decide on their own, recovery probes only recover */
+  gboolean health_check_overrides;
+  LogDestEndpointObservedState probe_verdict;
+
   StatsCounterItem *reachable_gauge;
   StatsCounterItem *connection_failures;
 } LogDestEndpoint;
@@ -143,6 +150,10 @@ typedef struct _LogDestEndpointStatus
 {
   gboolean reachable;
   LogDestEndpointObservedState observed_state;
+  /* NULL without a health check, see log_dest_endpoint_claim_health_check() */
+  gchar *health_check_owner;
+  gchar *health_check_description;
+  LogDestEndpointObservedState probe_verdict;
   LogDestEndpointAdminState admin_state;
   gint connected_reporters;
   gint64 last_change;
@@ -180,6 +191,12 @@ void log_dest_endpoint_reporter_disconnected(LogDestEndpointReporter *self);
 void log_dest_endpoint_reporter_subscribe(LogDestEndpointReporter *self, LogDestEndpointWakeupFunc wakeup,
                                           gpointer user_data);
 void log_dest_endpoint_reporter_unsubscribe(LogDestEndpointReporter *self);
+
+/* used by health checks, see health-check.h */
+gboolean log_dest_endpoint_claim_health_check(LogDestEndpoint *self, const gchar *owner, const gchar *description,
+                                              gboolean overrides, gchar **current_owner);
+void log_dest_endpoint_unclaim_health_check(LogDestEndpoint *self);
+void log_dest_endpoint_report_probe_verdict(LogDestEndpoint *self, gboolean up, const gchar *error);
 
 /* used by the registry */
 LogDestEndpoint *log_dest_endpoint_new(const gchar *transport, const gchar *address);

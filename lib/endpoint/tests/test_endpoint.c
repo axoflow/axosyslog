@@ -280,6 +280,81 @@ Test(endpoint, reporters_can_be_listed_by_name_and_woken_up_on_demand)
   log_dest_endpoint_free(endpoint);
 }
 
+Test(endpoint, only_one_health_check_can_claim_an_endpoint)
+{
+  LogDestEndpoint *endpoint = log_dest_endpoint_new("tcp", "host:514");
+  gchar *current_owner = NULL;
+
+  cr_assert(log_dest_endpoint_claim_health_check(endpoint, "d_first#0", "tcp-connect()", TRUE, &current_owner));
+  cr_assert_not(log_dest_endpoint_claim_health_check(endpoint, "d_second#0", "tcp-connect()", TRUE, &current_owner));
+  cr_assert_str_eq(current_owner, "d_first#0");
+  g_free(current_owner);
+
+  log_dest_endpoint_unclaim_health_check(endpoint);
+  cr_assert(log_dest_endpoint_claim_health_check(endpoint, "d_second#0", "tcp-connect()", TRUE, &current_owner));
+
+  log_dest_endpoint_unclaim_health_check(endpoint);
+  log_dest_endpoint_free(endpoint);
+}
+
+Test(endpoint, a_liveness_verdict_overrides_the_destinations)
+{
+  LogDestEndpoint *endpoint = log_dest_endpoint_new("tcp", "host:514");
+  LogDestEndpointReporter a;
+  gint wakeups = 0;
+  gchar *current_owner = NULL;
+  log_dest_endpoint_reporter_init(&a, endpoint);
+  log_dest_endpoint_reporter_subscribe(&a, _count_wakeup, &wakeups);
+
+  cr_assert(log_dest_endpoint_claim_health_check(endpoint, "d_network#0", "tcp-connect()", TRUE, &current_owner));
+  log_dest_endpoint_reporter_connected(&a);
+
+  /* e.g. a half-open connection: the server is gone, but the destination did not notice yet */
+  log_dest_endpoint_report_probe_verdict(endpoint, FALSE, "Connection refused");
+  cr_assert_not(log_dest_endpoint_is_reachable(endpoint));
+  cr_assert_not(log_dest_endpoint_reporter_is_reachable(&a));
+  gchar *last_error = log_dest_endpoint_dup_last_error(endpoint);
+  cr_assert_str_eq(last_error, "health-check: Connection refused");
+  g_free(last_error);
+
+  log_dest_endpoint_reporter_failed(&a, "reset");
+  log_dest_endpoint_report_probe_verdict(endpoint, TRUE, NULL);
+  cr_assert(log_dest_endpoint_is_reachable(endpoint));
+  cr_assert_eq(wakeups, 1);
+
+  /* without the health check, the destinations decide again */
+  log_dest_endpoint_unclaim_health_check(endpoint);
+  cr_assert_not(log_dest_endpoint_is_reachable(endpoint));
+
+  log_dest_endpoint_reporter_deinit(&a);
+  log_dest_endpoint_free(endpoint);
+}
+
+Test(endpoint, a_recovery_verdict_only_recovers_the_endpoint)
+{
+  LogDestEndpoint *endpoint = log_dest_endpoint_new("tcp", "host:514");
+  LogDestEndpointReporter a;
+  gint wakeups = 0;
+  gchar *current_owner = NULL;
+  log_dest_endpoint_reporter_init(&a, endpoint);
+  log_dest_endpoint_reporter_subscribe(&a, _count_wakeup, &wakeups);
+
+  cr_assert(log_dest_endpoint_claim_health_check(endpoint, "d_network#0", "tcp-connect()", FALSE, &current_owner));
+  log_dest_endpoint_reporter_connected(&a);
+  log_dest_endpoint_report_probe_verdict(endpoint, FALSE, "Connection refused");
+  cr_assert(log_dest_endpoint_is_reachable(endpoint));
+
+  log_dest_endpoint_reporter_failed(&a, "refused");
+  cr_assert_not(log_dest_endpoint_is_reachable(endpoint));
+  log_dest_endpoint_report_probe_verdict(endpoint, TRUE, NULL);
+  cr_assert(log_dest_endpoint_is_reachable(endpoint));
+  cr_assert_eq(wakeups, 1);
+
+  log_dest_endpoint_unclaim_health_check(endpoint);
+  log_dest_endpoint_reporter_deinit(&a);
+  log_dest_endpoint_free(endpoint);
+}
+
 Test(endpoint, metrics_follow_the_endpoint)
 {
   LogDestEndpoint *endpoint = log_dest_endpoint_new("tcp", "host:514");

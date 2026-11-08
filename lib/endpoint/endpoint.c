@@ -30,6 +30,10 @@
 static LogDestEndpointObservedState
 _observed_state(LogDestEndpoint *self)
 {
+  /* a liveness probe overrides what the destinations observe, once it has a verdict */
+  if (self->health_check_overrides && self->probe_verdict != LDE_OBSERVED_UNKNOWN)
+    return self->probe_verdict;
+
   if (self->connected_reporters > 0)
     return LDE_OBSERVED_REACHABLE;
   return self->last_attempt;
@@ -130,6 +134,9 @@ log_dest_endpoint_get_status(LogDestEndpoint *self, LogDestEndpointStatus *statu
   status->connected_reporters = self->connected_reporters;
   status->last_change = self->last_change;
   status->last_error = g_strdup(self->last_error);
+  status->health_check_owner = g_strdup(self->health_check_owner);
+  status->health_check_description = g_strdup(self->health_check_description);
+  status->probe_verdict = self->probe_verdict;
   g_mutex_unlock(&self->lock);
 }
 
@@ -138,6 +145,68 @@ log_dest_endpoint_status_clear(LogDestEndpointStatus *status)
 {
   g_free(status->last_error);
   status->last_error = NULL;
+  g_free(status->health_check_owner);
+  status->health_check_owner = NULL;
+  g_free(status->health_check_description);
+  status->health_check_description = NULL;
+}
+
+/* only one destination may health check an endpoint, a second one is a
+ * configuration error: returns FALSE with the name of the current owner in
+ * @current_owner (to be freed by the caller) */
+gboolean
+log_dest_endpoint_claim_health_check(LogDestEndpoint *self, const gchar *owner, const gchar *description,
+                                     gboolean overrides, gchar **current_owner)
+{
+  g_mutex_lock(&self->lock);
+  if (self->health_check_owner)
+    {
+      *current_owner = g_strdup(self->health_check_owner);
+      g_mutex_unlock(&self->lock);
+      return FALSE;
+    }
+
+  self->health_check_owner = g_strdup(owner);
+  self->health_check_description = g_strdup(description);
+  self->health_check_overrides = overrides;
+  self->probe_verdict = LDE_OBSERVED_UNKNOWN;
+  g_mutex_unlock(&self->lock);
+  return TRUE;
+}
+
+void
+log_dest_endpoint_unclaim_health_check(LogDestEndpoint *self)
+{
+  g_mutex_lock(&self->lock);
+  g_free(self->health_check_owner);
+  self->health_check_owner = NULL;
+  g_free(self->health_check_description);
+  self->health_check_description = NULL;
+  self->health_check_overrides = FALSE;
+  self->probe_verdict = LDE_OBSERVED_UNKNOWN;
+  _update_reachability(self);
+  g_mutex_unlock(&self->lock);
+}
+
+/* the health check changed its mind (after rise() successes or fall() failures) */
+void
+log_dest_endpoint_report_probe_verdict(LogDestEndpoint *self, gboolean up, const gchar *error)
+{
+  g_mutex_lock(&self->lock);
+  self->probe_verdict = up ? LDE_OBSERVED_REACHABLE : LDE_OBSERVED_UNREACHABLE;
+
+  /* a recovery probe does not mark the endpoint down, but finding it up
+   * counts as a successful attempt, waking up the destinations */
+  if (!self->health_check_overrides && up)
+    g_atomic_int_set(&self->last_attempt, LDE_OBSERVED_REACHABLE);
+
+  if (!up && error)
+    {
+      g_free(self->last_error);
+      self->last_error = g_strdup_printf("health-check: %s", error);
+    }
+  _update_reachability(self);
+  g_mutex_unlock(&self->lock);
 }
 
 /* @func runs with the endpoint locked, see log_dest_endpoint_reporter_subscribe() */
@@ -396,6 +465,7 @@ void
 log_dest_endpoint_free(LogDestEndpoint *self)
 {
   g_assert(!self->subscribers);
+  g_assert(!self->health_check_owner);
   _unregister_counters(self);
   g_mutex_clear(&self->lock);
   g_free(self->last_error);
