@@ -22,6 +22,7 @@
  */
 
 #include "endpoint/endpoint-registry.h"
+#include "messages.h"
 
 #include <string.h>
 
@@ -136,15 +137,25 @@ log_dest_endpoint_registry_acquire_url(const gchar *url)
   return endpoint;
 }
 
-LogDestEndpoint *
-log_dest_endpoint_registry_lookup(const gchar *key)
+static gboolean
+_split_key(const gchar *key, gchar **transport, gchar **address)
 {
   const gchar *transport_end = strstr(key, "://");
   if (!transport_end || transport_end == key || !transport_end[3])
+    return FALSE;
+
+  *transport = g_ascii_strdown(key, transport_end - key);
+  *address = _normalize_address(transport_end + 3);
+  return TRUE;
+}
+
+LogDestEndpoint *
+log_dest_endpoint_registry_lookup(const gchar *key)
+{
+  gchar *transport, *address;
+  if (!_split_key(key, &transport, &address))
     return NULL;
 
-  gchar *transport = g_ascii_strdown(key, transport_end - key);
-  gchar *address = _normalize_address(transport_end + 3);
   gchar *normalized_key = g_strdup_printf("%s://%s", transport, address);
 
   g_mutex_lock(&registry_lock);
@@ -202,6 +213,136 @@ log_dest_endpoint_registry_release(LogDestEndpoint *endpoint)
   if (--endpoint->ref_cnt == 0 && log_dest_endpoint_get_admin_state(endpoint) == LDE_ADMIN_AUTO)
     g_hash_table_remove(registry, endpoint->key);
   g_mutex_unlock(&registry_lock);
+}
+
+/* persistence of admin overrides */
+
+#define ADMIN_STATE_PERSIST_PREFIX "endpoint.admin_state("
+#define ADMIN_STATE_PERSIST_SUFFIX ")"
+
+typedef struct _PersistedAdminState
+{
+  guint32 admin_state;
+} PersistedAdminState;
+
+static gchar *
+_format_admin_state_persist_name(const gchar *key)
+{
+  return g_strdup_printf(ADMIN_STATE_PERSIST_PREFIX "%s" ADMIN_STATE_PERSIST_SUFFIX, key);
+}
+
+static gchar *
+_extract_key_from_admin_state_persist_name(const gchar *name)
+{
+  if (!g_str_has_prefix(name, ADMIN_STATE_PERSIST_PREFIX) || !g_str_has_suffix(name, ADMIN_STATE_PERSIST_SUFFIX))
+    return NULL;
+
+  gsize prefix_len = strlen(ADMIN_STATE_PERSIST_PREFIX);
+  return g_strndup(name + prefix_len, strlen(name) - prefix_len - strlen(ADMIN_STATE_PERSIST_SUFFIX));
+}
+
+/* an endpoint following its observed state needs no entry */
+void
+log_dest_endpoint_registry_save_admin_state(PersistState *state, LogDestEndpoint *endpoint)
+{
+  gchar *persist_name = _format_admin_state_persist_name(log_dest_endpoint_get_key(endpoint));
+  LogDestEndpointAdminState admin_state = log_dest_endpoint_get_admin_state(endpoint);
+
+  if (admin_state == LDE_ADMIN_AUTO)
+    {
+      persist_state_remove_entry(state, persist_name);
+      g_free(persist_name);
+      return;
+    }
+
+  PersistEntryHandle handle = persist_state_alloc_entry(state, persist_name, sizeof(PersistedAdminState));
+  if (handle)
+    {
+      PersistedAdminState *persisted = persist_state_map_entry(state, handle);
+      persisted->admin_state = GUINT32_TO_BE(admin_state);
+      persist_state_unmap_entry(state, handle);
+    }
+  else
+    {
+      msg_error("Error storing the admin state of a destination endpoint in the persist file",
+                evt_tag_str("endpoint", log_dest_endpoint_get_key(endpoint)));
+    }
+  g_free(persist_name);
+}
+
+static void
+_collect_admin_state_persist_names(gchar *name, gint entry_size, gpointer entry, gpointer user_data)
+{
+  GPtrArray *names = (GPtrArray *) user_data;
+
+  if (g_str_has_prefix(name, ADMIN_STATE_PERSIST_PREFIX))
+    g_ptr_array_add(names, g_strdup(name));
+}
+
+static gboolean
+_load_admin_state(PersistState *state, const gchar *persist_name, LogDestEndpointAdminState *admin_state)
+{
+  gsize size;
+  guint8 version;
+  PersistEntryHandle handle = persist_state_lookup_entry(state, persist_name, &size, &version);
+
+  if (!handle || size != sizeof(PersistedAdminState))
+    return FALSE;
+
+  PersistedAdminState *persisted = persist_state_map_entry(state, handle);
+  guint32 value = GUINT32_FROM_BE(persisted->admin_state);
+  persist_state_unmap_entry(state, handle);
+
+  if (value != LDE_ADMIN_DISABLED && value != LDE_ADMIN_FORCED_UP)
+    return FALSE;
+
+  *admin_state = value;
+  return TRUE;
+}
+
+static void
+_restore_admin_state(PersistState *state, const gchar *persist_name)
+{
+  gchar *key = _extract_key_from_admin_state_persist_name(persist_name);
+  gchar *transport, *address;
+  LogDestEndpointAdminState admin_state;
+
+  if (!key || !_load_admin_state(state, persist_name, &admin_state) || !_split_key(key, &transport, &address))
+    {
+      msg_warning("Dropping invalid destination endpoint admin state from the persist file",
+                  evt_tag_str("persist_name", persist_name));
+      persist_state_remove_entry(state, persist_name);
+      g_free(key);
+      return;
+    }
+
+  /* _acquire() takes over transport and address */
+  g_mutex_lock(&registry_lock);
+  LogDestEndpoint *endpoint = _acquire(transport, address);
+  g_mutex_unlock(&registry_lock);
+
+  log_dest_endpoint_set_admin_state(endpoint, admin_state);
+  msg_notice("Restored the admin state of a destination endpoint",
+             evt_tag_str("endpoint", log_dest_endpoint_get_key(endpoint)),
+             evt_tag_str("admin", log_dest_endpoint_admin_state_to_str(admin_state)));
+
+  /* kept by the registry due to the override */
+  log_dest_endpoint_registry_release(endpoint);
+  g_free(key);
+}
+
+void
+log_dest_endpoint_registry_restore_admin_states(PersistState *state)
+{
+  GPtrArray *names = g_ptr_array_new_with_free_func(g_free);
+
+  /* looking the entries up (instead of using the foreach data) also marks
+   * them as in use, so they are kept for the next restart */
+  persist_state_foreach_entry(state, _collect_admin_state_persist_names, names);
+  for (guint i = 0; i < names->len; i++)
+    _restore_admin_state(state, g_ptr_array_index(names, i));
+
+  g_ptr_array_free(names, TRUE);
 }
 
 void

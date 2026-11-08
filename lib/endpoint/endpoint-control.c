@@ -26,6 +26,8 @@
 #include "control/control-connection.h"
 #include "control/control-commands.h"
 #include "messages.h"
+#include "mainloop.h"
+#include "cfg.h"
 
 #include <string.h>
 
@@ -36,6 +38,8 @@
  * ENDPOINT PROBE <key>
  *
  * where <key> is "<transport>://<address>", as listed by ENDPOINT LIST.
+ * Admin overrides (DISABLE, FORCE_UP) are kept in the persist file, so they
+ * survive restarts, too.
  */
 
 static void
@@ -107,6 +111,11 @@ static void
 _set_admin_state(LogDestEndpoint *endpoint, LogDestEndpointAdminState admin_state, GString *result)
 {
   log_dest_endpoint_set_admin_state(endpoint, admin_state);
+
+  GlobalConfig *cfg = main_loop_get_current_config(main_loop_get_instance());
+  if (cfg && cfg->state)
+    log_dest_endpoint_registry_save_admin_state(cfg->state, endpoint);
+
   msg_notice("Destination endpoint admin state changed",
              evt_tag_str("endpoint", log_dest_endpoint_get_key(endpoint)),
              evt_tag_str("admin", log_dest_endpoint_admin_state_to_str(admin_state)));

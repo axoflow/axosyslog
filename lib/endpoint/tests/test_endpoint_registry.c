@@ -25,6 +25,7 @@
 
 #include "endpoint/endpoint-registry.h"
 #include "apphook.h"
+#include "libtest/persist_lib.h"
 #include "driver.h"
 #include "cfg.h"
 
@@ -168,6 +169,67 @@ Test(endpoint_registry, foreach_walks_the_endpoints_in_the_order_of_their_keys)
   g_string_free(keys, TRUE);
   for (gint i = 0; i < G_N_ELEMENTS(endpoints); i++)
     log_dest_endpoint_registry_release(endpoints[i]);
+}
+
+static void
+_set_admin_state_and_save(PersistState *state, const gchar *transport, const gchar *address,
+                          LogDestEndpointAdminState admin_state)
+{
+  LogDestEndpoint *endpoint = log_dest_endpoint_registry_acquire(transport, address);
+  log_dest_endpoint_set_admin_state(endpoint, admin_state);
+  log_dest_endpoint_registry_save_admin_state(state, endpoint);
+  log_dest_endpoint_registry_release(endpoint);
+}
+
+/* what a restart does to the in-memory registry */
+static void
+_forget_admin_state(const gchar *key)
+{
+  LogDestEndpoint *endpoint = log_dest_endpoint_registry_lookup(key);
+  cr_assert_not_null(endpoint, "%s is not in the registry", key);
+  log_dest_endpoint_set_admin_state(endpoint, LDE_ADMIN_AUTO);
+  log_dest_endpoint_registry_release(endpoint);
+  cr_assert_null(log_dest_endpoint_registry_lookup(key));
+}
+
+static LogDestEndpointAdminState
+_lookup_admin_state(const gchar *key)
+{
+  LogDestEndpoint *endpoint = log_dest_endpoint_registry_lookup(key);
+  cr_assert_not_null(endpoint, "%s was not restored", key);
+  LogDestEndpointAdminState admin_state = log_dest_endpoint_get_admin_state(endpoint);
+  log_dest_endpoint_registry_release(endpoint);
+  return admin_state;
+}
+
+Test(endpoint_registry, admin_overrides_survive_restarts)
+{
+  PersistState *state = clean_and_create_persist_state_for_test("test_endpoint_registry_admin_state.persist");
+
+  _set_admin_state_and_save(state, "tcp", "disabled:514", LDE_ADMIN_DISABLED);
+  _set_admin_state_and_save(state, "tcp", "forced:514", LDE_ADMIN_FORCED_UP);
+  _set_admin_state_and_save(state, "tcp", "enabled-again:514", LDE_ADMIN_DISABLED);
+  _set_admin_state_and_save(state, "tcp", "enabled-again:514", LDE_ADMIN_AUTO);
+
+  for (gint restart = 0; restart < 2; restart++)
+    {
+      state = restart_persist_state(state);
+      _forget_admin_state("tcp://disabled:514");
+      _forget_admin_state("tcp://forced:514");
+
+      log_dest_endpoint_registry_restore_admin_states(state);
+      cr_assert_eq(_lookup_admin_state("tcp://disabled:514"), LDE_ADMIN_DISABLED);
+      cr_assert_eq(_lookup_admin_state("tcp://forced:514"), LDE_ADMIN_FORCED_UP);
+      cr_assert_null(log_dest_endpoint_registry_lookup("tcp://enabled-again:514"));
+    }
+
+  _set_admin_state_and_save(state, "tcp", "disabled:514", LDE_ADMIN_AUTO);
+  _set_admin_state_and_save(state, "tcp", "forced:514", LDE_ADMIN_AUTO);
+  state = restart_persist_state(state);
+  log_dest_endpoint_registry_restore_admin_states(state);
+  cr_assert_null(log_dest_endpoint_registry_lookup("tcp://disabled:514"));
+
+  cancel_and_destroy_persist_state(state);
 }
 
 static gboolean

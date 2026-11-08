@@ -25,6 +25,7 @@
 #define ENDPOINT_ENDPOINT_REGISTRY_H_INCLUDED
 
 #include "endpoint/endpoint.h"
+#include "persist-state.h"
 
 /*
  * The process-wide table of destination endpoints, keyed by
@@ -47,6 +48,11 @@ typedef void (*LogDestEndpointFunc)(LogDestEndpoint *endpoint, gpointer user_dat
 
 /* in the order of their keys, @func runs with the registry locked */
 void log_dest_endpoint_registry_foreach(LogDestEndpointFunc func, gpointer user_data);
+
+/* admin overrides survive restarts through the persist file: save after
+ * each change, restore at startup, before the drivers are initialized */
+void log_dest_endpoint_registry_save_admin_state(PersistState *state, LogDestEndpoint *endpoint);
+void log_dest_endpoint_registry_restore_admin_states(PersistState *state);
 
 void log_dest_endpoint_registry_global_init(void);
 void log_dest_endpoint_registry_global_deinit(void);
