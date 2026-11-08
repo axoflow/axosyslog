@@ -46,6 +46,7 @@
 #include "timeutils/misc.h"
 #include "stats/stats-control.h"
 #include "healthcheck/healthcheck-control.h"
+#include "endpoint/endpoint-control.h"
 #include "signal-handler.h"
 #include "file-monitor.h"
 
@@ -810,6 +811,7 @@ main_loop_read_and_init_config(MainLoop *self)
   main_loop_register_control_commands(self);
   stats_register_control_commands();
   healthcheck_register_control_commands();
+  log_dest_endpoint_register_control_commands();
   return 0;
 }
 
