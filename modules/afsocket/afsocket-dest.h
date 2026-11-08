@@ -29,8 +29,10 @@
 #include "socket/transport-mapper.h"
 #include "driver.h"
 #include "logwriter.h"
+#include "endpoint/endpoint.h"
 
 #include <iv.h>
+#include <iv_event.h>
 
 typedef struct _AFSocketDestDriver AFSocketDestDriver;
 typedef struct _AFSocketDestKeptAliveConnection AFSocketDestKeptAliveConnection;
@@ -67,7 +69,13 @@ struct _AFSocketDestDriver
   TransportMapper *transport_mapper;
   gchar *driver_name;
 
-  gboolean currently_unreachable;
+  /* the endpoint we are currently sending to; with failover(servers()) we
+   * may have targeted several, their reporters are kept until deinit, as
+   * the source threads read @endpoint_reporter without locking */
+  LogDestEndpointReporter *endpoint_reporter;
+  GPtrArray *endpoint_reporters;
+  struct iv_event endpoint_wakeup;
+  gboolean endpoint_wakeup_registered;
 
   struct
   {
@@ -80,6 +88,10 @@ struct _AFSocketDestDriver
   guint32 (*get_construct_writer_flags)(AFSocketDestDriver *self);
   gboolean (*setup_addresses)(AFSocketDestDriver *s);
   const gchar *(*get_dest_name)(const AFSocketDestDriver *s);
+  /* optional: all the destinations the driver may send to, e.g. the
+   * failover servers, defaults to the current one, see get_dest_name() */
+  void (*foreach_dest_name)(const AFSocketDestDriver *s, void (*func)(const gchar *dest_name, gpointer user_data),
+                            gpointer user_data);
 
   void (*save_connection)(AFSocketDestDriver *s);
   gboolean (*should_restore_connection)(AFSocketDestDriver *s, AFSocketDestKeptAliveConnection *c);
