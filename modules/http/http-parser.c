@@ -57,7 +57,6 @@ static CfgLexerKeyword http_keywords[] =
   { "retry",            KW_RETRY },
   { "drop",             KW_DROP },
   { "disconnect",       KW_DISCONNECT },
-  { "timeout",          KW_TIMEOUT },
   { "tls",              KW_TLS },
   { "flush_bytes",      KW_BATCH_BYTES, KWS_OBSOLETE, "The flush-bytes option is deprecated. Use batch-bytes instead." },
   { "batch_bytes",      KW_BATCH_BYTES },

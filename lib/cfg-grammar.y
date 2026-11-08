@@ -453,6 +453,10 @@ main_location_print (FILE *yyo, YYLTYPE const * const yylocp)
 /* metrics template */
 %token KW_LABELS                      10530
 
+/* generic option names, shared by the core and the modules */
+%token KW_MODE                        10540
+%token KW_TIMEOUT                     10541
+
 
 /* END_DECLS */
 

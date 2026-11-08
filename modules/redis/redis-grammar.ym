@@ -44,7 +44,6 @@
 %token KW_REDIS
 %token KW_COMMAND
 %token KW_AUTH
-%token KW_TIMEOUT
 
 %%
 

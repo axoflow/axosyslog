@@ -71,7 +71,6 @@ HttpResponseHandler last_response_handler;
 %token KW_USE_SYSTEM_CERT_STORE
 %token KW_SSL_VERSION
 %token KW_PEER_VERIFY
-%token KW_TIMEOUT
 %token KW_OCSP_STAPLING_VERIFY
 %token KW_TLS
 %token KW_ACCEPT_ENCODING

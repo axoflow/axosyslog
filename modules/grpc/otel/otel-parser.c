@@ -38,7 +38,6 @@ static CfgLexerKeyword otel_keywords[] =
   { "syslog_ng_otlp",            KW_AXOSYSLOG_OTLP },
   { "set_hostname",              KW_SET_HOSTNAME },
   { "keep_alive",                KW_KEEP_ALIVE },
-  { "mode",                      KW_MODE },
   { "prefix",                    KW_PREFIX },
   { "logmessage",                KW_LOGMESSAGE },
   { "filterx_dict",              KW_FILTERX_DICT },

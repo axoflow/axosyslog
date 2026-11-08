@@ -63,7 +63,6 @@
 %token KW_CAP_TIMESTAMP
 %token KW_CAP_MAP
 %token KW_BATCH_BYTES
-%token KW_TIMEOUT
 %token KW_KEEP_ALIVE
 %token KW_TIME
 %token KW_MAX_PINGS_WITHOUT_DATA

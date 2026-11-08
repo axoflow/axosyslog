@@ -48,7 +48,6 @@
   { "proto_var",                 KW_PROTO_VAR }, \
   { "keep_alive",                KW_KEEP_ALIVE }, \
   { "time",                      KW_TIME }, \
-  { "timeout",                   KW_TIMEOUT }, \
   { "max_pings_without_data",    KW_MAX_PINGS_WITHOUT_DATA }, \
   { "idle_reconnect_timeout",    KW_IDLE_RECONNECT_TIMEOUT }, \
   { "ip",                        KW_IP }, \

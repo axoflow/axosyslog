@@ -106,6 +106,8 @@ static CfgLexerKeyword main_keywords[] =
   { "syslog_stats",       KW_SYSLOG_STATS },
   { "tag_stats",          KW_TAG_STATS },
   { "healthcheck_freq",   KW_HEALTHCHECK_FREQ},
+  { "mode",               KW_MODE },
+  { "timeout",            KW_TIMEOUT },
   { "min_iw_size_per_reader", KW_MIN_IW_SIZE_PER_READER },
   { "flush_lines",        KW_FLUSH_LINES },
   { "flush_timeout",      KW_FLUSH_TIMEOUT, KWS_OBSOLETE, "Some drivers support batch-timeout() instead that you can specify at the destination level." },

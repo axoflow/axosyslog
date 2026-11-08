@@ -55,7 +55,6 @@
 %token KW_AXOSYSLOG_OTLP
 %token KW_SET_HOSTNAME
 %token KW_KEEP_ALIVE
-%token KW_MODE
 %token KW_LOGMESSAGE
 %token KW_FILTERX_DICT
 %token KW_PREFIX
