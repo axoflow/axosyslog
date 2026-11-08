@@ -177,6 +177,8 @@ _is_reachable(LogThreadedDestWorker *self)
 {
   if (_has_endpoint(self))
     return log_dest_endpoint_reporter_is_reachable(&self->endpoint_reporter);
+  if (self->owner->is_reachable && !self->owner->is_reachable(self->owner))
+    return FALSE;
   return !g_atomic_int_get(&self->unreachable);
 }
 
@@ -902,6 +904,10 @@ _worker_thread_init(MainLoopThreadedWorker *s)
   /* hand the messages the worker drops back to their allocating threads */
   log_msg_free_queue_thread_start();
 
+  g_mutex_lock(&self->owner->wake_up_lock);
+  self->wake_up_event_ready = TRUE;
+  g_mutex_unlock(&self->owner->wake_up_lock);
+
   return log_threaded_dest_worker_init(self);
 }
 
@@ -915,8 +921,27 @@ _worker_thread_deinit(MainLoopThreadedWorker *s)
 
   if (_has_endpoint(self))
     log_dest_endpoint_reporter_unsubscribe(&self->endpoint_reporter);
+
+  g_mutex_lock(&self->owner->wake_up_lock);
+  self->wake_up_event_ready = FALSE;
+  g_mutex_unlock(&self->owner->wake_up_lock);
+
   iv_event_unregister(&self->wake_up_event);
   iv_event_unregister(&self->shutdown_event);
+}
+
+void
+log_threaded_dest_driver_wake_up_workers(LogThreadedDestDriver *self)
+{
+  g_mutex_lock(&self->wake_up_lock);
+  for (gint i = 0; i < self->created_workers; i++)
+    {
+      LogThreadedDestWorker *dw = self->workers[i];
+
+      if (dw->wake_up_event_ready)
+        iv_event_post(&dw->wake_up_event);
+    }
+  g_mutex_unlock(&self->wake_up_lock);
 }
 
 static void
@@ -2086,12 +2111,14 @@ log_threaded_dest_driver_free(LogPipe *s)
   g_free(self->workers);
   log_template_unref(self->worker_partition_key);
   _clear_endpoint(self);
+  g_mutex_clear(&self->wake_up_lock);
   log_dest_driver_free((LogPipe *)self);
 }
 
 void
 log_threaded_dest_driver_init_instance(LogThreadedDestDriver *self, GlobalConfig *cfg)
 {
+  g_mutex_init(&self->wake_up_lock);
   log_dest_driver_init_instance(&self->super, cfg);
 
   self->super.super.super.init = log_threaded_dest_driver_init_method;
