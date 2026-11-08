@@ -29,6 +29,7 @@
 #include "logqueue.h"
 #include "cfg.h"
 #include "signal-slot-connector/signal-slot-connector.h"
+#include "endpoint/endpoint.h"
 
 /*
  * Drivers overview
@@ -177,6 +178,10 @@ struct _LogDestDriver
   /* messages rejected while unreachable on a destination-failover path */
   StatsClusterKey *rejected_messages_key;
   StatsCounterItem *rejected_messages;
+
+  /* the endpoints this driver sends to, one item per acquisition, see
+   * log_dest_driver_acquire_endpoint(), NULL until the first one */
+  GPtrArray *endpoints;
 };
 
 /* returns a reference */
@@ -194,6 +199,19 @@ log_dest_driver_acquire_queue(LogDestDriver *self, const gchar *persist_name, gi
     }
   return q;
 }
+
+/* Endpoints (see endpoint/endpoint.h) are acquired through the driver,
+ * so that driver plugins (e.g. health-check()) can find the endpoints the
+ * driver sends to, once the driver is initialized.  The same endpoint may
+ * be acquired several times (e.g. by each worker), each acquisition needs
+ * a release.  NOTE: these run in the main thread. */
+LogDestEndpoint *log_dest_driver_acquire_endpoint(LogDestDriver *self, const gchar *transport, const gchar *address);
+LogDestEndpoint *log_dest_driver_acquire_endpoint_url(LogDestDriver *self, const gchar *url);
+void log_dest_driver_release_endpoint(LogDestDriver *self, LogDestEndpoint *endpoint);
+
+/* calls @func once for each endpoint, stops when @func returns FALSE */
+typedef gboolean (*LogDestDriverEndpointFunc)(LogDestEndpoint *endpoint, gpointer user_data);
+gboolean log_dest_driver_foreach_endpoint(LogDestDriver *self, LogDestDriverEndpointFunc func, gpointer user_data);
 
 /* consumes the reference in @q */
 static inline void

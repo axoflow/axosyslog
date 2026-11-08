@@ -28,6 +28,7 @@
 #include "messages.h"
 #include "metrics/metric-names.h"
 #include "stats/stats-cluster-logpipe.h"
+#include "endpoint/endpoint-registry.h"
 
 #include <string.h>
 
@@ -376,6 +377,87 @@ log_dest_driver_reject_message(LogDestDriver *self, LogMessage *msg, const LogPa
   log_msg_drop(msg, path_options, AT_PROCESSED);
 }
 
+/* endpoints */
+
+static LogDestEndpoint *
+_track_endpoint(LogDestDriver *self, LogDestEndpoint *endpoint)
+{
+  if (!endpoint)
+    return NULL;
+
+  /* allocated on demand: test drivers built on a bare LogDestDriver never run log_dest_driver_free() */
+  if (!self->endpoints)
+    self->endpoints = g_ptr_array_new();
+  g_ptr_array_add(self->endpoints, endpoint);
+  return endpoint;
+}
+
+/* returns a reference, NULL if the address is not a valid endpoint address */
+LogDestEndpoint *
+log_dest_driver_acquire_endpoint(LogDestDriver *self, const gchar *transport, const gchar *address)
+{
+  return _track_endpoint(self, log_dest_endpoint_registry_acquire(transport, address));
+}
+
+/* returns a reference, NULL if @url has no scheme and authority */
+LogDestEndpoint *
+log_dest_driver_acquire_endpoint_url(LogDestDriver *self, const gchar *url)
+{
+  return _track_endpoint(self, log_dest_endpoint_registry_acquire_url(url));
+}
+
+void
+log_dest_driver_release_endpoint(LogDestDriver *self, LogDestEndpoint *endpoint)
+{
+  if (!endpoint)
+    return;
+
+  gboolean found = self->endpoints && g_ptr_array_remove(self->endpoints, endpoint);
+  g_assert(found);
+  log_dest_endpoint_registry_release(endpoint);
+}
+
+static gboolean
+_endpoint_seen_before(LogDestDriver *self, guint index)
+{
+  LogDestEndpoint *endpoint = g_ptr_array_index(self->endpoints, index);
+
+  for (guint i = 0; i < index; i++)
+    {
+      if (g_ptr_array_index(self->endpoints, i) == endpoint)
+        return TRUE;
+    }
+  return FALSE;
+}
+
+gboolean
+log_dest_driver_foreach_endpoint(LogDestDriver *self, LogDestDriverEndpointFunc func, gpointer user_data)
+{
+  if (!self->endpoints)
+    return TRUE;
+
+  for (guint i = 0; i < self->endpoints->len; i++)
+    {
+      if (_endpoint_seen_before(self, i))
+        continue;
+      if (!func(g_ptr_array_index(self->endpoints, i), user_data))
+        return FALSE;
+    }
+  return TRUE;
+}
+
+static void
+_log_dest_driver_release_endpoints(LogDestDriver *self)
+{
+  if (!self->endpoints)
+    return;
+
+  while (self->endpoints->len > 0)
+    log_dest_driver_release_endpoint(self, g_ptr_array_index(self->endpoints, self->endpoints->len - 1));
+  g_ptr_array_free(self->endpoints, TRUE);
+  self->endpoints = NULL;
+}
+
 static gboolean
 log_dest_driver_pre_init_method(LogPipe *s)
 {
@@ -488,6 +570,8 @@ log_dest_driver_free(LogPipe *s)
   /* half-initialized pipes can't release their queue in deinit() */
   _log_dest_driver_release_queues(self);
   _log_dest_driver_unregister_rejected_counter(self);
+  /* drivers release their endpoints in deinit(), unless they failed half-way */
+  _log_dest_driver_release_endpoints(self);
 
   log_driver_free(s);
 }

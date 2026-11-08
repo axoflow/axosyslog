@@ -25,6 +25,8 @@
 
 #include "endpoint/endpoint-registry.h"
 #include "apphook.h"
+#include "driver.h"
+#include "cfg.h"
 
 static void
 _assert_key(LogDestEndpoint *endpoint, const gchar *expected_key)
@@ -110,6 +112,55 @@ Test(endpoint_registry, an_endpoint_nobody_holds_is_forgotten)
   cr_assert_eq(log_dest_endpoint_get_observed_state(endpoint), LDE_OBSERVED_UNKNOWN);
   cr_assert(log_dest_endpoint_is_reachable(endpoint));
   log_dest_endpoint_registry_release(endpoint);
+}
+
+static gboolean
+_collect_driver_endpoint_key(LogDestEndpoint *endpoint, gpointer user_data)
+{
+  GString *keys = (GString *) user_data;
+
+  g_string_append_printf(keys, "%s;", log_dest_endpoint_get_key(endpoint));
+  return TRUE;
+}
+
+static gchar *
+_format_driver_endpoints(LogDestDriver *dd)
+{
+  GString *keys = g_string_new("");
+  log_dest_driver_foreach_endpoint(dd, _collect_driver_endpoint_key, keys);
+  return g_string_free(keys, FALSE);
+}
+
+Test(endpoint_registry, destination_drivers_list_the_endpoints_they_acquired)
+{
+  GlobalConfig *cfg = cfg_new_snippet();
+  LogDestDriver *dd = g_new0(LogDestDriver, 1);
+  log_dest_driver_init_instance(dd, cfg);
+  dd->super.super.free_fn = log_dest_driver_free;
+
+  /* e.g. two workers sending to the same url */
+  LogDestEndpoint *a1 = log_dest_driver_acquire_endpoint_url(dd, "http://collector:8080/a");
+  LogDestEndpoint *a2 = log_dest_driver_acquire_endpoint_url(dd, "http://collector:8080/b");
+  LogDestEndpoint *b = log_dest_driver_acquire_endpoint(dd, "tcp", "fallback:514");
+  cr_assert_eq(a1, a2);
+
+  gchar *keys = _format_driver_endpoints(dd);
+  cr_assert_str_eq(keys, "http://collector:8080;tcp://fallback:514;");
+  g_free(keys);
+
+  log_dest_driver_release_endpoint(dd, a1);
+  keys = _format_driver_endpoints(dd);
+  cr_assert_str_eq(keys, "http://collector:8080;tcp://fallback:514;");
+  g_free(keys);
+
+  log_dest_driver_release_endpoint(dd, b);
+  keys = _format_driver_endpoints(dd);
+  cr_assert_str_eq(keys, "http://collector:8080;");
+  g_free(keys);
+
+  /* the driver releases what is left when freed */
+  log_pipe_unref(&dd->super.super);
+  cfg_free(cfg);
 }
 
 static void
