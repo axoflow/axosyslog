@@ -25,6 +25,7 @@
 #define HTTP_LOADBALANCER_H_INCLUDED 1
 
 #include "template/templates.h"
+#include "endpoint/endpoint.h"
 
 typedef enum
 {
@@ -54,11 +55,20 @@ struct _HTTPLoadBalancerTarget
   gint max_clients;
   time_t last_failure_time;
   gchar formatted_index[16];
+
+  /* the endpoint of a fixed url(), its endpoint is NULL otherwise, see
+   * http_load_balancer_attach_endpoint() */
+  LogDestEndpointReporter endpoint_reporter;
+  /* reported connected to the endpoint, locking must be in effect */
+  gboolean endpoint_connected;
+  /* set when the endpoint becomes reachable, atomic */
+  gint endpoint_recovered;
 };
 
 gboolean http_lb_target_is_url_templated(HTTPLoadBalancerTarget *self);
 gboolean http_lb_target_is_url_fixed(HTTPLoadBalancerTarget *self);
 const gchar *http_lb_target_get_literal_url(HTTPLoadBalancerTarget *self);
+gchar *http_lb_target_format_endpoint_url(HTTPLoadBalancerTarget *self);
 void http_lb_target_format_templated_url(HTTPLoadBalancerTarget *self, LogMessage *msg,
                                          const LogTemplateOptions *template_options, GString *result);
 
@@ -91,6 +101,11 @@ gboolean http_load_balancer_is_url_templated(HTTPLoadBalancer *self);
 gboolean http_load_balancer_is_url_fixed(HTTPLoadBalancer *self);
 
 void http_load_balancer_set_recovery_timeout(HTTPLoadBalancer *self, gint recovery_timeout);
+
+/* @endpoint is an acquired endpoint, which detach returns, before the targets are used */
+void http_load_balancer_attach_endpoint(HTTPLoadBalancer *self, HTTPLoadBalancerTarget *target,
+                                        LogDestEndpoint *endpoint, const gchar *name);
+LogDestEndpoint *http_load_balancer_detach_endpoint(HTTPLoadBalancer *self, HTTPLoadBalancerTarget *target);
 HTTPLoadBalancer *http_load_balancer_new(void);
 void http_load_balancer_free(HTTPLoadBalancer *self);
 

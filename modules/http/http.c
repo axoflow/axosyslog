@@ -432,6 +432,45 @@ _is_any_header_templated(HTTPDestinationDriver *self)
   return FALSE;
 }
 
+/* With several url()s, each target has its endpoint, the load balancer
+ * reports to them.  A single url() is reported to by the workers, see
+ * http-worker.c.  Templated urls are tracked by their scheme and
+ * authority, unless those are templated too. */
+static void
+_attach_target_endpoints(HTTPDestinationDriver *self)
+{
+  HTTPLoadBalancer *lb = self->load_balancer;
+
+  if (lb->num_targets < 2)
+    return;
+
+  for (gint i = 0; i < lb->num_targets; i++)
+    {
+      HTTPLoadBalancerTarget *target = &lb->targets[i];
+      gchar *url = http_lb_target_format_endpoint_url(target);
+      if (!url)
+        continue;
+
+      LogDestEndpoint *endpoint = log_dest_driver_acquire_endpoint_url(&self->super.super, url);
+      g_free(url);
+      if (!endpoint)
+        continue;
+
+      gchar *name = g_strdup_printf("%s/url%d", self->super.super.super.id, i);
+      http_load_balancer_attach_endpoint(lb, target, endpoint, name);
+      g_free(name);
+    }
+}
+
+static void
+_detach_target_endpoints(HTTPDestinationDriver *self)
+{
+  HTTPLoadBalancer *lb = self->load_balancer;
+
+  for (gint i = 0; i < lb->num_targets; i++)
+    log_dest_driver_release_endpoint(&self->super.super, http_load_balancer_detach_endpoint(lb, &lb->targets[i]));
+}
+
 gboolean
 http_dd_init(LogPipe *s)
 {
@@ -499,7 +538,17 @@ http_dd_init(LogPipe *s)
 
   http_load_balancer_set_recovery_timeout(self->load_balancer, self->super.time_reopen);
 
+  _attach_target_endpoints(self);
   return TRUE;
+}
+
+gboolean
+http_dd_deinit(LogPipe *s)
+{
+  HTTPDestinationDriver *self = (HTTPDestinationDriver *)s;
+
+  _detach_target_endpoints(self);
+  return log_threaded_dest_driver_deinit_method(s);
 }
 
 static void
@@ -591,6 +640,7 @@ http_dd_new(GlobalConfig *cfg)
   log_template_options_defaults(&self->template_options);
 
   self->super.super.super.super.init = http_dd_init;
+  self->super.super.super.super.deinit = http_dd_deinit;
   self->super.super.super.super.free_fn = http_dd_free;
   self->super.super.super.super.generate_persist_name = _format_persist_name;
   self->super.format_stats_key = _format_stats_key;

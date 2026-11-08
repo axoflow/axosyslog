@@ -1091,6 +1091,23 @@ http_dw_free(LogThreadedDestWorker *s)
   log_threaded_dest_worker_free_method(s);
 }
 
+/* with several urls(), the load balancer keeps track of the targets on its own */
+static void
+_set_endpoint(HTTPDestinationWorker *self, HTTPDestinationDriver *owner)
+{
+  if (owner->load_balancer->num_targets != 1)
+    return;
+
+  gchar *url = http_lb_target_format_endpoint_url(&owner->load_balancer->targets[0]);
+  if (!url)
+    return;
+
+  LogDestEndpoint *endpoint = log_dest_driver_acquire_endpoint_url(&owner->super.super, url);
+  g_free(url);
+  if (endpoint)
+    log_threaded_dest_worker_set_endpoint(&self->super, endpoint);
+}
+
 LogThreadedDestWorker *
 http_dw_new(LogThreadedDestDriver *o, gint worker_index)
 {
@@ -1112,5 +1129,6 @@ http_dw_new(LogThreadedDestDriver *o, gint worker_index)
   self->response_buffer = g_string_sized_new(1024);
 
   http_lb_client_init(&self->lbc, owner->load_balancer);
+  _set_endpoint(self, owner);
   return &self->super;
 }
