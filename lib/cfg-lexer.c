@@ -1383,6 +1383,7 @@ static const gchar *lexer_contexts[] =
   [LL_CONTEXT_FILTERX_ENUM] = "filterx-enum",
   [LL_CONTEXT_FILTERX_FUNC] = "filterx-func",
   [LL_CONTEXT_FILTERX_GEN_FUNC] = "filterx-gen-func",
+  [LL_CONTEXT_HEALTH_CHECK_PROBE] = "health-check-probe",
 };
 
 gint

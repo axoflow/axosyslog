@@ -198,9 +198,10 @@ main_location_print (FILE *yyo, YYLTYPE const * const yylocp)
 %token LL_CONTEXT_FILTERX_ENUM        26
 %token LL_CONTEXT_FILTERX_FUNC        27
 %token LL_CONTEXT_FILTERX_GEN_FUNC    28
+%token LL_CONTEXT_HEALTH_CHECK_PROBE  29
 
 /* this is a placeholder for unit tests, must be the latest & largest */
-%token LL_CONTEXT_MAX                 29
+%token LL_CONTEXT_MAX                 30
 
 
 %left   ';'

@@ -30,6 +30,7 @@
 #include "cfg.h"
 #include "signal-slot-connector/signal-slot-connector.h"
 #include "endpoint/endpoint.h"
+#include "endpoint/endpoint-probe.h"
 
 /*
  * Drivers overview
@@ -202,6 +203,11 @@ struct _LogDestDriver
   /* the endpoints this driver sends to, one item per acquisition, see
    * log_dest_driver_acquire_endpoint(), NULL until the first one */
   GPtrArray *endpoints;
+
+  /* optional: the probe health-check() uses for this driver when none is
+   * configured, e.g. one speaking the protocol of the driver, see
+   * endpoint/endpoint-probe.h */
+  LogDestEndpointProbeOptions *(*new_default_probe_options)(LogDestDriver *self);
 };
 
 /* returns a reference */
@@ -228,6 +234,15 @@ log_dest_driver_acquire_queue(LogDestDriver *self, const gchar *persist_name, gi
 LogDestEndpoint *log_dest_driver_acquire_endpoint(LogDestDriver *self, const gchar *transport, const gchar *address);
 LogDestEndpoint *log_dest_driver_acquire_endpoint_url(LogDestDriver *self, const gchar *url);
 void log_dest_driver_release_endpoint(LogDestDriver *self, LogDestEndpoint *endpoint);
+
+/* returns NULL if the driver has no probe of its own */
+static inline LogDestEndpointProbeOptions *
+log_dest_driver_new_default_probe_options(LogDestDriver *self)
+{
+  if (self->new_default_probe_options)
+    return self->new_default_probe_options(self);
+  return NULL;
+}
 
 /* calls @func once for each endpoint, stops when @func returns FALSE */
 typedef gboolean (*LogDestDriverEndpointFunc)(LogDestEndpoint *endpoint, gpointer user_data);
