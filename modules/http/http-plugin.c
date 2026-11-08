@@ -35,6 +35,11 @@ static Plugin http_plugins[] =
     .parser = &http_parser,
   },
   {
+    .type = LL_CONTEXT_HEALTH_CHECK_PROBE,
+    .name = "http-request",
+    .parser = &http_request_probe_parser,
+  },
+  {
     .type = LL_CONTEXT_SOURCE,
     .name = "ehttp",
     .parser = &http_source_parser,

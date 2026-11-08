@@ -24,6 +24,7 @@
 #include "http.h"
 #include "http-worker.h"
 #include "compression.h"
+#include "http-health-check-probe.h"
 
 /* HTTPDestinationDriver */
 void
@@ -595,6 +596,7 @@ http_dd_new(GlobalConfig *cfg)
   self->super.format_stats_key = _format_stats_key;
   self->super.stats_source = stats_register_type("http");
   self->super.worker.construct = http_dw_new;
+  self->super.super.new_default_probe_options = http_dd_new_default_probe_options;
 
   curl_global_init(CURL_GLOBAL_ALL);
 

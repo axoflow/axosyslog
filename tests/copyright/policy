@@ -362,7 +362,7 @@ modules/(afamqp|affile|afmongodb|afprog|afsmtp|afsocket|afsql|afstomp|afstreams|
 modules/(add-contextual-data|tagsparser|map-value-pairs|hook-commands|appmodel|[^/]*$)
 modules/cryptofuncs/cryptofuncs\.c$
 modules/cryptofuncs/tests/test_cryptofuncs\.c$
-modules/http/(http-loadbalancer|http-worker)\.[ch]$
+modules/http/(http-loadbalancer|http-worker|http-health-check-probe)\.[ch]$
 modules/http/response-handler\.[ch]$
 modules/http/http-curl-header-list\.[ch]$
 modules/http/autodetect-ca-location\.[ch]$
