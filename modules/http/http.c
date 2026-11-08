@@ -534,6 +534,53 @@ http_dd_free(LogPipe *s)
   log_threaded_dest_driver_free(s);
 }
 
+void
+http_dd_setup_curl_connection(HTTPDestinationDriver *self, CURL *curl)
+{
+  if (self->user)
+    curl_easy_setopt(curl, CURLOPT_USERNAME, self->user);
+
+  if (self->password)
+    curl_easy_setopt(curl, CURLOPT_PASSWORD, self->password);
+
+  if (self->user_agent)
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, self->user_agent);
+
+  if (self->ca_dir)
+    curl_easy_setopt(curl, CURLOPT_CAPATH, self->ca_dir);
+
+  if (self->ca_file)
+    curl_easy_setopt(curl, CURLOPT_CAINFO, self->ca_file);
+
+  if (self->cert_file)
+    curl_easy_setopt(curl, CURLOPT_SSLCERT, self->cert_file);
+
+  if (self->key_file)
+    curl_easy_setopt(curl, CURLOPT_SSLKEY, self->key_file);
+
+  if (self->ciphers)
+    curl_easy_setopt(curl, CURLOPT_SSL_CIPHER_LIST, self->ciphers);
+
+#if SYSLOG_NG_HAVE_DECL_CURLOPT_TLS13_CIPHERS
+  if (self->tls13_ciphers)
+    curl_easy_setopt(curl, CURLOPT_TLS13_CIPHERS, self->tls13_ciphers);
+#endif
+
+#if SYSLOG_NG_HAVE_DECL_CURLOPT_SSL_VERIFYSTATUS
+  if (self->ocsp_stapling_verify)
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYSTATUS, 1L);
+#endif
+
+  if (self->proxy)
+    curl_easy_setopt(curl, CURLOPT_PROXY, self->proxy);
+
+  curl_easy_setopt(curl, CURLOPT_SSLVERSION, self->ssl_version);
+  curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, self->peer_verify ? 2L : 0L);
+  curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, self->peer_verify ? 1L : 0L);
+
+  curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+}
+
 LogDriver *
 http_dd_new(GlobalConfig *cfg)
 {
