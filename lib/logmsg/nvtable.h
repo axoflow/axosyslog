@@ -315,6 +315,8 @@ gboolean nv_table_foreach_entry(NVTable *self, NVTableForeachEntryFunc func, gpo
 
 NVTable *nv_table_new(gint num_static_values, gint index_size_hint, gint init_length);
 NVTable *nv_table_init_borrowed(gpointer space, gsize space_len, gint num_static_entries);
+NVTable *nv_table_clone_borrowed(NVTable *self, gpointer space, gsize space_len);
+gsize nv_table_get_clone_size(NVTable *self, guint32 memory_needed);
 gboolean nv_table_realloc(NVTable **pself, guint32 memory_needed);
 NVTable *nv_table_compact(NVTable *self);
 NVTable *nv_table_clone(NVTable *self, guint32 memory_needed);
