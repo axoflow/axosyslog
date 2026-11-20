@@ -809,6 +809,36 @@ Test(log_message, test_cow_writing_cloned_message)
 }
 
 
+Test(log_message, test_cow_clone_payload_grows_beyond_the_clone_allocation)
+{
+  LogMessage *msg = _construct_log_message();
+  log_msg_set_value_by_name(msg, "orig_name", "orig_value", -1);
+
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT;
+  LogMessage *cloned = log_msg_clone_cow(msg, &path_options);
+
+  /* the clone starts out with a copy of the payload in its own allocation */
+  cr_assert(ne(ptr, cloned->payload, msg->payload));
+  cr_assert(cloned->payload->borrowed);
+  cr_assert(eq(str, log_msg_get_value_by_name(cloned, "orig_name", NULL), "orig_value"));
+
+  gchar *long_value = g_strnfill(4096, 'x');
+  log_msg_set_value_by_name(cloned, "long_name", long_value, -1);
+  cr_assert_not(cloned->payload->borrowed);
+
+  cr_assert(eq(str, log_msg_get_value_by_name(cloned, "long_name", NULL), long_value));
+  cr_assert(eq(str, log_msg_get_value_by_name(cloned, "orig_name", NULL), "orig_value"));
+  cr_assert(eq(str, log_msg_get_value_by_name(msg, "orig_name", NULL), "orig_value"));
+
+  NVHandle long_name = log_msg_get_value_handle("long_name");
+  gssize value_length;
+  cr_assert(zero(ptr, log_msg_get_value_if_set(msg, long_name, &value_length)));
+
+  g_free(long_value);
+  log_msg_unref(cloned);
+  log_msg_unref(msg);
+}
+
 Test(log_message, test_cow_make_writable)
 {
   LogMessage *msg = _construct_log_message();
