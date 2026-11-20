@@ -919,6 +919,77 @@ Test(nvtable, test_nvtable_clone_cannot_grow_nvtable_larger_than_nvtable_max_byt
   nv_table_unref(tab);
 }
 
+Test(nvtable, test_nvtable_clone_borrowed_copies_values_into_the_caller_supplied_space)
+{
+  NVTable *tab, *tab_clone;
+  gboolean success;
+  guint32 memory_needed;
+
+  tab = nv_table_new(STATIC_VALUES, STATIC_VALUES, 64);
+  success = nv_table_add_value(tab, STATIC_HANDLE, STATIC_NAME, strlen(STATIC_NAME), "value", 5, 0, NULL, &memory_needed);
+  cr_assert(success);
+  success = nv_table_add_value(tab, DYN_HANDLE, DYN_NAME, strlen(DYN_NAME), "dynvalue", 8, 0, NULL, &memory_needed);
+  cr_assert(success);
+
+  gsize space_len = nv_table_get_clone_size(tab, 0);
+  gpointer space = g_malloc(space_len);
+
+  tab_clone = nv_table_clone_borrowed(tab, space, space_len);
+  cr_assert(eq(ptr, tab_clone, space));
+  cr_assert(tab_clone->borrowed);
+  cr_assert(eq(int, tab_clone->ref_cnt, 1));
+  assert_nvtable(tab_clone, STATIC_HANDLE, "value", 5);
+  assert_nvtable(tab_clone, DYN_HANDLE, "dynvalue", 8);
+
+  /* the clone has its own storage */
+  success = nv_table_add_value(tab_clone, STATIC_HANDLE, STATIC_NAME, strlen(STATIC_NAME), "changed", 7, 0, NULL,
+                               &memory_needed);
+  cr_assert(success);
+  assert_nvtable(tab_clone, STATIC_HANDLE, "changed", 7);
+  assert_nvtable(tab, STATIC_HANDLE, "value", 5);
+
+  /* unref leaves the borrowed space to its owner */
+  nv_table_unref(tab_clone);
+  g_free(space);
+  nv_table_unref(tab);
+}
+
+Test(nvtable, test_nvtable_clone_borrowed_moves_to_its_own_allocation_when_it_grows)
+{
+  NVTable *tab, *tab_clone;
+  gboolean success;
+  guint32 memory_needed;
+  gchar long_value[2048];
+
+  memset(long_value, 'x', sizeof(long_value));
+
+  tab = nv_table_new(STATIC_VALUES, STATIC_VALUES, 64);
+  success = nv_table_add_value(tab, STATIC_HANDLE, STATIC_NAME, strlen(STATIC_NAME), "value", 5, 0, NULL, &memory_needed);
+  cr_assert(success);
+
+  gsize space_len = nv_table_get_clone_size(tab, 0);
+  gpointer space = g_malloc(space_len);
+
+  tab_clone = nv_table_clone_borrowed(tab, space, space_len);
+  success = nv_table_add_value(tab_clone, DYN_HANDLE, DYN_NAME, strlen(DYN_NAME), long_value, sizeof(long_value), 0,
+                               NULL, &memory_needed);
+  cr_assert_not(success);
+
+  cr_assert(nv_table_realloc(&tab_clone, memory_needed));
+  cr_assert(ne(ptr, tab_clone, space));
+  cr_assert_not(tab_clone->borrowed);
+
+  success = nv_table_add_value(tab_clone, DYN_HANDLE, DYN_NAME, strlen(DYN_NAME), long_value, sizeof(long_value), 0,
+                               NULL, &memory_needed);
+  cr_assert(success);
+  assert_nvtable(tab_clone, STATIC_HANDLE, "value", 5);
+  assert_nvtable(tab_clone, DYN_HANDLE, long_value, sizeof(long_value));
+
+  nv_table_unref(tab_clone);
+  g_free(space);
+  nv_table_unref(tab);
+}
+
 Test(nvtable, test_nvtable_realloc_extends_nvtable_size)
 {
   NVTable *tab;
