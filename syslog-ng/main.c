@@ -59,6 +59,31 @@
 #include <iv.h>
 #include <iv_signal.h>
 
+/*
+ * Default jemalloc options.  jemalloc reads this variable at startup when it
+ * is the malloc implementation, linked in or preloaded (the container
+ * images set LD_PRELOAD).  It is ignored by other allocators, and
+ * MALLOC_CONF in the environment overrides it, see
+ * https://jemalloc.net/jemalloc.3.html#tuning.
+ *
+ * A preloaded jemalloc only sees this variable if the executable exports
+ * it; it then takes precedence over the default malloc_conf that jemalloc
+ * itself defines.  The monolithic builds with JIT, which the container
+ * images are, export all their symbols (--export-dynamic).  In other builds
+ * jemalloc keeps its own default, MALLOC_CONF still works there.
+ *
+ * slab_sizes: by default the slabs of the 1-4 KiB size classes span 1-5
+ * pages and hold only 1-16 regions each (4 for 1 KiB).  A LogMessage with
+ * its inline payload falls into these classes.  At high message rates the
+ * thread caches cannot hold enough of them, most allocations reach the
+ * arena, and the arena creates and destroys a slab every few messages.
+ * With 16-page slabs a forking log path (every message cloned) needed
+ * about 12% fewer cycles per message (9090 -> 8000) in a 20 second loggen
+ * benchmark with 256 byte messages, and 5% less CPU per message with 1 KiB
+ * messages.  A plain log path is unaffected.
+ */
+const char *malloc_conf = "slab_sizes:1024-4096:16";
+
 static gboolean display_version = FALSE;
 static gboolean display_module_registry = FALSE;
 static gboolean display_metrics_registry = FALSE;
