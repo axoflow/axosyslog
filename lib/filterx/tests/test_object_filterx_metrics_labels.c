@@ -27,6 +27,7 @@
 #include "filterx/object-metrics-labels.h"
 #include "filterx/object-string.h"
 #include "filterx/object-primitive.h"
+#include "stats/stats-cluster.h"
 
 #include "apphook.h"
 #include "scratch-buffers.h"
@@ -41,7 +42,7 @@ _set_label(FilterXObject *labels, const gchar *name, const gchar *value)
   filterx_object_unref(key);
 }
 
-/* the labels are sorted */
+/* the labels are sorted, and the blob is what they serialize to */
 #define _assert_labels(...) _assert_labels_at(__LINE__, __VA_ARGS__)
 static void
 _assert_labels_at(gint line, FilterXObject *labels, const gchar *expected[][2], gsize expected_len)
@@ -56,9 +57,18 @@ _assert_labels_at(gint line, FilterXObject *labels, const gchar *expected[][2], 
       cr_assert(eq(u32, l[i].value_len, (guint32) strlen(expected[i][1])), "value length at %zu", i);
       cr_assert(eq(int, memcmp(l[i].value, expected[i][1], l[i].value_len), 0), "value at %zu", i);
     }
+
+  GString *serialized = g_string_new(NULL);
+  stats_cluster_labels_serialize(l, len, serialized);
+  StatsClusterLabelsBlob blob;
+  filterx_object_metrics_labels_get_blob(labels, &blob);
+  cr_assert(eq(sz, blob.len, serialized->len));
+  cr_assert(eq(int, memcmp(blob.data, serialized->str, blob.len), 0));
+  cr_assert(eq(uint, blob.hash, stats_cluster_labels_blob_hash(serialized->str, serialized->len)));
+  g_string_free(serialized, TRUE);
 }
 
-Test(filterx_object_metrics_labels, test_dedup_keeps_the_last_value_of_each_name_sorted)
+Test(filterx_object_metrics_labels, test_blob_follows_the_labels_and_dedup_sorts_them_again)
 {
   FilterXObject *labels = filterx_object_metrics_labels_new(4);
 
