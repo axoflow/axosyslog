@@ -39,6 +39,13 @@
 #                                  archives instead of the shared libLLVM
 #                                  (autotools/dbld only; --with-llvm-linking=static).
 #                                  Default: whatever llvm-config reports.
+#            --optimize            build like a release: --disable-debug instead of
+#                                  --enable-debug, so configure picks -O2 -g
+#                                  -fno-omit-frame-pointer and the debug-only code
+#                                  (SYSLOG_NG_ENABLE_DEBUG: asserts, filterx
+#                                  allocator poisoning) is compiled out
+#                                  (autotools/dbld only). For benchmarks and
+#                                  profiling. Default: off.
 #            --no-cpp              build without C++ (--disable-cpp / -DENABLE_CPP=OFF);
 #                                  drops the grpc, cloud-auth and arrow-flight
 #                                  modules and the C++ examples. Default: on.
@@ -81,6 +88,7 @@ DO_INSTALL=1
 DO_CLANGD=0
 NO_JIT=0
 LLVM_STATIC=0
+OPTIMIZE=0
 NO_CPP=0
 NO_LLD=0
 FUZZ=0
@@ -149,6 +157,7 @@ while [ $# -gt 0 ]; do
     --clangd)       DO_CLANGD=1 ;;
     --no-jit)       NO_JIT=1 ;;
     --llvm-static)  LLVM_STATIC=1 ;;
+    --optimize)     OPTIMIZE=1 ;;
     --no-cpp)       NO_CPP=1 ;;
     --no-lld)       NO_LLD=1 ;;
     --fuzz)         FUZZ=1 ;;
@@ -208,6 +217,10 @@ if [ "$LLVM_STATIC" -eq 1 ]; then
   [ "$NO_JIT" -eq 0 ] || fail "--llvm-static selects how the JIT links LLVM; drop --no-jit"
 fi
 
+if [ "$OPTIMIZE" -eq 1 ]; then
+  [ "$MODE" = autotools ] || [ "$MODE" = dbld ] || fail "--optimize is autotools/dbld only ($MODE picks its optimization from the build type)"
+fi
+
 # --build-dir is a plain name at the checkout root: the autotools branch configures
 # with ../configure, and it keeps the --clean `rm -rf` off a stray path.
 if [ -n "$BUILD_SUBDIR" ]; then
@@ -249,7 +262,7 @@ fi
 
 # alpine is a fixed production image build and takes no build flavor at all.
 if [ "$MODE" = alpine ] && { [ -n "$SANITIZER" ] || [ "$CLEAN" -eq 1 ] || [ "$NO_JIT" -eq 1 ] \
-     || [ "$LLVM_STATIC" -eq 1 ] || [ "$NO_CPP" -eq 1 ] \
+     || [ "$LLVM_STATIC" -eq 1 ] || [ "$NO_CPP" -eq 1 ] || [ "$OPTIMIZE" -eq 1 ] \
      || [ "$DO_INSTALL" -eq 0 ] || [ -n "$JOBS" ]; }; then
   fail "alpine is a fixed production build; it takes no build flavors, only --check/--light"
 fi
@@ -387,6 +400,8 @@ build_autotools() {
   [ "$NO_JIT" -eq 1 ] && extra+=(--disable-jit)
   [ "$LLVM_STATIC" -eq 1 ] && extra+=(--with-llvm-linking=static)
   [ "$NO_CPP" -eq 1 ] && extra+=(--disable-cpp)
+  local debug=--enable-debug
+  [ "$OPTIMIZE" -eq 1 ] && debug=--disable-debug
   [ "$FUZZ" -eq 1 ] && extra+=(--enable-fuzzing)
 
   if [ "$CLEAN" -eq 1 ]; then
@@ -407,7 +422,7 @@ build_autotools() {
     ( cd "$BUILD" && ../configure \
         CC="$CC" CXX="$CXX" \
         "${extra[@]}" \
-        --enable-debug --enable-extra-warnings --enable-all-modules \
+        "$debug" --enable-extra-warnings --enable-all-modules \
         --disable-java --disable-java-modules --enable-stackdump \
         --prefix="$prefix" )
   else
@@ -491,6 +506,8 @@ build_dbld() {
   [ "$NO_JIT" -eq 1 ] && extra="$extra --disable-jit"
   [ "$LLVM_STATIC" -eq 1 ] && extra="$extra --with-llvm-linking=static"
   [ "$NO_CPP" -eq 1 ] && extra="$extra --disable-cpp"
+  # dbld's CONFIGURE_OPTS starts with --enable-debug; the later option wins
+  [ "$OPTIMIZE" -eq 1 ] && extra="$extra --disable-debug"
   extra="${extra# }"
 
   if [ "$CLEAN" -eq 1 ]; then
