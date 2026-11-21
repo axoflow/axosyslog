@@ -203,4 +203,20 @@ filterx_scope_lookup_variable(FilterXScope *self, FilterXVariableHandle handle, 
   return NULL;
 }
 
+/* like filterx_scope_lookup_variable(), without pulling the variable from a parent scope */
+static inline FilterXVariable *
+filterx_scope_lookup_own_variable(FilterXScope *self, gint scope_var_idx)
+{
+#if SYSLOG_NG_ENABLE_DEBUG
+  g_assert(scope_var_idx >= 0 && scope_var_idx < self->variables_size);
+#endif
+
+  FilterXVariable *v = &self->variables[scope_var_idx];
+
+  if (!v->variable_type || !filterx_scope_validate_variable(self, v))
+    return NULL;
+
+  return v;
+}
+
 #endif
