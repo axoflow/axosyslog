@@ -27,6 +27,7 @@
 #include "stats/stats-registry.h"
 #include "stats/stats-cluster.h"
 #include "stats/stats-cluster-single.h"
+#include "stats/stats-cluster-logpipe.h"
 #include "apphook.h"
 
 guint SCS_FILE;
@@ -235,6 +236,109 @@ Test(stats_cluster, test_stats_cluster_key)
                    test_cluster_key("name2", NULL, 0), FALSE);
   assert_key_equal(test_cluster_key("name", labels1, G_N_ELEMENTS(labels1)),
                    test_cluster_key("name2", labels2, G_N_ELEMENTS(labels2)), FALSE);
+}
+
+/* @key with its labels serialized into @blob_buffer */
+static void
+_set_key_with_blob(StatsClusterKey *key, const gchar *name, StatsClusterLabel *labels, gsize labels_len,
+                   GString *blob_buffer)
+{
+  stats_cluster_logpipe_key_set(key, name, labels, labels_len);
+
+  g_string_truncate(blob_buffer, 0);
+  stats_cluster_labels_serialize(labels, labels_len, blob_buffer);
+  StatsClusterLabelsBlob blob;
+  stats_cluster_labels_blob_init(&blob, blob_buffer->str, blob_buffer->len);
+  stats_cluster_key_set_labels_blob(key, &blob);
+}
+
+static void
+_assert_labels_match_with_and_without_blob(StatsClusterLabel *l1, gsize l1_len, StatsClusterLabel *l2, gsize l2_len,
+                                           gboolean equal)
+{
+  GString *b1 = g_string_new(NULL);
+  GString *b2 = g_string_new(NULL);
+  StatsClusterKey plain1, plain2, blob1, blob2, cloned1;
+
+  stats_cluster_logpipe_key_set(&plain1, "name", l1, l1_len);
+  stats_cluster_logpipe_key_set(&plain2, "name", l2, l2_len);
+  _set_key_with_blob(&blob1, "name", l1, l1_len, b1);
+  _set_key_with_blob(&blob2, "name", l2, l2_len, b2);
+  stats_cluster_key_clone(&cloned1, &plain1);
+
+  const StatsClusterKey *firsts[] = { &plain1, &blob1, &cloned1 };
+  const StatsClusterKey *seconds[] = { &plain2, &blob2 };
+  for (gsize i = 0; i < G_N_ELEMENTS(firsts); i++)
+    for (gsize j = 0; j < G_N_ELEMENTS(seconds); j++)
+      {
+        cr_assert(eq(int, stats_cluster_key_equal(firsts[i], seconds[j]), equal), "keys %zu and %zu", i, j);
+        cr_assert(eq(int, stats_cluster_key_hash(firsts[i]) == stats_cluster_key_hash(seconds[j]), equal),
+                  "hashes of keys %zu and %zu", i, j);
+      }
+
+  stats_cluster_key_cloned_free(&cloned1);
+  g_string_free(b1, TRUE);
+  g_string_free(b2, TRUE);
+}
+
+Test(stats_cluster, test_stats_cluster_key_labels_blob_agrees_with_the_labels)
+{
+  StatsClusterLabel labels1[] =
+  {
+    stats_cluster_label("app", "cisco"),
+    stats_cluster_label("customlabel", "value"),
+    stats_cluster_label("sourceip", "127.0.0.1"),
+  };
+  StatsClusterLabel labels2[] = { stats_cluster_label("app", "cisco") };
+  StatsClusterLabel ab_c[] = { stats_cluster_label("ab", "c") };
+  StatsClusterLabel a_bc[] = { stats_cluster_label("a", "bc") };
+  StatsClusterLabel two_labels[] = { stats_cluster_label("a", "b"), stats_cluster_label("c", "d") };
+  /* what the value of "a" and the second label look like serialized */
+  StatsClusterLabel one_label[] = { stats_cluster_label_len("a", 1, "b\1\0\0\0c\1\0\0\0d", 11) };
+  StatsClusterLabel null_value[] = { stats_cluster_label("a", NULL) };
+  StatsClusterLabel empty_value[] = { stats_cluster_label("a", "") };
+
+  _assert_labels_match_with_and_without_blob(labels1, G_N_ELEMENTS(labels1), labels1, G_N_ELEMENTS(labels1), TRUE);
+  _assert_labels_match_with_and_without_blob(NULL, 0, NULL, 0, TRUE);
+  _assert_labels_match_with_and_without_blob(labels1, G_N_ELEMENTS(labels1), labels2, G_N_ELEMENTS(labels2), FALSE);
+  _assert_labels_match_with_and_without_blob(labels2, G_N_ELEMENTS(labels2), NULL, 0, FALSE);
+
+  /* the lengths keep the label boundaries */
+  _assert_labels_match_with_and_without_blob(ab_c, G_N_ELEMENTS(ab_c), a_bc, G_N_ELEMENTS(a_bc), FALSE);
+  _assert_labels_match_with_and_without_blob(two_labels, G_N_ELEMENTS(two_labels), one_label, G_N_ELEMENTS(one_label),
+                                             FALSE);
+
+  /* as label by label: no value and an empty one are the same */
+  _assert_labels_match_with_and_without_blob(null_value, G_N_ELEMENTS(null_value), empty_value,
+                                             G_N_ELEMENTS(empty_value), TRUE);
+}
+
+Test(stats_cluster, test_stats_cluster_labels_sort_is_sorted_and_stable)
+{
+  StatsClusterLabel labels[] =
+  {
+    stats_cluster_label("vendor", "1"),
+    stats_cluster_label("app", "2"),
+    stats_cluster_label("host", "3"),
+    stats_cluster_label("app", "4"),
+    stats_cluster_label("zone", "5"),
+    stats_cluster_label("app", "6"),
+    stats_cluster_label("a", "7"),
+  };
+  const gchar *expected[][2] =
+  {
+    { "a", "7" }, { "app", "2" }, { "app", "4" }, { "app", "6" }, { "host", "3" }, { "vendor", "1" }, { "zone", "5" },
+  };
+
+  stats_cluster_labels_sort(labels, G_N_ELEMENTS(labels));
+
+  for (gsize i = 0; i < G_N_ELEMENTS(labels); i++)
+    {
+      cr_assert(eq(str, (gchar *) labels[i].name, (gchar *) expected[i][0]), "name at %zu", i);
+      cr_assert(eq(str, (gchar *) labels[i].value, (gchar *) expected[i][1]), "value at %zu", i);
+    }
+
+  stats_cluster_labels_sort(labels, 0);
 }
 
 Test(stats_cluster, test_stats_cluster_key_legacy_alias)
