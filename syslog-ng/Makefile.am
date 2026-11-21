@@ -41,7 +41,7 @@ endif
 
 INSTALL_EXEC_HOOKS			+= syslog-ng-install-exec-hook
 
-EXTRA_DIST += syslog-ng/CMakeLists.txt
+EXTRA_DIST += syslog-ng/CMakeLists.txt syslog-ng/syslog-ng.dynlist
 
 syslog-ng syslog-ng/: ${libexec_PROGRAMS} ${sbin_PROGRAMS}
 .PHONY: syslog-ng/

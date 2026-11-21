@@ -2291,6 +2291,17 @@ if test "$enable_jit" = "yes" -a "x$linking_mode" = "xmonolithic"; then
   SYSLOGNG_LINK="$SYSLOGNG_LINK -Wl,--format=binary,lib/filterx/jit/libfilterx.bc,--format=default -Wl,--export-dynamic"
 fi
 
+dnl export the default jemalloc options (malloc_conf) from the syslog-ng
+dnl executable, see syslog-ng/main.c
+AC_MSG_CHECKING([whether the linker supports --dynamic-list])
+old_LDFLAGS=$LDFLAGS
+LDFLAGS="$LDFLAGS -Wl,--dynamic-list=$srcdir/syslog-ng/syslog-ng.dynlist"
+AC_LINK_IFELSE([AC_LANG_PROGRAM([[const char *malloc_conf = "";]], [[]])],
+  [AC_MSG_RESULT([yes])
+   SYSLOGNG_LINK="$SYSLOGNG_LINK -Wl,--dynamic-list=\$(top_srcdir)/syslog-ng/syslog-ng.dynlist"],
+  [AC_MSG_RESULT([no])])
+LDFLAGS=$old_LDFLAGS
+
 #
 # How C++ objects get linked
 #
