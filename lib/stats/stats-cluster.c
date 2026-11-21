@@ -137,18 +137,38 @@ stats_cluster_labels_sort(StatsClusterLabel *labels, gsize labels_len)
  * value are both of length 0 there too).  The block lives in memory only,
  * the lengths are in host byte order.
  */
+static inline gchar *
+_serialize_bytes(gchar *dst, const gchar *src, guint32 len)
+{
+  memcpy(dst, &len, sizeof(len));
+  dst += sizeof(len);
+
+  /* a missing value is NULL, which memcpy() must not get even for 0 bytes */
+  if (len)
+    memcpy(dst, src, len);
+  return dst + len;
+}
+
 void
 stats_cluster_labels_serialize(StatsClusterLabel *labels, gsize labels_len, GString *blob)
 {
+  /* sized once, then written in place: one capacity check and one NUL
+   * instead of four appends per label */
+  gsize start = blob->len;
+  gsize size = 0;
+  for (gsize i = 0; i < labels_len; ++i)
+    size += 2 * sizeof(guint32) + labels[i].name_len + labels[i].value_len;
+  g_string_set_size(blob, start + size);
+
+  gchar *p = blob->str + start;
   for (gsize i = 0; i < labels_len; ++i)
     {
       StatsClusterLabel *label = &labels[i];
 
-      g_string_append_len(blob, (const gchar *) &label->name_len, sizeof(label->name_len));
-      g_string_append_len(blob, label->name, label->name_len);
-      g_string_append_len(blob, (const gchar *) &label->value_len, sizeof(label->value_len));
-      g_string_append_len(blob, label->value, label->value_len);
+      p = _serialize_bytes(p, label->name, label->name_len);
+      p = _serialize_bytes(p, label->value, label->value_len);
     }
+  g_assert(p == blob->str + blob->len);
 }
 
 /* a multiplicative hash, eight bytes at a time */
