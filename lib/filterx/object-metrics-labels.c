@@ -330,7 +330,10 @@ _dedup(FilterXObjectMetricsLabels *self)
       g_hash_table_replace(labels_map, (gpointer) label_name, label);
     }
 
-  g_array_set_size(self->labels, 0);
+  /* the values of labels_map point into self->labels: collect the result
+   * into a new array, appending to self->labels would overwrite labels
+   * that are still to be read */
+  GArray *deduped = g_array_sized_new(FALSE, FALSE, sizeof(StatsClusterLabel), g_hash_table_size(labels_map));
 
   GHashTableIter iter;
   g_hash_table_iter_init(&iter, labels_map);
@@ -339,10 +342,15 @@ _dedup(FilterXObjectMetricsLabels *self)
   while (g_hash_table_iter_next(&iter, &k, &v))
     {
       StatsClusterLabel *label = v;
-      g_array_append_val(self->labels, *label);
+      g_array_append_val(deduped, *label);
     }
 
+  g_array_free(self->labels, TRUE);
+  self->labels = deduped;
+
   self->deduped = TRUE;
+  /* the hash table returned them in its own order */
+  self->sorted = FALSE;
 
   g_hash_table_unref(labels_map);
 }
