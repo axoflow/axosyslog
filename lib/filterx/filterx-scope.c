@@ -130,6 +130,20 @@ filterx_scope_lookup_variable(FilterXScope *self, FilterXVariableHandle handle, 
   return NULL;
 }
 
+/* like filterx_scope_lookup_variable(), without pulling the variable from a parent scope */
+FilterXVariable *
+filterx_scope_lookup_own_variable(FilterXScope *self, gint scope_var_idx)
+{
+  g_assert(scope_var_idx >= 0 && scope_var_idx < self->variables_size);
+
+  FilterXVariable *v = &self->variables[scope_var_idx];
+
+  if (!v->variable_type || !_validate_variable(self, v))
+    return NULL;
+
+  return v;
+}
+
 static FilterXObject *
 _pull_variable_from_message(FilterXScope *self, NVHandle handle)
 {

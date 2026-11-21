@@ -36,7 +36,7 @@ typedef struct _FilterXVariableExpr
   FilterXVariableType variable_type;
   NVHandle handle;
   FilterXObject *variable_name;
-  guint32 handle_is_macro:1;
+  guint32 handle_is_macro:1, assign_skips_parent_scopes:1;
   gint scope_var_idx;
 } FilterXVariableExpr;
 
@@ -113,7 +113,12 @@ static void
 _assign_variable_in_scope(FilterXVariableExpr *self, FilterXEvalContext *context, FilterXObject **new_value)
 {
   FilterXScope *scope = context->scope;
-  FilterXVariable *variable = filterx_scope_lookup_variable(scope, self->handle, self->scope_var_idx);
+  FilterXVariable *variable;
+
+  if (self->assign_skips_parent_scopes)
+    variable = filterx_scope_lookup_own_variable(scope, self->scope_var_idx);
+  else
+    variable = filterx_scope_lookup_variable(scope, self->handle, self->scope_var_idx);
 
   if (!variable)
     variable = filterx_scope_register_variable(scope, self->variable_type, self->handle, self->scope_var_idx);
@@ -190,6 +195,28 @@ _unset(FilterXExpr *s)
     }
 
   return TRUE;
+}
+
+/*
+ * An assignment replaces the value, so it only needs a variable of a parent
+ * scope for its type: a plain assignment to a variable that an earlier
+ * block declared keeps it declared.  A floating value of a parent scope is
+ * stale in this one (see _validate_variable() in filterx-scope.c), so the
+ * search can be skipped when no declare statement in the configuration
+ * names the variable, and for the declare statement itself, which makes the
+ * variable declared anyway.  The variable of the parent scope stays where it
+ * is, the new one shadows it.
+ */
+static gboolean
+_init(FilterXExpr *s, GlobalConfig *cfg)
+{
+  FilterXVariableExpr *self = (FilterXVariableExpr *) s;
+
+  self->assign_skips_parent_scopes =
+    self->variable_type == FX_VAR_DECLARED_FLOATING ||
+    (self->variable_type == FX_VAR_FLOATING && cfg && !filterx_config_is_variable_declared(cfg, self->handle));
+
+  return filterx_expr_init_method(s, cfg);
 }
 
 static void
@@ -346,6 +373,7 @@ filterx_variable_expr_new(const gchar *name, FilterXVariableType variable_type)
 
   filterx_expr_init_instance(&self->super, FILTERX_EXPR_TYPE_NAME(variable), FXE_READ);
   self->super.walk_children = _variable_walk;
+  self->super.init = _init;
   self->super.free_fn = _free;
   self->super.eval = _eval_variable;
   self->super.get_path = _variable_get_path;
@@ -426,7 +454,7 @@ filterx_variable_expr_get_scope_var_idx(FilterXExpr *s)
 }
 
 void
-filterx_variable_expr_declare(FilterXExpr *s)
+filterx_variable_expr_declare(FilterXExpr *s, GlobalConfig *cfg)
 {
   FilterXVariableExpr *self = (FilterXVariableExpr *) s;
 
@@ -434,6 +462,7 @@ filterx_variable_expr_declare(FilterXExpr *s)
   /* we can only declare a floating variable */
   g_assert(self->variable_type == FX_VAR_FLOATING);
   self->variable_type = FX_VAR_DECLARED_FLOATING;
+  filterx_config_declare_variable(cfg, self->handle);
 }
 
 FILTERX_EXPR_DEFINE_TYPE(variable);
