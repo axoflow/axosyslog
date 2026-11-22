@@ -83,6 +83,8 @@ typedef struct
   gint current_column;
   gint expected_columns;
   gchar current_quote;
+  /* the options are such that an unquoted value is everything up to the next ',' */
+  gboolean plain_unquoted_values;
 } CSVScanner;
 
 
