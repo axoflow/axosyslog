@@ -66,6 +66,8 @@ typedef FilterXObject *(*FilterXScopeValueSnapshotFunc)(FilterXObject *value);
 void filterx_scope_sync(FilterXScope *self, LogMessage **pmsg, const LogPathOptions *path_options);
 
 FilterXVariable *filterx_scope_lookup_variable(FilterXScope *self, FilterXVariableHandle handle, gint scope_var_idx);
+FilterXVariable *filterx_scope_lookup_variable_for_overwrite(FilterXScope *self, FilterXVariableHandle handle,
+    gint scope_var_idx);
 FilterXVariable *filterx_scope_lookup_own_variable(FilterXScope *self, gint scope_var_idx);
 FilterXVariable *filterx_scope_register_variable(FilterXScope *self,
                                                  FilterXVariableType variable_type,

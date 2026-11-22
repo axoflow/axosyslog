@@ -30,6 +30,8 @@ typedef enum _FilterXVariablePullMode
 {
   FX_VAR_PULL_COPY,
   FX_VAR_PULL_MOVE,
+  /* take the variable but not its value: the caller is about to overwrite it */
+  FX_VAR_PULL_WITHOUT_VALUE,
 } FilterXVariablePullMode;
 
 /* the variable of @handle in @self, NULL unless its slot is in use */
@@ -69,6 +71,8 @@ _pull_variable_from_parent_scope(FilterXScope *self, FilterXVariablePullMode pul
     {
       if (pull_mode == FX_VAR_PULL_COPY)
         output->value = filterx_object_copy(output->value);
+      else if (pull_mode == FX_VAR_PULL_WITHOUT_VALUE)
+        output->value = NULL;
       else if (pull_mode == FX_VAR_PULL_MOVE)
         {
           /* move variable without creating refs/copies from a scope that won't be ever used */
@@ -85,7 +89,8 @@ _pull_variable_from_parent_scope(FilterXScope *self, FilterXVariablePullMode pul
 }
 
 static inline FilterXVariable *
-_search_and_pull_from_parent_scopes(FilterXScope *self, FilterXVariableHandle handle, FilterXVariable *output)
+_search_and_pull_from_parent_scopes(FilterXScope *self, FilterXVariableHandle handle, FilterXVariable *output,
+                                    FilterXVariablePullMode fork_pull_mode)
 {
   gboolean crossed_fork_point = FALSE;
 
@@ -100,7 +105,7 @@ _search_and_pull_from_parent_scopes(FilterXScope *self, FilterXVariableHandle ha
           /* NOTE: we validate against @self */
           if (_validate_variable(self, v))
             {
-              FilterXVariablePullMode pull_mode = crossed_fork_point ? FX_VAR_PULL_COPY : FX_VAR_PULL_MOVE;
+              FilterXVariablePullMode pull_mode = crossed_fork_point ? fork_pull_mode : FX_VAR_PULL_MOVE;
               return _pull_variable_from_parent_scope(self, pull_mode, v, output);
             }
           else
@@ -122,7 +127,28 @@ filterx_scope_lookup_variable(FilterXScope *self, FilterXVariableHandle handle, 
   FilterXVariable *v = &self->variables[scope_var_idx];
 
   if (G_UNLIKELY(!v->variable_type))
-    return _search_and_pull_from_parent_scopes(self, handle, v);
+    return _search_and_pull_from_parent_scopes(self, handle, v, FX_VAR_PULL_COPY);
+
+  if (_validate_variable(self, v))
+    return v;
+
+  return NULL;
+}
+
+/*
+ * Like filterx_scope_lookup_variable(), for a caller that overwrites the
+ * value right away: a variable pulled across a fork point keeps its type, but
+ * its value is not copied.
+ */
+FilterXVariable *
+filterx_scope_lookup_variable_for_overwrite(FilterXScope *self, FilterXVariableHandle handle, gint scope_var_idx)
+{
+  g_assert(scope_var_idx >= 0 && scope_var_idx < self->variables_size);
+
+  FilterXVariable *v = &self->variables[scope_var_idx];
+
+  if (G_UNLIKELY(!v->variable_type))
+    return _search_and_pull_from_parent_scopes(self, handle, v, FX_VAR_PULL_WITHOUT_VALUE);
 
   if (_validate_variable(self, v))
     return v;
