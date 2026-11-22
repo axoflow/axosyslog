@@ -592,6 +592,55 @@ Test(filterx_scope, test_plain_assignment_keeps_a_variable_declared_by_a_parent_
   cfg_free(cfg);
 }
 
+Test(filterx_scope, test_plain_assignment_across_a_fork_point_leaves_the_parent_scope_alone)
+{
+  GlobalConfig *cfg = cfg_new_snippet();
+  FilterXVariableHandle handle = filterx_map_varname_to_handle("declaredvar", FX_VAR_DECLARED_FLOATING);
+  FilterXVariableHandle handles[] = { handle };
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+
+  FilterXExpr *declaration = filterx_floating_variable_expr_new("declaredvar");
+  filterx_variable_expr_declare(declaration, cfg);
+  filterx_expr_unref(declaration);
+
+  FilterXScope *parent = _new_scope_with_declared_variable(l, handle, 1);
+  filterx_scope_mark_fork_point(parent);
+  set_libtest_filterx_scope(filterx_scope_new(parent, l));
+
+  _eval_assignment(cfg, filterx_floating_variable_expr_new("declaredvar"), 2);
+
+  FilterXVariable *v = filterx_scope_lookup_own_variable(filterx_eval_get_scope(), 0);
+  cr_assert(filterx_variable_is_declared(v));
+  _assert_variable_value(v, 2);
+  _assert_variable_value(filterx_scope_lookup_own_variable(parent, 0), 1);
+
+  set_libtest_filterx_scope(filterx_scope_new(NULL, NULL));
+  filterx_scope_free(parent);
+  filterx_scope_variable_layout_free(l);
+  cfg_free(cfg);
+}
+
+Test(filterx_scope, test_lookup_for_overwrite_does_not_copy_the_value_across_a_fork_point)
+{
+  FilterXVariableHandle handle = filterx_map_varname_to_handle("declaredvar", FX_VAR_DECLARED_FLOATING);
+  FilterXVariableHandle handles[] = { handle };
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+
+  FilterXScope *parent = _new_scope_with_declared_variable(l, handle, 1);
+  filterx_scope_mark_fork_point(parent);
+  FilterXScope *child = filterx_scope_new(parent, l);
+
+  FilterXVariable *v = filterx_scope_lookup_variable_for_overwrite(child, handle, 0);
+  cr_assert_not_null(v);
+  cr_assert(filterx_variable_is_declared(v));
+  cr_assert_null(filterx_variable_borrow_value(v));
+  _assert_variable_value(filterx_scope_lookup_own_variable(parent, 0), 1);
+
+  filterx_scope_free(child);
+  filterx_scope_free(parent);
+  filterx_scope_variable_layout_free(l);
+}
+
 Test(filterx_scope, test_plain_assignment_of_an_undeclared_variable_registers_a_floating_one)
 {
   GlobalConfig *cfg = cfg_new_snippet();
