@@ -30,6 +30,7 @@
 #include "filterx/filterx-env.h"
 #include "filterx/filterx-stashed-object.h"
 #include "template/eval.h"
+#include "tls-support.h"
 
 #define FILTERX_CONTEXT_ERROR_STACK_SIZE (32)
 #define FILTERX_EVAL_ERROR_IDX_FMT_SIZE (8)
@@ -95,14 +96,45 @@ struct _FilterXEvalContext
   FilterXEnvironment *env;
 };
 
-FilterXEvalContext *filterx_eval_get_context(void);
+TLS_BLOCK_START_NAMED(filterx_eval)
+{
+  FilterXEvalContext *context;
+}
+TLS_BLOCK_END_NAMED(filterx_eval);
+
+/* the same as filterx_eval_get_context() and filterx_eval_set_context(), out of line */
+FilterXEvalContext *filterx_eval_get_context_func(void);
+void filterx_eval_set_context_func(FilterXEvalContext *context);
+
+#if SYSLOG_NG_FILTERX_JIT_BITCODE
+
+/* the bitcode is inlined into JIT compiled code, which cannot access thread
+ * local storage, so it calls out to these */
+#define filterx_eval_get_context() filterx_eval_get_context_func()
+#define filterx_eval_set_context(context) filterx_eval_set_context_func(context)
+
+#else
+
+static inline FilterXEvalContext *
+filterx_eval_get_context(void)
+{
+  return __tls_deref_named(filterx_eval, context);
+}
+
+static inline void
+filterx_eval_set_context(FilterXEvalContext *context)
+{
+  __tls_deref_named(filterx_eval, context) = context;
+}
+
+#endif
+
 FilterXScope *filterx_eval_get_scope(void);
 void filterx_eval_update_error_location_from_expr(FilterXExpr *expr);
 void filterx_eval_push_error(const gchar *message, FilterXObject *object);
 void filterx_eval_push_falsy_error(const gchar *message, FilterXObject *object);
 void filterx_eval_push_error_static_info(const gchar *message, const gchar *info);
 void filterx_eval_push_error_info_printf(const gchar *message, const gchar *fmt, ...) G_GNUC_PRINTF(2, 3);
-void filterx_eval_set_context(FilterXEvalContext *context);
 void filterx_eval_keep_env_alive(FilterXEnvironment *env);
 FilterXEvalResult filterx_eval_exec(FilterXEvalContext *context, FilterXExpr *expr, FilterXJITExecFunc jit_exec);
 const gchar *filterx_eval_get_last_error(void);
