@@ -151,6 +151,112 @@ _init_scanner(FilterXFunctionParseCSV *self, GList *string_delimiters, gint num_
   csv_scanner_set_expected_columns(scanner, num_of_cols);
 }
 
+static gboolean
+_store_value(FilterXObject *result, FilterXObject *columns, gboolean is_list_object, guint64 index,
+             FilterXObject **val)
+{
+  if (!columns)
+    return filterx_sequence_append(result, val);
+
+  /* if it is a list we can avoid ref/unref here */
+  if (is_list_object)
+    return filterx_object_set_subscript(result, filterx_list_peek_subscript(columns, index), val);
+
+  FilterXObject *column = filterx_sequence_get_subscript(columns, index);
+  gboolean ok = filterx_object_set_subscript(result, column, val);
+  filterx_object_unref(column);
+  return ok;
+}
+
+static gboolean
+_scan_values(FilterXFunctionParseCSV *self, FilterXObject *result, FilterXObject *input_obj, const gchar *input,
+             gsize start_offset, FilterXObject *columns, gboolean is_list_object, guint64 start_index,
+             guint64 num_of_columns, GList *string_delimiters)
+{
+  CSVScannerOptions local_opts = {0};
+  CSVScanner scanner;
+  _init_scanner(self, string_delimiters, columns ? num_of_columns - start_index : 0, input, &scanner, &local_opts);
+  csv_scanner_skip_to(&scanner, start_offset);
+
+  guint64 index = start_index;
+  gboolean ok = TRUE;
+  gboolean finished = FALSE;
+  while (!finished && csv_scanner_scan_next(&scanner) && ok)
+    {
+      const gchar *value = csv_scanner_get_current_value(&scanner);
+      gsize value_len = csv_scanner_get_current_value_len(&scanner);
+      FilterXObject *val;
+      gsize start, end;
+
+      if (csv_scanner_get_value_slice(&scanner, &start, &end))
+        val = filterx_string_new_slice(input_obj, start, end);
+      else
+        val = filterx_string_new(value, value_len);
+      ok = _store_value(result, columns, is_list_object, index, &val);
+      filterx_object_unref(val);
+
+      index++;
+      if (columns)
+        finished = (index >= num_of_columns);
+    }
+  csv_scanner_options_clean(&local_opts);
+  csv_scanner_deinit(&scanner);
+  return ok;
+}
+
+/*
+ * With options that leave unquoted values alone (see
+ * csv_scanner_options_allow_plain_unquoted_values()), a value that does not
+ * start with a quote character is everything up to the next ',', and the
+ * scanner is not needed for it.  A NUL byte ends the input for the scanner,
+ * so such an input is left to it.
+ */
+static gboolean
+_can_split_plain_values(FilterXFunctionParseCSV *self, const gchar *input, gsize input_len, GList *string_delimiters)
+{
+  return !string_delimiters &&
+         (self->options.flags & CSV_SCANNER_GREEDY) == 0 &&
+         csv_scanner_options_allow_plain_unquoted_values(&self->options) &&
+         !memchr(input, '\0', input_len);
+}
+
+/*
+ * Split the values up to the first one that starts with a quote character.
+ * Returns the offset of that value, or @input_len if there was none, in
+ * which case no values are left: like with the scanner, a delimiter at the
+ * very end does not start another value.
+ */
+static gboolean
+_split_plain_values(FilterXObject *result, FilterXObject *input_obj, const gchar *input, gsize input_len,
+                    FilterXObject *columns, gboolean is_list_object, guint64 num_of_columns,
+                    guint64 *index, gsize *offset)
+{
+  const gchar *input_end = input + input_len;
+  const gchar *value = input;
+
+  while (value < input_end && (!columns || *index < num_of_columns))
+    {
+      if (*value == '"' || *value == '\'')
+        break;
+
+      const gchar *delim = memchr(value, ',', input_end - value);
+      if (!delim)
+        delim = input_end;
+
+      FilterXObject *val = filterx_string_new_slice(input_obj, value - input, delim - input);
+      gboolean ok = _store_value(result, columns, is_list_object, *index, &val);
+      filterx_object_unref(val);
+      if (!ok)
+        return FALSE;
+
+      (*index)++;
+      value = delim < input_end ? delim + 1 : input_end;
+    }
+
+  *offset = (value < input_end && (!columns || *index < num_of_columns)) ? value - input : input_len;
+  return TRUE;
+}
+
 static FilterXObject *
 _run_parsing(FilterXFunctionParseCSV *self,
              FilterXObject *input_obj,
@@ -174,60 +280,33 @@ _run_parsing(FilterXFunctionParseCSV *self,
   else
     result = filterx_list_new_bare();
 
-  CSVScannerOptions local_opts = {0};
-  CSVScanner scanner;
-  _init_scanner(self, string_delimiters, num_of_columns, input, &scanner, &local_opts);
-
-  guint64 index = 0;
-  gboolean ok = TRUE;
   gboolean is_list_object = columns && filterx_object_is_type(columns, &FILTERX_TYPE_NAME(list));
-  gboolean finished = FALSE;
-  while (!finished && csv_scanner_scan_next(&scanner) && ok)
+  gboolean ok = TRUE;
+  gboolean scan = TRUE;
+  guint64 index = 0;
+  gsize offset = 0;
+
+  if (_can_split_plain_values(self, input, input_len, string_delimiters))
     {
-      const gchar *value = csv_scanner_get_current_value(&scanner);
-      gsize value_len = csv_scanner_get_current_value_len(&scanner);
-      FilterXObject *val;
-      gsize start, end;
-
-      if (csv_scanner_get_value_slice(&scanner, &start, &end))
-        val = filterx_string_new_slice(input_obj, start, end);
-      else
-        val = filterx_string_new(value, value_len);
-      if (columns)
-        {
-          if (is_list_object)
-            {
-              /* if it is a list we can avoid ref/unref here */
-              FilterXObject *column = filterx_list_peek_subscript(columns, index);
-              ok = filterx_object_set_subscript(result, column, &val);
-            }
-          else
-            {
-              FilterXObject *column = filterx_sequence_get_subscript(columns, index);
-              ok = filterx_object_set_subscript(result, column, &val);
-              filterx_object_unref(column);
-            }
-          index++;
-          finished = (index >= num_of_columns);
-        }
-      else
-        {
-          ok = filterx_sequence_append(result, &val);
-        }
-      filterx_object_unref(val);
-
+      ok = _split_plain_values(result, input_obj, input, input_len, columns, is_list_object, num_of_columns,
+                               &index, &offset);
+      scan = offset < input_len;
     }
+
+  /* the rest, from the first quoted value, or all of it if it could not be split */
+  if (ok && scan)
+    ok = _scan_values(self, result, input_obj, input, offset, columns, is_list_object, index, num_of_columns,
+                      string_delimiters);
+
   if (!ok)
     {
       filterx_object_unref(result);
       filterx_eval_push_error("Failed to store value in parse_csv()", NULL);
-      result = NULL;
+      return NULL;
     }
   /* nobody else sees the result while it is being filled, so it is only
    * wrapped for copy-on-write at the end */
   filterx_object_cow_prepare(&result);
-  csv_scanner_options_clean(&local_opts);
-  csv_scanner_deinit(&scanner);
   return result;
 }
 
