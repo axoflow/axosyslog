@@ -169,10 +169,10 @@ _run_parsing(FilterXFunctionParseCSV *self,
                                               "len() method failed on " FILTERX_FUNC_PARSE_CSV_ARG_NAME_COLUMNS " argument");
           return NULL;
         }
-      result = filterx_dict_sized_new(num_of_columns);
+      result = filterx_dict_sized_new_bare(num_of_columns);
     }
   else
-    result = filterx_list_new();
+    result = filterx_list_new_bare();
 
   CSVScannerOptions local_opts = {0};
   CSVScanner scanner;
@@ -223,6 +223,9 @@ _run_parsing(FilterXFunctionParseCSV *self,
       filterx_eval_push_error("Failed to store value in parse_csv()", NULL);
       result = NULL;
     }
+  /* nobody else sees the result while it is being filled, so it is only
+   * wrapped for copy-on-write at the end */
+  filterx_object_cow_prepare(&result);
   csv_scanner_options_clean(&local_opts);
   csv_scanner_deinit(&scanner);
   return result;
