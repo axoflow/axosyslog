@@ -55,6 +55,24 @@ _find_failover_fallback(LogMultiplexer *self)
   return -1;
 }
 
+/* The rest of the path after our branches only passes the message on until
+ * it is dropped, e.g. it is the end of the junctions we are in, like that of
+ * log { destination(d); };. It does not look at the message or at the filterx
+ * state, so it is not an arc of its own: our branches do not need to keep
+ * them for it. */
+static gboolean
+_rest_of_path_is_empty(LogMultiplexer *self)
+{
+  for (LogPipe *p = self->super.pipe_next; p; p = p->pipe_next)
+    {
+      if (p->queue != log_pipe_forward_msg)
+        return FALSE;
+      if (p->flags & (PIF_SYNC_FILTERX_TO_MSG | PIF_CONFIG_RELATED))
+        return FALSE;
+    }
+  return TRUE;
+}
+
 static gboolean
 log_multiplexer_init(LogPipe *s)
 {
@@ -77,6 +95,7 @@ log_multiplexer_init(LogPipe *s)
         }
     }
   self->failover_fallback = _find_failover_fallback(self);
+  self->rest_of_path_is_empty = _rest_of_path_is_empty(self);
   return TRUE;
 }
 
@@ -89,7 +108,8 @@ log_multiplexer_deinit(LogPipe *self)
 static gboolean
 _has_multiple_arcs(LogMultiplexer *self)
 {
-  gint num_arcs = self->next_hops->len + (self->super.pipe_next ? 1 : 0);
+  gboolean rest_of_path_is_an_arc = self->super.pipe_next && !self->rest_of_path_is_empty;
+  gint num_arcs = self->next_hops->len + (rest_of_path_is_an_arc ? 1 : 0);
   return num_arcs > 1;
 }
 
