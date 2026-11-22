@@ -617,8 +617,8 @@ csv_scanner_append_rest(CSVScanner *self)
   return TRUE;
 }
 
-static gboolean
-_options_allow_plain_unquoted_values(CSVScannerOptions *options)
+gboolean
+csv_scanner_options_allow_plain_unquoted_values(CSVScannerOptions *options)
 {
   return !options->delimiters &&
          !options->string_delimiters &&
@@ -688,7 +688,7 @@ csv_scanner_init(CSVScanner *scanner, CSVScannerOptions *options, const gchar *i
   scanner->current_value_start_pos = NULL;
   scanner->current_column = 0;
   scanner->options = options;
-  scanner->plain_unquoted_values = _options_allow_plain_unquoted_values(options);
+  scanner->plain_unquoted_values = csv_scanner_options_allow_plain_unquoted_values(options);
 }
 
 void
