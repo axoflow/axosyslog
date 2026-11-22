@@ -53,6 +53,8 @@ typedef struct _CSVScannerOptions
 void csv_scanner_options_clean(CSVScannerOptions *options);
 void csv_scanner_options_copy(CSVScannerOptions *dst, CSVScannerOptions *src);
 gboolean csv_scanner_options_validate(CSVScannerOptions *options, gint expected_columns);
+/* an unquoted value is everything up to the next ',', the options leave it alone */
+gboolean csv_scanner_options_allow_plain_unquoted_values(CSVScannerOptions *options);
 
 void csv_scanner_options_set_dialect(CSVScannerOptions *options, CSVScannerDialect dialect);
 void csv_scanner_options_set_flags(CSVScannerOptions *options, guint32 flags);
@@ -95,6 +97,13 @@ void csv_scanner_set_expected_columns(CSVScanner *scanner, gint expected_columns
 
 void csv_scanner_init(CSVScanner *pstate, CSVScannerOptions *options, const gchar *input);
 void csv_scanner_deinit(CSVScanner *pstate);
+
+/* continue at @offset of the input, after the values before it were taken by the caller */
+static inline void
+csv_scanner_skip_to(CSVScanner *self, gsize offset)
+{
+  self->src = self->input + offset;
+}
 
 static inline gint
 csv_scanner_get_current_column(CSVScanner *self)
