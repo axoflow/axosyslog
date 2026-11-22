@@ -44,7 +44,9 @@ struct _FilterXScope
 {
   /* owns_parent_and_layout: a filterx_scope_dup() result, which owns its
    * parent scope and its layout, freed along with it */
-  guint16 fork_point:1, dirty:1, syncable:1, owns_parent_and_layout:1;
+  guint16 dirty:1, syncable:1, owns_parent_and_layout:1;
+  /* the number of forks in progress on this scope, see filterx_eval_begin_fork() */
+  guint16 forks;
   FilterXGenCounter generation;
   LogMessage *msg;
   FilterXScope *parent_scope;
@@ -151,16 +153,29 @@ filterx_scope_set_message(FilterXScope *self, LogMessage *msg)
   self->msg = log_msg_ref(msg);
 }
 
+/*
+ * A scope is a fork point while at least one fork is in progress on it:
+ * the branches of the fork must leave its variables alone, so they copy
+ * instead of moving them (see _search_and_pull_from_parent_scopes()).
+ * Forks nest, each mark is undone by an unmark once its fork ended.
+ */
 static inline void
 filterx_scope_mark_fork_point(FilterXScope *self)
 {
-  self->fork_point = TRUE;
+  self->forks++;
+}
+
+static inline void
+filterx_scope_unmark_fork_point(FilterXScope *self)
+{
+  g_assert(self->forks > 0);
+  self->forks--;
 }
 
 static inline gboolean
 filterx_scope_is_fork_point(FilterXScope *self)
 {
-  return self->fork_point;
+  return self->forks > 0;
 }
 
 #endif
