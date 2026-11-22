@@ -69,7 +69,6 @@ struct _FilterXEvalContext
   LogMessage *msg;
   const LogPathOptions *path_options;
   FilterXScope *scope;
-  FilterXError errors[FILTERX_CONTEXT_ERROR_STACK_SIZE];
   gint error_count;
   FilterXObject *current_frame_meta;
   /* a root evaluation adds to the array of its thread, from
@@ -94,6 +93,11 @@ struct _FilterXEvalContext
   GArray *failure_info;
   gint weak_refs_offset;
   FilterXEnvironment *env;
+
+  /* NOTE: this must be the last member: the functions beginning a context only
+   * zero the members before it, a slot is initialized when an error is
+   * pushed into it */
+  FilterXError errors[FILTERX_CONTEXT_ERROR_STACK_SIZE];
 };
 
 TLS_BLOCK_START_NAMED(filterx_eval)
