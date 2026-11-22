@@ -543,6 +543,45 @@ Test(csv_scanner, columnless_no_flags)
   csv_scanner_deinit(&scanner);
 }
 
+Test(csv_scanner, plain_unquoted_values_without_flags)
+{
+  /* no flags: unquoted values take the plain path, a quoted one the generic path */
+  csv_scanner_init(&scanner, _default_options_with_flags(0), "val1,,\"q,1\", b\"c ,");
+  csv_scanner_set_expected_columns(&scanner, 5);
+
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(0, "val1"));
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(1, ""));
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(2, "q,1"));
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(3, " b\"c "));
+  cr_expect(not(_scan_complete()));
+
+  /* the input ends with the delimiter, so the last column is missing */
+  cr_expect(not(_scan_next()));
+  cr_expect(not(_scan_complete()));
+  csv_scanner_deinit(&scanner);
+}
+
+Test(csv_scanner, plain_unquoted_values_without_columns)
+{
+  csv_scanner_init(&scanner, _default_options_with_flags(0), "val1,,val3");
+  csv_scanner_set_expected_columns(&scanner, 0);
+
+  cr_expect(_scan_next());
+  cr_expect(eq(str, csv_scanner_get_current_value(&scanner), "val1"));
+  cr_expect(_scan_next());
+  cr_expect(eq(str, csv_scanner_get_current_value(&scanner), ""));
+  cr_expect(_scan_next());
+  cr_expect(eq(str, csv_scanner_get_current_value(&scanner), "val3"));
+
+  cr_expect(not(_scan_next()));
+  cr_expect(_scan_complete());
+  csv_scanner_deinit(&scanner);
+}
+
 Test(csv_scanner, escaped_unquoted_delimiter)
 {
   _default_options_with_flags(CSV_SCANNER_STRIP_WHITESPACE);
