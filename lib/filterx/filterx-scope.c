@@ -30,6 +30,8 @@ typedef enum _FilterXVariablePullMode
 {
   FX_VAR_PULL_COPY,
   FX_VAR_PULL_MOVE,
+  /* take the variable but not its value: the caller is about to overwrite it */
+  FX_VAR_PULL_WITHOUT_VALUE,
 } FilterXVariablePullMode;
 
 /* the variable of @handle in @self, NULL unless its slot is in use */
@@ -60,6 +62,9 @@ _pull_variable_from_parent_scope(FilterXScope *self, FilterXVariablePullMode pul
       parent_variable->value = NULL;
       parent_variable->variable_type = FX_VAR_NONE;
       break;
+    case FX_VAR_PULL_WITHOUT_VALUE:
+      output->value = NULL;
+      break;
     default:
       g_assert_not_reached();
     }
@@ -69,9 +74,13 @@ _pull_variable_from_parent_scope(FilterXScope *self, FilterXVariablePullMode pul
   return output;
 }
 
-/* fill the empty slot @output of @self from the nearest parent scope that has the variable of @handle */
+/*
+ * fill the empty slot @output of @self from the nearest parent scope that has the variable of @handle,
+ * @for_overwrite: the caller overwrites the value right away, a variable beyond a fork point is not copied
+ */
 FilterXVariable *
-filterx_scope_pull_variable_from_parents(FilterXScope *self, FilterXVariableHandle handle, FilterXVariable *output)
+filterx_scope_pull_variable_from_parents(FilterXScope *self, FilterXVariableHandle handle, FilterXVariable *output,
+                                         gboolean for_overwrite)
 {
   gboolean crossed_fork_point = FALSE;
 
@@ -86,7 +95,8 @@ filterx_scope_pull_variable_from_parents(FilterXScope *self, FilterXVariableHand
           /* NOTE: we validate against @self */
           if (filterx_scope_validate_variable(self, v))
             {
-              FilterXVariablePullMode pull_mode = crossed_fork_point ? FX_VAR_PULL_COPY : FX_VAR_PULL_MOVE;
+              FilterXVariablePullMode fork_pull_mode = for_overwrite ? FX_VAR_PULL_WITHOUT_VALUE : FX_VAR_PULL_COPY;
+              FilterXVariablePullMode pull_mode = crossed_fork_point ? fork_pull_mode : FX_VAR_PULL_MOVE;
               return _pull_variable_from_parent_scope(self, pull_mode, v, output);
             }
           else

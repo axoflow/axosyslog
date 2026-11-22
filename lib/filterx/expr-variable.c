@@ -118,7 +118,7 @@ _assign_variable_in_scope(FilterXVariableExpr *self, FilterXEvalContext *context
   if (self->assign_skips_parent_scopes)
     variable = filterx_scope_lookup_own_variable(scope, self->scope_var_idx);
   else
-    variable = filterx_scope_lookup_variable(scope, self->handle, self->scope_var_idx);
+    variable = filterx_scope_lookup_variable_for_overwrite(scope, self->handle, self->scope_var_idx);
 
   if (!variable)
     variable = filterx_scope_register_variable(scope, self->variable_type, self->handle, self->scope_var_idx);
