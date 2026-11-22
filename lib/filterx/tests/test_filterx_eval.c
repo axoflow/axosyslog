@@ -73,14 +73,18 @@ _create_embedded_exprs(gint depth, gboolean set_location)
 static void
 _assert_error_in_logs(gint index)
 {
+  GString *error_log = scratch_buffers_alloc();
+
   if (index == 0)
     {
-      assert_grabbed_log_contains("FILTERX ERROR; err_idx='[1/32]', expr='syslog-ng.conf:0:0|\t"
-                                  "dummy-error-0', error='Dummy error'");
+      g_string_printf(error_log,
+                      "FILTERX ERROR; err_idx='[1/%d]', expr='syslog-ng.conf:0:0|\t"
+                      "dummy-error-0', error='Dummy error'",
+                      FILTERX_CONTEXT_ERROR_STACK_SIZE);
+      assert_grabbed_log_contains(error_log->str);
       return;
     }
 
-  GString *error_log = scratch_buffers_alloc();
   g_string_printf(error_log,
                   "FILTERX ERROR; err_idx='[%d/%d]', expr='syslog-ng.conf:%d:0|\t"
                   "dummy-error-%d', error='Failed to evaluate non-literal: Failed to evaluate expression'",

@@ -32,7 +32,7 @@
 #include "template/eval.h"
 #include "tls-support.h"
 
-#define FILTERX_CONTEXT_ERROR_STACK_SIZE (32)
+#define FILTERX_CONTEXT_ERROR_STACK_SIZE (4)
 #define FILTERX_EVAL_ERROR_IDX_FMT_SIZE (8)
 
 typedef enum _FilterXEvalResult
