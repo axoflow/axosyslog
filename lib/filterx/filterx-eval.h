@@ -190,9 +190,11 @@ filterx_eval_sync_message(FilterXEvalContext *context, LogMessage **pmsg, const 
  * the same state, so the branches copy the variables of the forked scope
  * instead of moving them.
  *
- * The fork ends once no branch needs the state of the fork any more, when
- * all branches were run.  The rest of the path may move variables again.
- * Ending a fork is idempotent.
+ * The fork ends once no branch needs the state of the fork any more: when
+ * all branches were run, or when a final branch reaches the end of its
+ * junction, as no other branch is tried after that (see
+ * log_path_options_pop_conditional()).  The rest of the path may move
+ * variables again.  Ending a fork is idempotent, so both may happen.
  */
 typedef struct _FilterXFork
 {
