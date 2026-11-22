@@ -89,7 +89,7 @@ struct _FilterXEvalContext
   FilterXEvalControl eval_control_modifier;
   FilterXEvalContext *previous_context;
 
-  guint8 failure_info_collect_falsy:1, allocations_shared:1;
+  guint8 failure_info_collect_falsy:1, allocations_shared:1, allocator_position_saved:1;
   GArray *failure_info;
   gint weak_refs_offset;
   FilterXEnvironment *env;
@@ -226,9 +226,11 @@ filterx_eval_sync_message(FilterXEvalContext *context, LogMessage **pmsg, const 
  * the same state, so the branches copy the variables of the forked scope
  * instead of moving them.
  *
- * The fork ends once no branch needs the state of the fork any more, when
- * all branches were run.  The rest of the path may move variables again.
- * Ending a fork is idempotent.
+ * The fork ends once no branch needs the state of the fork any more: when
+ * all branches were run, or when a final branch reaches the end of its
+ * junction, as no other branch is tried after that (see
+ * log_path_options_pop_conditional()).  The rest of the path may move
+ * variables again.  Ending a fork is idempotent, so both may happen.
  */
 typedef struct _FilterXFork
 {
