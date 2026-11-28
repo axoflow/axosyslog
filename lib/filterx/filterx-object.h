@@ -917,9 +917,6 @@ static inline void
 filterx_object_assert_child_storable(FilterXObject *container, FilterXObject *child)
 {
 #if SYSLOG_NG_ENABLE_DEBUG
-  if (!container)
-    return;
-
   FilterXObject *value = filterx_ref_unwrap_ro(child);
   g_assert(("a container must not point at a child from another allocator" &&
             (!filterx_object_is_allocator_resident(child) || child->allocator_id == container->allocator_id)));
@@ -942,19 +939,28 @@ filterx_object_ref_as_child(FilterXObject *child)
 }
 
 /*
- * Store @pself into @container: prepare it for copy-on-write and hand back
- * the (grounded) reference the container is to keep.  @container is the
- * object that will hold the value; NULL when the holder is not an object
- * (e.g.  a variable slot): a message backed value is then kept as it is,
- * the scope sync takes care of it, and nothing is checked.
+ * Store @pself into a variable: prepare it for copy-on-write and hand back
+ * the (grounded) reference the variable is to keep.  A message backed value
+ * is kept as it is, the scope sync takes care of it.
  */
 static inline FilterXObject *
-filterx_object_cow_store(FilterXObject *container, FilterXObject **pself)
+filterx_object_cow_store(FilterXObject **pself)
+{
+  filterx_object_cow_prepare(pself);
+  return filterx_ref_ground(filterx_object_ref(*pself));
+}
+
+/*
+ * Store @pself into @container, the object that will hold it, as
+ * filterx_object_cow_store() does, but with a copy of a message backed
+ * value, see filterx_object_ref_as_child().
+ */
+static inline FilterXObject *
+filterx_object_cow_store_child(FilterXObject *container, FilterXObject **pself)
 {
   filterx_object_cow_prepare(pself);
 
-  FilterXObject *stored = container ? filterx_object_ref_as_child(*pself) : filterx_object_ref(*pself);
-  stored = filterx_ref_ground(stored);
+  FilterXObject *stored = filterx_ref_ground(filterx_object_ref_as_child(*pself));
   filterx_object_assert_child_storable(container, stored);
   return stored;
 }

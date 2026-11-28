@@ -640,7 +640,7 @@ _filterx_dict_set_subscript(FilterXObject *s, FilterXObject *key, FilterXObject 
   /* the key is ours to keep just like the value, the same rule applies */
   FilterXObject *stored_key = filterx_object_ref_as_child(key);
   filterx_object_assert_child_storable(s, stored_key);
-  _table_insert(self->table, stored_key, filterx_object_cow_store(s, new_value));
+  _table_insert(self->table, stored_key, filterx_object_cow_store_child(s, new_value));
 
   return TRUE;
 }
@@ -846,7 +846,7 @@ filterx_dict_set_subscript_by_anchor(FilterXObject *s, FilterXDictAnchor anchor,
   filterx_ref_unset_parent_container(entry->value);
   filterx_object_unref(entry->value);
 
-  entry->value = filterx_object_cow_store(s, new_value);
+  entry->value = filterx_object_cow_store_child(s, new_value);
 }
 
 FilterXObject *
