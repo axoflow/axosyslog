@@ -364,7 +364,6 @@ exit:
 void
 filterx_eval_begin_context(FilterXEvalContext *context,
                            FilterXEvalContext *previous_context,
-                           FilterXStashedObject **config_stash,
                            FilterXScope *scope,
                            LogMessage *msg)
 {
@@ -400,7 +399,6 @@ filterx_eval_begin_context(FilterXEvalContext *context,
 
   context->eval_control_modifier = FXC_UNSET;
   context->allocations_shared = FALSE;
-  context->config_stash = config_stash;
   filterx_eval_set_context(context);
 }
 
@@ -460,12 +458,6 @@ filterx_eval_end_restricted_context(FilterXEvalContext *context)
 {
   _clear_errors(context);
   filterx_eval_set_context(context->previous_context);
-}
-
-FilterXStashedObject **
-filterx_eval_get_config_stash(GlobalConfig *cfg)
-{
-  return &filterx_config_get(cfg)->global_stash;
 }
 
 void
@@ -554,7 +546,7 @@ _free_weak_refs_of_dup(GPtrArray *weak_refs)
 }
 
 FilterXEvalContext *
-filterx_eval_context_dup(FilterXEvalContext *context)
+filterx_eval_context_dup(FilterXEvalContext *context, FilterXStashedObject *config_stash)
 {
   g_assert(context == filterx_eval_get_context());
 
@@ -593,9 +585,9 @@ filterx_eval_context_dup(FilterXEvalContext *context)
    * which has to be the new one */
   filterx_eval_set_context(new_context);
 
-  /* the snapshot can outlive the configuration */
-  if (context->config_stash)
-    filterx_stash_pin(context->config_stash);
+  /* the snapshot can outlive the configuration, see the header */
+  if (config_stash)
+    filterx_stash_pin(&config_stash);
 
   _pin_stashes(new_context, context);
   new_context->scope = filterx_scope_dup(context->scope, _snapshot_value, NULL);

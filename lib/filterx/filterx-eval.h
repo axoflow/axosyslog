@@ -84,8 +84,6 @@ struct _FilterXEvalContext
   GArray *failure_info;
   gint weak_refs_offset;
   FilterXEnvironment *env;
-  /* borrowed: the evaluation takes no reference to it */
-  FilterXStashedObject **config_stash;
 };
 
 FilterXEvalContext *filterx_eval_get_context(void);
@@ -108,14 +106,12 @@ EVTTAG *filterx_format_eval_result(FilterXEvalResult result);
 void filterx_eval_dump_errors(const gchar *message);
 
 void filterx_eval_begin_context(FilterXEvalContext *context, FilterXEvalContext *previous_context,
-                                FilterXStashedObject **config_stash,
                                 FilterXScope *scope_storage, LogMessage *msg);
 void filterx_eval_end_context(FilterXEvalContext *context);
 LogMessage *filterx_eval_make_message_writable(FilterXEvalContext *context);
 void filterx_eval_begin_restricted_context(FilterXEvalContext *context, FilterXEnvironment *env);
 void filterx_eval_end_restricted_context(FilterXEvalContext *context);
 
-FilterXStashedObject **filterx_eval_get_config_stash(GlobalConfig *cfg);
 void filterx_eval_begin_compile(FilterXEvalContext *context, GlobalConfig *cfg);
 void filterx_eval_end_compile(FilterXEvalContext *context);
 void filterx_eval_freeze_object(FilterXObject **object);
@@ -140,10 +136,17 @@ void filterx_eval_freeze_object(FilterXObject **object);
  * (i.e.  filterx_eval_get_context() == context): it is set back as the
  * active context on return.
  *
+ * @config_stash is the stash of the configuration @context runs under
+ * (FilterXConfig.global_stash), which holds its frozen literals: the
+ * snapshot keeps it alive, as it can outlive the configuration.  The
+ * caller keeps the pointer, e.g.  from the init of the FilterX function
+ * taking the snapshot.  NULL is only valid when the snapshot cannot
+ * outlive the configuration.
+ *
  * The returned context must eventually be released with
  * filterx_eval_context_free_dup().
  */
-FilterXEvalContext *filterx_eval_context_dup(FilterXEvalContext *context);
+FilterXEvalContext *filterx_eval_context_dup(FilterXEvalContext *context, FilterXStashedObject *config_stash);
 void filterx_eval_context_free_dup(FilterXEvalContext *context);
 
 FilterXEvalControl filterx_eval_get_control_modifier(FilterXEvalContext *context);
@@ -209,7 +212,7 @@ filterx_eval_store_weak_ref(FilterXObject *object)
     }
 }
 
-#define FILTERX_EVAL_BEGIN_CONTEXT(eval_context, previous_context, config_stash, msg, scope_var_layout) \
+#define FILTERX_EVAL_BEGIN_CONTEXT(eval_context, previous_context, msg, scope_var_layout) \
   do { \
     FilterXEvalContext *_prev_ctx = (FilterXEvalContext *)(previous_context); \
     FilterXScope *fx_scope = NULL; \
@@ -222,7 +225,7 @@ filterx_eval_store_weak_ref(FilterXObject *object)
         filterx_scope_init_instance(fx_scope, alloc_size, _prev_ctx ? _prev_ctx->scope : NULL, scope_var_layout); \
         local_scope = TRUE; \
       } \
-    filterx_eval_begin_context(&eval_context, _prev_ctx, config_stash, fx_scope, msg); \
+    filterx_eval_begin_context(&eval_context, _prev_ctx, fx_scope, msg); \
     do
 
 
