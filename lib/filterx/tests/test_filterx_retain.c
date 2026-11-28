@@ -248,9 +248,6 @@ Test(filterx_retain, allocator_object_is_duplicated_onto_the_heap)
   FilterXObject *o = filterx_string_new("allocator-string", -1);
   cr_assert(filterx_object_is_allocator_resident(o));
 
-  /* the retained copy lands wherever the caller points the allocator: off,
-   * for a copy that has to outlive every arena */
-  _disable_allocator();
   FilterXObject *r = filterx_object_ref(o);
   filterx_eval_retain_object(&r);
   cr_assert_neq(r, o, "allocator object was not duplicated");
@@ -272,7 +269,6 @@ Test(filterx_retain, allocator_container_is_deep_copied)
   cr_assert(filterx_object_is_allocator_resident(o));
   cr_assert(filterx_object_is_ref(o));
 
-  _disable_allocator();
   FilterXObject *r = filterx_object_ref(o);
   filterx_eval_retain_object(&r);
   cr_assert_neq(r, o);
@@ -294,7 +290,6 @@ Test(filterx_retain, allocator_floating_ref_is_duplicated_and_grounded)
   FilterXObject *o = filterx_ref_float(_new_nested_dict());
   cr_assert(o->floating_ref);
 
-  _disable_allocator();
   FilterXObject *r = filterx_object_ref(o);
   filterx_eval_retain_object(&r);
   cr_assert_neq(r, o);
@@ -333,7 +328,6 @@ Test(filterx_retain, referenced_stack_object_retains_as_an_allocator_object)
   cr_assert_eq(o->allocator_id, TEST_ALLOCATOR_ID);
   FILTERX_STRING_CLEAR_FROM_STACK(s);
 
-  _disable_allocator();
   FilterXObject *r = filterx_object_ref(o);
   filterx_eval_retain_object(&r);
   cr_assert_neq(r, o);
@@ -345,26 +339,16 @@ Test(filterx_retain, referenced_stack_object_retains_as_an_allocator_object)
   filterx_object_unref(r);
 }
 
-/* 3c) the copy a retain makes lands in the allocator in effect at the call:
- * the caller chooses the destination (an arena of its own, or the heap by
- * switching the allocator off), the object layer does not second-guess it */
-Test(filterx_retain, retained_copy_lands_in_the_allocator_in_effect)
+/* 3c) the copy a retain makes lands on the heap, whatever allocator is in
+ * effect at the call, and that allocator stays in effect afterwards */
+Test(filterx_retain, retained_copy_lands_on_the_heap)
 {
   _enable_allocator();
   FilterXObject *o = filterx_string_new("allocator-string", -1);
 
-  FilterXAllocator other_allocator = { 0 };
-  filterx_allocator_init_ext(&other_allocator, TEST_ALLOCATOR_ID + 1, 4096);
-  filterx_eval_get_context()->allocator = &other_allocator;
-
   FilterXObject *r = filterx_eval_retain_dup(o);
-  cr_assert_eq(r->allocator_id, TEST_ALLOCATOR_ID + 1, "the copy did not land in the active allocator");
-  filterx_object_unref(r);
-  filterx_allocator_clear(&other_allocator);
-
-  _disable_allocator();
-  r = filterx_eval_retain_dup(o);
-  cr_assert_not(filterx_object_is_allocator_resident(r), "with the allocator off, the copy must be a heap object");
+  cr_assert_not(filterx_object_is_allocator_resident(r), "the copy of a retain must be a heap object");
+  cr_assert_eq(filterx_eval_get_context()->allocator, &test_allocator, "the retain did not restore the allocator");
   filterx_object_unref(r);
 
   filterx_object_unref(o);
@@ -613,7 +597,6 @@ Test(filterx_retain, allocator_metrics_labels_is_deep_copied)
   FilterXObject *o = _new_metrics_labels(filterx_string_new("label-value", -1));
   cr_assert(filterx_object_is_allocator_resident(o));
 
-  _disable_allocator();
   FilterXObject *r = filterx_object_ref(o);
   filterx_eval_retain_object(&r);
   cr_assert_neq(r, o);

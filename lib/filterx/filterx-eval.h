@@ -313,10 +313,8 @@ filterx_eval_restore_allocator(FilterXAllocatorState *saved_state)
 
 /* unplug this object from the current context, and guarantee it remains
  * available past the end of the scope, at least until the returned
- * reference is dropped using filterx_object_unref().  The copy is made
- * with the allocator in effect, so the guarantee is as good as that: a
- * caller switches the allocator first, off for an object that has to
- * outlive the arenas, see filterx_eval_disable_allocator(). */
+ * reference is dropped using filterx_object_unref().  A copy is made on
+ * the heap, whatever allocator is in effect: it has to outlive the arenas. */
 static inline FilterXObject *
 filterx_eval_retain_dup(FilterXObject *object)
 {
@@ -324,7 +322,14 @@ filterx_eval_retain_dup(FilterXObject *object)
     return filterx_object_ref(object);
 
   if (filterx_object_is_allocator_resident(object))
-    return filterx_object_dup(object);
+    {
+      FilterXAllocatorState allocator_state;
+
+      filterx_eval_disable_allocator(&allocator_state);
+      FilterXObject *copy = filterx_object_dup(object);
+      filterx_eval_restore_allocator(&allocator_state);
+      return copy;
+    }
 
 #if SYSLOG_NG_ENABLE_DEBUG
 
