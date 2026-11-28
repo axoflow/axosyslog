@@ -393,11 +393,23 @@ filterx_scope_new(FilterXScope *parent_scope, FilterXScopeVariableLayout *layout
   return self;
 }
 
+/* the parent scope of a live scope is borrowed, see owns_parent_and_layout
+ * for a duplicate */
 void
 filterx_scope_free(FilterXScope *self)
 {
+  if (!self)
+    return;
+
+  FilterXScope *parent_scope = self->owns_parent_and_layout ? self->parent_scope : NULL;
+  FilterXScopeVariableLayout *layout = self->owns_parent_and_layout ? self->layout : NULL;
+
   filterx_scope_clear(self);
   g_free(self);
+
+  if (layout)
+    filterx_scope_variable_layout_free(layout);
+  filterx_scope_free(parent_scope);
 }
 
 typedef struct _FilterXScopeVariableSnapshot
@@ -471,6 +483,7 @@ static FilterXScope *
 _dup_scope_from_snapshots(FilterXScope *parent, LogMessage *msg, FilterXScopeVariableLayout *layout, GArray *snapshots)
 {
   FilterXScope *new_scope = filterx_scope_new(parent, layout);
+  new_scope->owns_parent_and_layout = TRUE;
   if (msg)
     filterx_scope_set_message(new_scope, msg);
 
@@ -570,25 +583,4 @@ filterx_scope_dup(FilterXScope *self, FilterXScopeValueSnapshotFunc snapshot_val
     log_msg_unref(msg);
 
   return new_scope;
-}
-
-/* A duplicate owns its ancestor scope and the layouts of the two, unlike a
- * live scope, whose parent_scope is borrowed. */
-void
-filterx_scope_free_dup(FilterXScope *self)
-{
-  if (!self)
-    return;
-
-  FilterXScope *ancestor_scope = self->parent_scope;
-  FilterXScopeVariableLayout *layout = self->layout;
-  filterx_scope_free(self);
-  filterx_scope_variable_layout_free(layout);
-
-  if (ancestor_scope)
-    {
-      FilterXScopeVariableLayout *ancestor_layout = ancestor_scope->layout;
-      filterx_scope_free(ancestor_scope);
-      filterx_scope_variable_layout_free(ancestor_layout);
-    }
 }

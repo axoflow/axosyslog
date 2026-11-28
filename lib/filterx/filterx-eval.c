@@ -614,7 +614,7 @@ filterx_eval_context_free_dup(FilterXEvalContext *context)
   if (!context)
     return;
 
-  filterx_scope_free_dup(context->scope);
+  filterx_scope_free(context->scope);
 
   filterx_object_unref(context->current_frame_meta);
   _clear_errors(context);

@@ -42,7 +42,9 @@
 typedef struct _FilterXScope FilterXScope;
 struct _FilterXScope
 {
-  guint16 fork_point:1, dirty:1, syncable:1;
+  /* owns_parent_and_layout: a filterx_scope_dup() result, which owns its
+   * parent scope and its layout, freed along with it */
+  guint16 fork_point:1, dirty:1, syncable:1, owns_parent_and_layout:1;
   FilterXGenCounter generation;
   LogMessage *msg;
   FilterXScope *parent_scope;
@@ -90,13 +92,9 @@ void filterx_scope_free(FilterXScope *self);
  * message-tied variables are left out altogether, the copy holds a
  * copy-on-write clone of the message as it is at this point and pulls them
  * from there on demand.
- * Each scope in the returned chain owns its own FilterXScopeVariableLayout;
- * free the result with filterx_scope_free_dup(), not a bare
- * filterx_scope_free(). */
+ * Each scope in the returned chain owns its parent scope and its own
+ * FilterXScopeVariableLayout, filterx_scope_free() releases them too. */
 FilterXScope *filterx_scope_dup(FilterXScope *self, FilterXScopeValueSnapshotFunc snapshot_value, gpointer user_data);
-
-/* The matching free for a filterx_scope_dup() result -- see its comment. */
-void filterx_scope_free_dup(FilterXScope *self);
 
 static inline void
 filterx_scope_set_dirty(FilterXScope *self)

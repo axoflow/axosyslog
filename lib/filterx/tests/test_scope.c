@@ -270,7 +270,7 @@ Test(filterx_scope, test_scope_dup_flattens_parent_chain_into_an_independent_cop
   cr_assert(state.floating_seen);
   _assert_dup_message_value(dup, msg_tied_handle, "true");
 
-  filterx_scope_free_dup(dup);
+  filterx_scope_free(dup);
 }
 
 Test(filterx_scope, test_scope_dup_of_an_unsynced_message_tied_variable_is_a_caller_bug, .signal = SIGABRT)
@@ -381,7 +381,7 @@ Test(filterx_scope, test_scope_dup_splits_into_own_and_flattened_ancestor_scopes
   cr_assert(state.declared_seen);
   _assert_dup_message_value(dup, msg_tied_handle, "true");
 
-  filterx_scope_free_dup(dup);
+  filterx_scope_free(dup);
 }
 
 static void
