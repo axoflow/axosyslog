@@ -528,7 +528,7 @@ filterx_eval_set_control_modifier(FilterXEvalContext *context, FilterXEvalContro
  * allocator the snapshot context has in effect.
  */
 static FilterXObject *
-_snapshot_value(FilterXObject *value, gpointer user_data)
+_snapshot_value(FilterXObject *value)
 {
   if (!value)
     return NULL;
@@ -604,10 +604,10 @@ filterx_eval_context_dup(FilterXEvalContext *context, FilterXEnvironment *config
   filterx_eval_keep_env_alive(config_env);
 
   _keep_envs_alive(new_context, context);
-  new_context->scope = filterx_scope_dup(context->scope, _snapshot_value, NULL);
+  new_context->scope = filterx_scope_dup(context->scope, _snapshot_value);
   /* borrowed, the scope holds the reference */
   new_context->msg = new_context->scope->msg;
-  new_context->current_frame_meta = _snapshot_value(context->current_frame_meta, NULL);
+  new_context->current_frame_meta = _snapshot_value(context->current_frame_meta);
 
   filterx_eval_set_context(context);
 

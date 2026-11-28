@@ -412,25 +412,27 @@ filterx_scope_free(FilterXScope *self)
   filterx_scope_free(parent_scope);
 }
 
-typedef struct _FilterXScopeVariableSnapshot
-{
-  FilterXVariableHandle handle;
-  FilterXVariableType variable_type;
-  FilterXObject *value;
-} FilterXScopeVariableSnapshot;
-
-typedef struct _FilterXScopeDupCollector
-{
-  GArray *snapshots;
-  FilterXScopeValueSnapshotFunc snapshot_value;
-  gpointer user_data;
-  /* the ancestors only: the nearest scope holding a variable wins */
-  GHashTable *already_found;
-} FilterXScopeDupCollector;
-
+/* Is the slot of @handle in use in a scope between @self and @scope, an
+ * ancestor of @self?  The nearest scope where it is wins, like in a live
+ * lookup (_search_and_pull_from_parent_scopes()), even if the variable
+ * there is unset, stale or left out of the snapshot. */
 static gboolean
-_variable_needs_dup(FilterXScope *self, FilterXVariable *variable, FilterXScopeDupCollector *collector,
-                    gboolean declared_only)
+_is_hidden_by_a_nearer_scope(FilterXScope *self, FilterXScope *scope, FilterXVariableHandle handle)
+{
+  for (FilterXScope *nearer = self; nearer != scope; nearer = nearer->parent_scope)
+    {
+      /* no slots, e.g. no layout: nothing to hide */
+      if (!nearer->variables_size)
+        continue;
+      if (_get_variable_in_use(nearer, handle))
+        return TRUE;
+    }
+  return FALSE;
+}
+
+/* @variable is of @self or one of its ancestors */
+static gboolean
+_variable_needs_dup(FilterXScope *self, FilterXVariable *variable)
 {
   if (!variable->variable_type)
     return FALSE;
@@ -444,97 +446,79 @@ _variable_needs_dup(FilterXScope *self, FilterXVariable *variable, FilterXScopeD
       g_assert(!variable->value || !filterx_object_is_dirty(variable->value));
       return FALSE;
     }
-  if (!variable->value)
-    return FALSE;
-  if (collector->already_found)
-    {
-      /* a variable left out below still hides the ones further up */
-      if (g_hash_table_contains(collector->already_found, GSIZE_TO_POINTER(variable->handle)))
-        return FALSE;
-      g_hash_table_add(collector->already_found, GSIZE_TO_POINTER(variable->handle));
-    }
-  if (declared_only && !filterx_variable_is_declared(variable))
-    return FALSE;
-  return TRUE;
+  return variable->value != NULL;
 }
 
 static void
-_collect_scope_variables_for_dup(FilterXScope *self, FilterXScope *scope, FilterXScopeDupCollector *collector,
-                                 gboolean declared_only)
+_dup_variable(FilterXScope *new_scope, FilterXVariable *target, FilterXVariable *source,
+              FilterXScopeValueSnapshotFunc snapshot_value)
 {
-  for (guint32 i = 0; i < scope->variables_size; i++)
-    {
-      FilterXVariable *variable = &scope->variables[i];
-      if (!_variable_needs_dup(self, variable, collector, declared_only))
-        continue;
+  g_assert(filterx_variable_is_floating(source));
+  filterx_variable_init_instance(target, source->variable_type, source->handle);
+  new_scope->variables_used++;
 
-      FilterXScopeVariableSnapshot snapshot =
-      {
-        .handle = variable->handle,
-        .variable_type = variable->variable_type,
-        .value = collector->snapshot_value(variable->value, collector->user_data),
-      };
-      g_array_append_val(collector->snapshots, snapshot);
-    }
+  FilterXObject *value = snapshot_value(source->value);
+  filterx_variable_set_value(target, &value, FALSE, new_scope->generation);
+  filterx_object_unref(value);
 }
 
-/* consumes (unrefs) every snapshot value it doesn't end up placing */
 static FilterXScope *
-_dup_scope_from_snapshots(FilterXScope *parent, LogMessage *msg, FilterXScopeVariableLayout *layout, GArray *snapshots)
+_new_dup_scope(FilterXScope *parent, FilterXScopeVariableLayout *layout, LogMessage *msg)
 {
   FilterXScope *new_scope = filterx_scope_new(parent, layout);
+
   new_scope->owns_parent_and_layout = TRUE;
   if (msg)
     filterx_scope_set_message(new_scope, msg);
-
-  for (guint32 i = 0; i < snapshots->len; i++)
-    {
-      FilterXScopeVariableSnapshot *snapshot = &g_array_index(snapshots, FilterXScopeVariableSnapshot, i);
-      gint idx = filterx_scope_variable_layout_get_index(layout, snapshot->handle);
-      if (idx < 0)
-        {
-          filterx_object_unref(snapshot->value);
-          continue;
-        }
-
-      FilterXVariable *v = &new_scope->variables[idx];
-      filterx_variable_init_instance(v, snapshot->variable_type, snapshot->handle);
-      new_scope->variables_used++;
-      g_assert(filterx_variable_is_floating(v));
-
-      FilterXObject *value = snapshot->value;
-      filterx_variable_set_value(v, &value, FALSE, new_scope->generation);
-      filterx_object_unref(value);
-    }
-
   return new_scope;
 }
 
-static FilterXScopeVariableLayout *
-_layout_copy(FilterXScopeVariableLayout *source)
+/* the declared floating variables visible from @self through its ancestors,
+ * flattened into a scope of their own, NULL if there are none */
+static FilterXScope *
+_dup_ancestors(FilterXScope *self, LogMessage *msg, FilterXScopeValueSnapshotFunc snapshot_value)
 {
-  return filterx_scope_variable_layout_new_from_handles(source ? source->handles : NULL,
-                                                        source ? source->num_variables : 0);
-}
+  GPtrArray *variables = g_ptr_array_new();
 
-static FilterXScopeVariableLayout *
-_layout_from_snapshot_handles(GArray *snapshots)
-{
-  guint32 n = snapshots->len;
-  FilterXVariableHandle *handles = NULL;
-  if (n > 0)
+  for (FilterXScope *scope = self->parent_scope; scope; scope = scope->parent_scope)
     {
-      handles = g_new(FilterXVariableHandle, n);
-      for (guint32 i = 0; i < n; i++)
-        handles[i] = g_array_index(snapshots, FilterXScopeVariableSnapshot, i).handle;
+      for (guint32 i = 0; i < scope->variables_size; i++)
+        {
+          FilterXVariable *variable = &scope->variables[i];
+
+          if (variable->variable_type &&
+              !_is_hidden_by_a_nearer_scope(self, scope, variable->handle) &&
+              _variable_needs_dup(self, variable) &&
+              filterx_variable_is_declared(variable))
+            g_ptr_array_add(variables, variable);
+        }
     }
-  FilterXScopeVariableLayout *layout = filterx_scope_variable_layout_new_from_handles(handles, n);
-  g_free(handles);
-  return layout;
+
+  FilterXScope *ancestor_scope = NULL;
+  if (variables->len > 0)
+    {
+      FilterXVariableHandle *handles = g_new(FilterXVariableHandle, variables->len);
+      for (guint32 i = 0; i < variables->len; i++)
+        handles[i] = ((FilterXVariable *) g_ptr_array_index(variables, i))->handle;
+      FilterXScopeVariableLayout *layout = filterx_scope_variable_layout_new_from_handles(handles, variables->len);
+      g_free(handles);
+
+      ancestor_scope = _new_dup_scope(NULL, layout, msg);
+      for (guint32 i = 0; i < variables->len; i++)
+        {
+          FilterXVariable *variable = g_ptr_array_index(variables, i);
+          gint idx = filterx_scope_variable_layout_get_index(layout, variable->handle);
+
+          _dup_variable(ancestor_scope, &ancestor_scope->variables[idx], variable, snapshot_value);
+        }
+    }
+
+  g_ptr_array_free(variables, TRUE);
+  return ancestor_scope;
 }
 
 FilterXScope *
-filterx_scope_dup(FilterXScope *self, FilterXScopeValueSnapshotFunc snapshot_value, gpointer user_data)
+filterx_scope_dup(FilterXScope *self, FilterXScopeValueSnapshotFunc snapshot_value)
 {
   /* see the header: @self is synced to the message first.  An ancestor can
    * stay dirty: the sync does not walk them unless @self is syncable */
@@ -545,42 +529,22 @@ filterx_scope_dup(FilterXScope *self, FilterXScopeValueSnapshotFunc snapshot_val
   LogPathOptions path_options = LOG_PATH_OPTIONS_INIT_NOACK;
   LogMessage *msg = self->msg ? log_msg_clone_cow(self->msg, &path_options) : NULL;
 
-  FilterXScopeDupCollector own_collector =
-  {
-    .snapshots = g_array_new(FALSE, FALSE, sizeof(FilterXScopeVariableSnapshot)),
-    .snapshot_value = snapshot_value,
-    .user_data = user_data,
-  };
-  _collect_scope_variables_for_dup(self, self, &own_collector, FALSE);
+  /* the layout of @self, its handles in the same (sorted) order: every
+   * scope_var_idx the compiler assigned stays valid, slot i is slot i */
+  FilterXScopeVariableLayout *layout =
+    filterx_scope_variable_layout_new_from_handles(self->layout ? self->layout->handles : NULL,
+                                                   self->layout ? self->layout->num_variables : 0);
+  FilterXScope *new_scope = _new_dup_scope(_dup_ancestors(self, msg, snapshot_value), layout, msg);
 
-  FilterXScope *ancestor_scope = NULL;
-  if (self->parent_scope)
+  for (guint32 i = 0; i < self->variables_size; i++)
     {
-      FilterXScopeDupCollector ancestor_collector =
-      {
-        .snapshots = g_array_new(FALSE, FALSE, sizeof(FilterXScopeVariableSnapshot)),
-        .snapshot_value = snapshot_value,
-        .user_data = user_data,
-        .already_found = g_hash_table_new(g_direct_hash, g_direct_equal),
-      };
-      for (FilterXScope *scope = self->parent_scope; scope; scope = scope->parent_scope)
-        _collect_scope_variables_for_dup(self, scope, &ancestor_collector, TRUE);
-      g_hash_table_destroy(ancestor_collector.already_found);
+      FilterXVariable *variable = &self->variables[i];
 
-      if (ancestor_collector.snapshots->len > 0)
-        {
-          FilterXScopeVariableLayout *ancestor_layout = _layout_from_snapshot_handles(ancestor_collector.snapshots);
-          ancestor_scope = _dup_scope_from_snapshots(NULL, msg, ancestor_layout, ancestor_collector.snapshots);
-        }
-      g_array_free(ancestor_collector.snapshots, TRUE);
+      if (_variable_needs_dup(self, variable))
+        _dup_variable(new_scope, &new_scope->variables[i], variable, snapshot_value);
     }
-
-  FilterXScopeVariableLayout *own_layout = _layout_copy(self->layout);
-  FilterXScope *new_scope = _dup_scope_from_snapshots(ancestor_scope, msg, own_layout, own_collector.snapshots);
-  g_array_free(own_collector.snapshots, TRUE);
 
   if (msg)
     log_msg_unref(msg);
-
   return new_scope;
 }

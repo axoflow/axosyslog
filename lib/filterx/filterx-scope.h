@@ -61,7 +61,7 @@ typedef gboolean (*FilterXScopeForeachFunc)(FilterXVariable *variable, gpointer 
  * that would not survive the duplication (e.g.  a thread specific
  * allocator, or config reload).  Must return an independent, owned
  * reference. */
-typedef FilterXObject *(*FilterXScopeValueSnapshotFunc)(FilterXObject *value, gpointer user_data);
+typedef FilterXObject *(*FilterXScopeValueSnapshotFunc)(FilterXObject *value);
 
 void filterx_scope_sync(FilterXScope *self, LogMessage **pmsg, const LogPathOptions *path_options);
 
@@ -91,10 +91,10 @@ void filterx_scope_free(FilterXScope *self);
  * @self has to be synced to the message first (filterx_scope_sync()):
  * message-tied variables are left out altogether, the copy holds a
  * copy-on-write clone of the message as it is at this point and pulls them
- * from there on demand.
+ * from there on demand.  Every value is copied with @snapshot_value.
  * Each scope in the returned chain owns its parent scope and its own
  * FilterXScopeVariableLayout, filterx_scope_free() releases them too. */
-FilterXScope *filterx_scope_dup(FilterXScope *self, FilterXScopeValueSnapshotFunc snapshot_value, gpointer user_data);
+FilterXScope *filterx_scope_dup(FilterXScope *self, FilterXScopeValueSnapshotFunc snapshot_value);
 
 static inline void
 filterx_scope_set_dirty(FilterXScope *self)

@@ -34,6 +34,7 @@
 #include "filterx/filterx-scope.h"
 #include "filterx/filterx-variable.h"
 #include "filterx/object-primitive.h"
+#include "filterx/object-string.h"
 
 #include <signal.h>
 
@@ -170,7 +171,7 @@ Test(filterx_scope, test_scope_foreach_variable_with_parent_scope)
 }
 
 static FilterXObject *
-_snapshot_value_by_ref(FilterXObject *value, gpointer user_data)
+_snapshot_value_by_ref(FilterXObject *value)
 {
   return filterx_object_ref(value);
 }
@@ -250,7 +251,7 @@ Test(filterx_scope, test_scope_dup_flattens_parent_chain_into_an_independent_cop
   FilterXScope *child = filterx_scope_new(parent, l);
 
   _sync_before_dup(child, &msg);
-  FilterXScope *dup = filterx_scope_dup(child, _snapshot_value_by_ref, NULL);
+  FilterXScope *dup = filterx_scope_dup(child, _snapshot_value_by_ref);
 
   /* tear down the originals: the dup must be fully independent of them */
   filterx_scope_free(child);
@@ -288,7 +289,7 @@ Test(filterx_scope, test_scope_dup_of_an_unsynced_message_tied_variable_is_a_cal
   filterx_object_unref(o);
 
   /* no sync: the assignment would be lost */
-  filterx_scope_dup(scope, _snapshot_value_by_ref, NULL);
+  filterx_scope_dup(scope, _snapshot_value_by_ref);
 }
 
 typedef struct _AncestorDupCheckState
@@ -353,7 +354,7 @@ Test(filterx_scope, test_scope_dup_splits_into_own_and_flattened_ancestor_scopes
   FilterXScope *child = filterx_scope_new(parent, child_layout);
 
   _sync_before_dup(child, &msg);
-  FilterXScope *dup = filterx_scope_dup(child, _snapshot_value_by_ref, NULL);
+  FilterXScope *dup = filterx_scope_dup(child, _snapshot_value_by_ref);
 
   /* tear down the originals: the dup must be fully independent of them */
   filterx_scope_free(child);
@@ -380,6 +381,115 @@ Test(filterx_scope, test_scope_dup_splits_into_own_and_flattened_ancestor_scopes
   cr_assert_not(state.msg_tied_seen);
   cr_assert(state.declared_seen);
   _assert_dup_message_value(dup, msg_tied_handle, "true");
+
+  filterx_scope_free(dup);
+}
+
+static void
+_set_string_variable(FilterXScope *scope, FilterXVariableHandle handle, gint idx, const gchar *value)
+{
+  FilterXVariable *v = filterx_scope_register_variable(scope, FX_VAR_DECLARED_FLOATING, handle, idx);
+  FilterXObject *o = filterx_string_new(value, -1);
+  filterx_scope_set_variable(scope, v, &o, TRUE);
+  filterx_object_unref(o);
+}
+
+/* a live lookup stops at the first scope where the slot is in use, even if
+ * the variable there has no value: so does the duplicate */
+Test(filterx_scope, test_scope_dup_does_not_bring_back_a_variable_unset_in_its_own_scope)
+{
+  FilterXVariableHandle handle = filterx_map_varname_to_handle("declaredvar", FX_VAR_DECLARED_FLOATING);
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(&handle, 1);
+
+  FilterXScope *parent = filterx_scope_new(NULL, l);
+  LogMessage *msg = log_msg_new_empty();
+  filterx_scope_set_message(parent, msg);
+  _set_string_variable(parent, handle, 0, "old");
+  filterx_scope_mark_fork_point(parent);
+
+  /* pulled across the fork point: a copy, the parent keeps its value */
+  FilterXScope *child = filterx_scope_new(parent, l);
+  FilterXVariable *v = filterx_scope_lookup_variable(child, handle, 0);
+  cr_assert_not_null(v);
+  filterx_scope_unset_variable(child, v);
+  cr_assert_null(filterx_scope_lookup_variable(child, handle, 0)->value);
+
+  _sync_before_dup(child, &msg);
+  FilterXScope *dup = filterx_scope_dup(child, _snapshot_value_by_ref);
+
+  v = filterx_scope_lookup_variable(dup, handle, 0);
+  cr_assert(v == NULL || v->value == NULL, "the duplicate brought back a variable unset in its own scope");
+
+  filterx_scope_free(dup);
+  filterx_scope_free(child);
+  filterx_scope_free(parent);
+  filterx_scope_variable_layout_free(l);
+  log_msg_unref(msg);
+}
+
+/* two ancestors hold the same declared variable: the nearer one wins */
+Test(filterx_scope, test_scope_dup_takes_a_variable_from_the_nearest_ancestor)
+{
+  FilterXVariableHandle handle = filterx_map_varname_to_handle("declaredvar", FX_VAR_DECLARED_FLOATING);
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(&handle, 1);
+
+  FilterXScope *grandparent = filterx_scope_new(NULL, l);
+  LogMessage *msg = log_msg_new_empty();
+  filterx_scope_set_message(grandparent, msg);
+  _set_string_variable(grandparent, handle, 0, "far");
+
+  FilterXScope *parent = filterx_scope_new(grandparent, l);
+  _set_string_variable(parent, handle, 0, "near");
+
+  /* the child never touches the variable */
+  FilterXScope *child = filterx_scope_new(parent, l);
+
+  _sync_before_dup(child, &msg);
+  FilterXScope *dup = filterx_scope_dup(child, _snapshot_value_by_ref);
+
+  filterx_scope_free(child);
+  filterx_scope_free(parent);
+  filterx_scope_free(grandparent);
+  filterx_scope_variable_layout_free(l);
+  log_msg_unref(msg);
+
+  /* one ancestor scope, holding the variable once */
+  cr_assert_not_null(dup->parent_scope);
+  cr_assert_null(dup->parent_scope->parent_scope);
+  cr_assert_eq(dup->parent_scope->layout->num_variables, 1);
+
+  FilterXVariable *v = filterx_scope_lookup_variable(dup, handle, 0);
+  cr_assert_not_null(v);
+  assert_object_str_equals(v->value, "near");
+
+  filterx_scope_free(dup);
+}
+
+/* a block that declares no variables runs in a scope without a layout */
+Test(filterx_scope, test_scope_dup_of_a_scope_without_a_layout)
+{
+  FilterXVariableHandle handle = filterx_map_varname_to_handle("declaredvar", FX_VAR_DECLARED_FLOATING);
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(&handle, 1);
+
+  FilterXScope *parent = filterx_scope_new(NULL, l);
+  LogMessage *msg = log_msg_new_empty();
+  filterx_scope_set_message(parent, msg);
+  _set_string_variable(parent, handle, 0, "in-the-parent");
+
+  FilterXScope *child = filterx_scope_new(parent, NULL);
+
+  _sync_before_dup(child, &msg);
+  FilterXScope *dup = filterx_scope_dup(child, _snapshot_value_by_ref);
+
+  filterx_scope_free(child);
+  filterx_scope_free(parent);
+  filterx_scope_variable_layout_free(l);
+  log_msg_unref(msg);
+
+  cr_assert_not_null(dup->parent_scope);
+  FilterXVariable *v = filterx_scope_lookup_variable(dup->parent_scope, handle, 0);
+  cr_assert_not_null(v);
+  assert_object_str_equals(v->value, "in-the-parent");
 
   filterx_scope_free(dup);
 }
