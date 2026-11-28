@@ -663,6 +663,18 @@ Test(filterx_retain, metrics_labels_keeps_a_copy_of_a_message_backed_key)
 
 /* 9) context snapshots: filterx_eval_context_dup() keeps its copies in an
  * arena of its own. */
+/* the environment belongs to the context the snapshot was taken from, and
+ * the snapshot can outlive it */
+Test(filterx_retain, snapshot_does_not_borrow_the_environment)
+{
+  cr_assert_not_null(filterx_eval_get_context()->env);
+
+  FilterXEvalContext *dup = filterx_eval_context_dup(filterx_eval_get_context());
+  cr_assert_null(dup->env);
+
+  filterx_eval_context_free_dup(dup);
+}
+
 Test(filterx_retain, snapshot_copies_allocator_allocated_variable_values)
 {
   FilterXVariableHandle handle = filterx_map_varname_to_handle("arenavar", FX_VAR_DECLARED_FLOATING);

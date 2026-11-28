@@ -589,7 +589,8 @@ filterx_eval_context_dup(FilterXEvalContext *context)
   filterx_allocator_init_ext(new_context->private_allocator, FILTERX_ALLOCATOR_ID_PRIVATE,
                              FILTERX_EVAL_SNAPSHOT_INITIAL_AREA_SIZE);
   new_context->allocator = new_context->private_allocator;
-  new_context->env = context->env;
+  /* no env: the one of @context is borrowed, and it is only needed to
+   * freeze objects, which a running evaluation does not do */
   new_context->eval_control_modifier = FXC_UNSET;
   new_context->allocations_shared = FALSE;
 
