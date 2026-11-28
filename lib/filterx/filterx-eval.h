@@ -263,8 +263,12 @@ filterx_eval_malloc_object(gsize object_size, gsize alloc_size)
   return result;
 }
 
+/* what filterx_eval_switch_allocator() saves: opaque, only good for
+ * filterx_eval_restore_allocator() */
+typedef gpointer FilterXAllocatorState;
+
 static inline void
-filterx_eval_switch_allocator(FilterXAllocator *new_allocator, gpointer *saved_state)
+filterx_eval_switch_allocator(FilterXAllocator *new_allocator, FilterXAllocatorState *saved_state)
 {
   FilterXEvalContext *context = filterx_eval_get_context();
 
@@ -292,13 +296,13 @@ filterx_eval_current_allocator_id(gsize alloc_size)
 }
 
 static inline void
-filterx_eval_disable_allocator(gpointer *saved_state)
+filterx_eval_disable_allocator(FilterXAllocatorState *saved_state)
 {
   filterx_eval_switch_allocator(NULL, saved_state);
 }
 
 static inline void
-filterx_eval_restore_allocator(gpointer *saved_state)
+filterx_eval_restore_allocator(FilterXAllocatorState *saved_state)
 {
   FilterXEvalContext *context = filterx_eval_get_context();
 

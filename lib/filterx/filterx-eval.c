@@ -287,7 +287,7 @@ _fill_failure_info(FilterXEvalContext *context, FilterXExpr *block, FilterXObjec
 
   /* the failure info outlives the child contexts (and their allocator
    * positions) up to the final delivery: what it retains goes on the heap */
-  gpointer allocator_state;
+  FilterXAllocatorState allocator_state;
   filterx_eval_disable_allocator(&allocator_state);
   for (gint i = 0; i < context->error_count; i++)
     {
