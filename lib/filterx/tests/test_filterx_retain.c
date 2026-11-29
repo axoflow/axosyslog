@@ -71,8 +71,12 @@
 #include "filterx/object-message-value.h"
 #include "filterx/object-metrics-labels.h"
 #include "filterx/json-repr.h"
+#include "filterx/func-cache-json-file.h"
+#include "filterx/expr-literal.h"
 
 #include <signal.h>
+#include <unistd.h>
+#include <glib/gstdio.h>
 
 #include "logmsg/logmsg.h"
 #include "apphook.h"
@@ -886,6 +890,32 @@ Test(filterx_retain, an_evaluation_keeps_a_stash_pinned_again_alive_once)
   _end_live_evaluation();
   cr_assert_eq(g_atomic_counter_get(&env->ref_cnt), 1);
   filterx_stash_clear(&stash);
+}
+
+/* A JSON file that fails to parse after its first value leaves objects that
+ * were never frozen in the environment of the load.  A reload runs in the
+ * main loop, outside an evaluation, as this test does in the live one. */
+Test(filterx_retain, cache_json_file_releases_a_file_that_fails_to_parse)
+{
+  gchar *path = NULL;
+  gint fd = g_file_open_tmp("cache-json-file-XXXXXX.json", &path, NULL);
+  cr_assert(fd >= 0);
+  close(fd);
+  cr_assert(g_file_set_contents(path, "[[]][]", -1, NULL));
+
+  GError *error = NULL;
+  FilterXExpr *path_literal = filterx_literal_new(filterx_string_new(path, -1));
+  GList *args_list = g_list_append(NULL, filterx_function_arg_new(NULL, path_literal));
+  FilterXFunctionArgs *args = filterx_function_args_new(args_list, &error);
+  cr_assert_null(error);
+
+  FilterXExpr *func = filterx_function_cache_json_file_new(args, &error);
+  cr_assert_null(func, "the file does not parse and there is no default value");
+  cr_assert_not_null(error);
+
+  g_clear_error(&error);
+  g_unlink(path);
+  g_free(path);
 }
 
 /* The evaluation takes no reference to the environment of its configuration,

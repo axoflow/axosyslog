@@ -180,7 +180,6 @@ _load_json_file_version(FilterXFunctionCacheJsonFile *self, GError **error)
 
   filterx_eval_begin_restricted_context(&json_reload_context, json_env);
   FilterXObject *json = _load_json_file(self->filepath, error);
-  filterx_eval_end_restricted_context(&json_reload_context);
 
   if (json)
     {
@@ -194,7 +193,11 @@ _load_json_file_version(FilterXFunctionCacheJsonFile *self, GError **error)
                 evt_tag_str("file_name", self->filepath));
     }
 
+  /* still in the restricted context: a file that failed to parse (e.g.
+   * trailing garbage after a valid value) leaves objects that were never
+   * frozen in the environment, allocated where allocations are shared */
   filterx_env_unref(json_env);
+  filterx_eval_end_restricted_context(&json_reload_context);
   return result;
 }
 
