@@ -60,6 +60,7 @@ lib_filterx_tests_TESTS		 =              \
 
 EXTRA_DIST += lib/filterx/tests/CMakeLists.txt
 EXTRA_DIST += lib/filterx/tests/fuzz/CMakeLists.txt
+EXTRA_DIST += lib/filterx/tests/fuzz/fuzz-literal.h
 
 check_PROGRAMS				+= ${lib_filterx_tests_TESTS}
 

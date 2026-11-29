@@ -38,6 +38,7 @@
 #include "filterx/filterx-expr.h"
 #include "filterx/filterx-eval.h"
 #include "filterx/filterx-scope.h"
+#include "fuzz-literal.h"
 
 static GlobalConfig *fuzz_cfg;
 
@@ -49,33 +50,26 @@ LLVMFuzzerInitialize(int *argc, char ***argv)
   return 0;
 }
 
-/* filterx_literal_new() takes ownership, so each run needs its own instance. */
+/* a literal is owned by its expression, so each run needs its own instance */
 static FilterXFunctionArg *
 _value_arg(const gchar *json, gssize json_len)
 {
-  GError *error = NULL;
-  FilterXObject *obj = filterx_object_from_json(json, json_len, &error);
-  if (error)
-    g_error_free(error);
-  if (!obj)
+  FilterXExpr *literal = fuzz_json_literal_new(json, json_len);
+  if (!literal)
     return NULL;
-  return filterx_function_arg_new(NULL, filterx_literal_new(obj));
+  return filterx_function_arg_new(NULL, literal);
 }
 
 static FilterXFunctionArg *
 _string_arg(const gchar *name, const gchar *value)
 {
-  return filterx_function_arg_new(name, filterx_literal_new(filterx_string_new(value, -1)));
+  return filterx_function_arg_new(name, fuzz_string_literal_new(value, -1));
 }
 
 static FilterXFunctionArg *
 _list_arg(const gchar *name, const gchar *json)
 {
-  GError *error = NULL;
-  FilterXObject *list = filterx_object_from_json(json, -1, &error);
-  if (error)
-    g_error_free(error);
-  return filterx_function_arg_new(name, filterx_literal_new(list));
+  return filterx_function_arg_new(name, fuzz_json_literal_new(json, -1));
 }
 
 /* Consumes args_list, also on failure. */
@@ -106,6 +100,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
   LogMessage *msg = log_msg_new_empty();
   FilterXScope *scope = filterx_scope_new(NULL, NULL);
   FilterXEvalContext context;
+  fuzz_literals_begin();
   filterx_eval_begin_context(&context, NULL, scope, msg);
 
   const gchar *json = (const gchar *) data;
@@ -135,6 +130,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
   filterx_scope_free(scope);
   filterx_eval_clear_errors();
   filterx_eval_end_context(&context);
+  fuzz_literals_end();
   log_msg_unref(msg);
 
   scratch_buffers_explicit_gc();   /* keep the per-thread scratch pool bounded across iterations */

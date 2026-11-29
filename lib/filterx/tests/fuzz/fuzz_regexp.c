@@ -40,6 +40,7 @@
 #include "filterx/filterx-expr.h"
 #include "filterx/filterx-eval.h"
 #include "filterx/filterx-scope.h"
+#include "fuzz-literal.h"
 
 static GlobalConfig *fuzz_cfg;
 
@@ -54,7 +55,7 @@ LLVMFuzzerInitialize(int *argc, char ***argv)
 static void
 _drive(const gchar *pattern, const gchar *subject, gssize subject_len, gboolean invert)
 {
-  FilterXExpr *lhs = filterx_literal_new(filterx_string_new(subject, subject_len));
+  FilterXExpr *lhs = fuzz_string_literal_new(subject, subject_len);
   FilterXExpr *expr = invert
                       ? filterx_expr_regexp_nomatch_new(lhs, pattern)
                       : filterx_expr_regexp_match_new(lhs, pattern);
@@ -81,11 +82,12 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
   gssize subject_len = nl ? (gssize) (size - pattern_len - 1) : 0;
   gchar *pattern = g_strndup((const gchar *) data, pattern_len);
 
-  /* filterx_literal_new() freezes its object into the active eval context and
-   * evaluation pushes errors there, so establish (and tear down) one per input. */
+  /* evaluation pushes errors into the active eval context, so establish (and
+   * tear down) one per input, along with the environment of its literals */
   LogMessage *msg = log_msg_new_empty();
   FilterXScope *scope = filterx_scope_new(NULL, NULL);
   FilterXEvalContext context;
+  fuzz_literals_begin();
   filterx_eval_begin_context(&context, NULL, scope, msg);
 
   _drive(pattern, subject, subject_len, FALSE);
@@ -94,6 +96,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
   filterx_scope_free(scope);
   filterx_eval_clear_errors();
   filterx_eval_end_context(&context);
+  fuzz_literals_end();
   log_msg_unref(msg);
   g_free(pattern);
 
