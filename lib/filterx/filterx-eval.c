@@ -562,6 +562,7 @@ FilterXEvalContext *
 filterx_eval_context_dup(FilterXEvalContext *context, FilterXEnvironment *config_env)
 {
   g_assert(context == filterx_eval_get_context());
+  g_assert(config_env);
 
   /* A snapshot is a fork that runs later, so sync first, like
    * filterx_eval_prepare_for_fork(). */
@@ -600,8 +601,7 @@ filterx_eval_context_dup(FilterXEvalContext *context, FilterXEnvironment *config
   filterx_eval_set_context(new_context);
 
   /* the snapshot can outlive the configuration, see the header */
-  if (config_env)
-    filterx_eval_keep_env_alive(config_env);
+  filterx_eval_keep_env_alive(config_env);
 
   _keep_envs_alive(new_context, context);
   new_context->scope = filterx_scope_dup(context->scope, _snapshot_value, NULL);

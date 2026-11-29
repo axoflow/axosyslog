@@ -30,6 +30,7 @@
 #include "cfg.h"
 
 #include "filterx/filterx-eval.h"
+#include "filterx/filterx-config.h"
 #include "filterx/expr-literal.h"
 #include "filterx/expr-compound.h"
 #include "filterx/expr-variable.h"
@@ -38,6 +39,13 @@
 #include "filterx/json-repr.h"
 #include "libtest/filterx-lib.h"
 #include "libtest/grab-logging.h"
+
+/* the environment of the configuration the tests run under */
+static FilterXEnvironment *
+_config_env(void)
+{
+  return filterx_config_get(configuration)->global_env;
+}
 
 static FilterXExpr *
 _create_embedded_exprs(gint depth, gboolean set_location)
@@ -142,7 +150,7 @@ Test(filterx_eval, test_filterx_eval_context_dup_creates_independent_snapshot)
     filterx_scope_set_variable(eval_context.scope, v, &o, TRUE);
     filterx_object_unref(o);
 
-    dup_context = filterx_eval_context_dup(&eval_context, NULL);
+    dup_context = filterx_eval_context_dup(&eval_context, _config_env());
   }
   FILTERX_EVAL_END_CONTEXT(eval_context);
 
@@ -190,7 +198,7 @@ Test(filterx_eval, test_filterx_eval_context_dup_keeps_cloned_parent_containers_
     filterx_scope_set_variable(eval_context.scope, v, &cc, TRUE);
     filterx_object_unref(cc);
 
-    dup_context = filterx_eval_context_dup(&eval_context, NULL);
+    dup_context = filterx_eval_context_dup(&eval_context, _config_env());
   }
   FILTERX_EVAL_END_CONTEXT(eval_context);
 

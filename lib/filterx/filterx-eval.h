@@ -149,8 +149,7 @@ void filterx_eval_freeze_object(FilterXObject **object);
  * (FilterXConfig.global_env), which holds its frozen literals: the
  * snapshot keeps it alive, as it can outlive the configuration.  The
  * caller keeps the pointer, e.g.  from the init of the FilterX function
- * taking the snapshot.  NULL is only valid when the snapshot cannot
- * outlive the configuration.
+ * taking the snapshot.  It is mandatory.
  *
  * The returned context must eventually be released with
  * filterx_eval_context_free_dup().
