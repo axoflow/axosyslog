@@ -65,7 +65,7 @@
 
 #define ALIGN_SIZE(x) (((x) + 0xF) & ~0xF)
 
-static gpointer
+static inline gpointer
 filterx_area_alloc(FilterXArea *self, gsize new_size)
 {
   gsize alloc_size = ALIGN_SIZE(new_size);
@@ -135,23 +135,19 @@ _create_new_area(FilterXAllocator *allocator, gsize needed)
   return area;
 }
 
-gpointer
-filterx_allocator_malloc(FilterXAllocator *allocator, gsize size, gsize zero_size)
+/* The active area is full, or there is none yet: the areas kept from
+ * before a position restore come next, reset as we reach them (they may be
+ * smaller than @size, being from earlier in the doubling sequence, in which
+ * case we just move on); a new, large enough one only past the last.
+ *
+ * Kept out of line: inlined, its locals made every allocation save and
+ * restore more registers, while it only runs once per area. */
+static __attribute__((noinline)) gpointer
+_malloc_from_next_area(FilterXAllocator *allocator, gsize size)
 {
   FilterXArea *area;
   gpointer res = NULL;
 
-  g_assert(filterx_allocator_alloc_size_supported(allocator, size));
-
-  /* the active area first; then the areas kept from before a position
-   * restore, reset as we reach them (they may be smaller than @size, being
-   * from earlier in the doubling sequence, in which case we just move on);
-   * a new, large enough one only past the last */
-  if (allocator->areas->len > 0)
-    {
-      area = g_ptr_array_index(allocator->areas, allocator->active_area);
-      res = filterx_area_alloc(area, size);
-    }
   while (!res)
     {
       if (allocator->areas->len > 0)
@@ -168,6 +164,20 @@ filterx_allocator_malloc(FilterXAllocator *allocator, gsize size, gsize zero_siz
         }
       res = filterx_area_alloc(area, size);
     }
+  return res;
+}
+
+gpointer
+filterx_allocator_malloc(FilterXAllocator *allocator, gsize size, gsize zero_size)
+{
+  gpointer res = NULL;
+
+  g_assert(filterx_allocator_alloc_size_supported(allocator, size));
+
+  if (G_LIKELY(allocator->areas->len > 0))
+    res = filterx_area_alloc(g_ptr_array_index(allocator->areas, allocator->active_area), size);
+  if (G_UNLIKELY(!res))
+    res = _malloc_from_next_area(allocator, size);
   memset(res, 0, ALIGN_SIZE(zero_size));
   return res;
 }
