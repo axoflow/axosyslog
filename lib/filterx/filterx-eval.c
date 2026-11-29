@@ -36,11 +36,19 @@ TLS_BLOCK_START
 {
   FilterXEvalContext *eval_context;
   FilterXAllocator eval_allocator;
+  /* the weak refs of the root evaluations of the thread: emptied, not
+   * freed, when one ends, see _release_thread_array() */
+  GPtrArray *eval_weak_refs;
 }
 TLS_BLOCK_END;
 
 #define eval_context   __tls_deref(eval_context)
 #define eval_allocator __tls_deref(eval_allocator)
+#define eval_weak_refs __tls_deref(eval_weak_refs)
+
+/* a thread array that grew past this is freed rather than emptied, so one
+ * large evaluation does not pin its memory to the thread */
+#define FILTERX_EVAL_THREAD_ARRAY_MAX_KEPT 1024
 
 #define FAILURE_INFO_PREALLOC_SIZE 16
 
@@ -361,6 +369,33 @@ exit:
   return result;
 }
 
+static GPtrArray *
+_thread_weak_refs(void)
+{
+  if (!eval_weak_refs)
+    eval_weak_refs = g_ptr_array_new_full(32, (GDestroyNotify) filterx_object_unref);
+  return eval_weak_refs;
+}
+
+/* Releases what a root evaluation added to a thread array: it started at
+ * @offset, which is 0 unless the root is nested into another one (the unit
+ * tests keep one standing). */
+static void
+_release_thread_array(GPtrArray **thread_array, guint offset)
+{
+  GPtrArray *array = *thread_array;
+
+  if (offset == 0 && array->len > FILTERX_EVAL_THREAD_ARRAY_MAX_KEPT)
+    {
+      *thread_array = NULL;
+      g_ptr_array_free(array, TRUE);
+    }
+  else
+    {
+      g_ptr_array_set_size(array, offset);
+    }
+}
+
 void
 filterx_eval_begin_context(FilterXEvalContext *context,
                            FilterXEvalContext *previous_context,
@@ -392,7 +427,8 @@ filterx_eval_begin_context(FilterXEvalContext *context,
     }
   else
     {
-      context->weak_refs = g_ptr_array_new_full(32, (GDestroyNotify) filterx_object_unref);
+      context->weak_refs = _thread_weak_refs();
+      context->weak_refs_offset = context->weak_refs->len;
       context->kept_envs = &context->own_kept_envs;
       filterx_allocator_init(&eval_allocator);
       context->allocator = &eval_allocator;
@@ -409,7 +445,7 @@ filterx_eval_end_context(FilterXEvalContext *context)
 {
   if (!context->previous_context)
     {
-      g_ptr_array_free(context->weak_refs, TRUE);
+      _release_thread_array(&eval_weak_refs, context->weak_refs_offset);
       filterx_allocator_empty(&eval_allocator);
       if (context->failure_info)
         {
@@ -722,19 +758,20 @@ filterx_format_eval_result(FilterXEvalResult result)
 }
 
 static void
-_deinit_tls_allocator(gpointer user_data)
+_deinit_tls(gpointer user_data)
 {
+  g_clear_pointer(&eval_weak_refs, g_ptr_array_unref);
   filterx_allocator_clear(&eval_allocator);
 }
 
 void
 filterx_eval_global_init(void)
 {
-  register_application_thread_deinit_hook(_deinit_tls_allocator, NULL);
+  register_application_thread_deinit_hook(_deinit_tls, NULL);
 }
 
 void
 filterx_eval_global_deinit(void)
 {
-  filterx_allocator_clear(&eval_allocator);
+  _deinit_tls(NULL);
 }

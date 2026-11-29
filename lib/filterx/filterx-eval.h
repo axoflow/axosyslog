@@ -71,6 +71,8 @@ struct _FilterXEvalContext
   FilterXError errors[FILTERX_CONTEXT_ERROR_STACK_SIZE];
   gint error_count;
   FilterXObject *current_frame_meta;
+  /* a root evaluation adds to the array of its thread, from
+   * weak_refs_offset on, and releases that part when it ends */
   GPtrArray *weak_refs;
   /* the environments kept alive for this evaluation, see
    * filterx_eval_keep_env_alive(): points to the array of the root context
