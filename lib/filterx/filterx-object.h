@@ -210,12 +210,17 @@ struct _FilterXObject
    *     flags             -- to be used by descendant types
    *
    */
-  /* "0 +": astyle takes name:MACRO for a label and breaks the line */
-  guint weak_referenced:1, is_dirty:1, allocator_id:0 + FILTERX_ALLOCATOR_ID_BITS, floating_ref:1,
-        early_allocation:1, early_allocation_checked:1, is_nvtable_backed:1, is_hashable:1, flags:5;
+  /* a field of its own, not a bitfield: it is written for every object
+   * allocated and read on every store, a plain load or store is cheaper
+   * than masking and a read-modify-write of the word it would share */
+  guint16 allocator_id;
+  guint16 weak_referenced:1, is_dirty:1, floating_ref:1,
+          early_allocation:1, early_allocation_checked:1, is_nvtable_backed:1, is_hashable:1, flags:5;
   volatile guint32 hash;
   FilterXType *type;
 };
+
+G_STATIC_ASSERT(FILTERX_ALLOCATOR_ID_PRIVATE <= G_MAXUINT16);
 
 typedef struct _FilterXMutableObject
 {
