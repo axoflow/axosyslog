@@ -32,41 +32,15 @@ typedef enum _FilterXVariablePullMode
   FX_VAR_PULL_MOVE,
 } FilterXVariablePullMode;
 
-static gboolean
-_search_variable(FilterXScope *self, FilterXVariableHandle handle, FilterXVariable **v_slot, gint *v_index)
+/* the variable of @handle in @self, NULL unless its slot is in use */
+static inline FilterXVariable *
+_get_variable_in_use(FilterXScope *self, FilterXVariableHandle handle)
 {
-  gint l, h, m;
-  FilterXVariableHandle *handles = self->layout->handles;
-  FilterXVariable *variables = self->variables;
-  gint num_variables = (gint) self->variables_size;
+  gint idx = filterx_scope_variable_layout_get_index(self->layout, handle);
 
-  /* open-coded binary search */
-  l = 0;
-  h = num_variables - 1;
-  while (l <= h)
-    {
-      m = (l + h) >> 1;
-
-      FilterXVariableHandle mv = handles[m];
-
-      if (mv == handle)
-        {
-          *v_slot = &variables[m];
-          *v_index = m;
-          return !!variables[m].variable_type;
-        }
-      else if (mv > handle)
-        {
-          h = m - 1;
-        }
-      else
-        {
-          l = m + 1;
-        }
-    }
-  *v_slot = &variables[l];
-  *v_index = l;
-  return FALSE;
+  if (idx < 0 || !self->variables[idx].variable_type)
+    return NULL;
+  return &self->variables[idx];
 }
 
 static inline gboolean
@@ -113,8 +87,6 @@ _pull_variable_from_parent_scope(FilterXScope *self, FilterXVariablePullMode pul
 static inline FilterXVariable *
 _search_and_pull_from_parent_scopes(FilterXScope *self, FilterXVariableHandle handle, FilterXVariable *output)
 {
-  FilterXVariable *v;
-  gint v_index;
   gboolean crossed_fork_point = FALSE;
 
   for (FilterXScope *scope = self->parent_scope; scope; scope = scope->parent_scope)
@@ -122,7 +94,8 @@ _search_and_pull_from_parent_scopes(FilterXScope *self, FilterXVariableHandle ha
       if (filterx_scope_is_fork_point(scope))
         crossed_fork_point = TRUE;
 
-      if (_search_variable(scope, handle, &v, &v_index))
+      FilterXVariable *v = _get_variable_in_use(scope, handle);
+      if (v)
         {
           /* NOTE: we validate against @self */
           if (_validate_variable(self, v))
