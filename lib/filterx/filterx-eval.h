@@ -72,14 +72,14 @@ struct _FilterXEvalContext
   gint error_count;
   FilterXObject *current_frame_meta;
   GPtrArray *weak_refs;
-  /* the stashes kept alive for this evaluation, see
-   * filterx_eval_keep_stash_alive(): points to the array of the root context
+  /* the environments kept alive for this evaluation, see
+   * filterx_eval_keep_env_alive(): points to the array of the root context
    * or the snapshot that owns it, created on the first one.  Released after
    * the weak refs, which can hold objects frozen into them.  NULL in a
    * restricted context, which only builds an environment and never runs
    * code that would keep one alive. */
-  GPtrArray **kept_stashes;
-  GPtrArray *own_kept_stashes;
+  GPtrArray **kept_envs;
+  GPtrArray *own_kept_envs;
   FilterXAllocator *allocator;
   /* an arena owned by this context (a snapshot, see
    * filterx_eval_context_dup()), released along with it */
@@ -102,7 +102,7 @@ void filterx_eval_push_falsy_error(const gchar *message, FilterXObject *object);
 void filterx_eval_push_error_static_info(const gchar *message, const gchar *info);
 void filterx_eval_push_error_info_printf(const gchar *message, const gchar *fmt, ...) G_GNUC_PRINTF(2, 3);
 void filterx_eval_set_context(FilterXEvalContext *context);
-void filterx_eval_keep_stash_alive(FilterXStashedObject *stash);
+void filterx_eval_keep_env_alive(FilterXEnvironment *env);
 FilterXEvalResult filterx_eval_exec(FilterXEvalContext *context, FilterXExpr *expr, FilterXJITExecFunc jit_exec);
 const gchar *filterx_eval_get_last_error(void);
 const gchar *filterx_eval_get_error(gint index);
@@ -132,7 +132,8 @@ void filterx_eval_freeze_object(FilterXObject **object);
  * scope's entire parent chain) with all of its variables/values, and
  * current_frame_meta.  Every value is copied into the snapshot, except a
  * preserved one, which is shared: a hibernated one lasts as long as the
- * process, a frozen one as long as the stashes the snapshot keeps alive.
+ * process, a frozen one as long as the environments the snapshot keeps
+ * alive.
  *
  * The result is a heap allocated, standalone FilterXEvalContext with no
  * previous_context and an arena of its own.  So it can be kept around
@@ -144,8 +145,8 @@ void filterx_eval_freeze_object(FilterXObject **object);
  * (i.e.  filterx_eval_get_context() == context): it is set back as the
  * active context on return.
  *
- * @config_stash is the stash of the configuration @context runs under
- * (FilterXConfig.global_stash), which holds its frozen literals: the
+ * @config_env is the environment of the configuration @context runs under
+ * (FilterXConfig.global_env), which holds its frozen literals: the
  * snapshot keeps it alive, as it can outlive the configuration.  The
  * caller keeps the pointer, e.g.  from the init of the FilterX function
  * taking the snapshot.  NULL is only valid when the snapshot cannot
@@ -154,7 +155,7 @@ void filterx_eval_freeze_object(FilterXObject **object);
  * The returned context must eventually be released with
  * filterx_eval_context_free_dup().
  */
-FilterXEvalContext *filterx_eval_context_dup(FilterXEvalContext *context, FilterXStashedObject *config_stash);
+FilterXEvalContext *filterx_eval_context_dup(FilterXEvalContext *context, FilterXEnvironment *config_env);
 void filterx_eval_context_free_dup(FilterXEvalContext *context);
 
 FilterXEvalControl filterx_eval_get_control_modifier(FilterXEvalContext *context);

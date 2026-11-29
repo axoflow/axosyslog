@@ -110,31 +110,26 @@ filterx_env_freeze_object(FilterXEnvironment *self, FilterXObject **object)
   filterx_object_freeze(*object, &freezer);
 }
 
-void
-filterx_env_move(FilterXEnvironment *target, FilterXEnvironment *source)
+FilterXEnvironment *
+filterx_env_new(void)
 {
-  target->frozen_objects = source->frozen_objects;
-  target->deduplicated_objects = source->deduplicated_objects;
-  target->weak_refs = source->weak_refs;
-  source->frozen_objects = NULL;
-  source->deduplicated_objects = NULL;
-  source->weak_refs = NULL;
-}
+  FilterXEnvironment *self = g_new0(FilterXEnvironment, 1);
 
-void
-filterx_env_init(FilterXEnvironment *self)
-{
-  memset(self, 0, sizeof(*self));
+  g_atomic_counter_set(&self->ref_cnt, 1);
   self->weak_refs = g_ptr_array_new_full(32, (GDestroyNotify) filterx_object_unref);
+  return self;
 }
 
 void
-filterx_env_clear(FilterXEnvironment *self)
+filterx_env_unref(FilterXEnvironment *self)
 {
-  if (self->weak_refs)
-    g_ptr_array_unref(self->weak_refs);
+  if (!self || !g_atomic_counter_dec_and_test(&self->ref_cnt))
+    return;
+
+  g_ptr_array_unref(self->weak_refs);
   if (self->deduplicated_objects)
     g_hash_table_unref(self->deduplicated_objects);
   if (self->frozen_objects)
     _destroy_frozen_objects(self->frozen_objects);
+  g_free(self);
 }

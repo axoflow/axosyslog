@@ -394,15 +394,14 @@ Test(filterx_retain, hibernated_object_is_returned_as_is)
  * a retain takes. */
 Test(filterx_retain, frozen_object_is_shared)
 {
-  FilterXEnvironment env;
-  filterx_env_init(&env);
-  FilterXObject *o = _new_frozen_in_env(&env, _new_frozen_string);
+  FilterXEnvironment *env = filterx_env_new();
+  FilterXObject *o = _new_frozen_in_env(env, _new_frozen_string);
 
   FilterXObject *r = filterx_eval_retain_dup(o);
   cr_assert_eq(r, o);
   filterx_object_unref(r);
 
-  filterx_env_clear(&env);
+  filterx_env_unref(env);
 }
 
 /* 6) message backed: the bytes of the object live in the LogMessage's
@@ -777,31 +776,32 @@ Test(filterx_retain, snapshot_copies_a_message_backed_variable_value)
 }
 
 /* what the end of the live evaluation releases: its weak refs and the
- * stashes it keeps alive */
+ * environments it keeps alive */
 static void
 _end_live_evaluation(void)
 {
   FilterXEvalContext *context = filterx_eval_get_context();
 
   g_ptr_array_set_size(context->weak_refs, 0);
-  g_clear_pointer(context->kept_stashes, g_ptr_array_unref);
+  g_clear_pointer(context->kept_envs, g_ptr_array_unref);
 }
 
 /* A frozen object is not copied: the snapshot takes its own references to
- * the stashes of the evaluation. */
-static void
+ * the stashes of the evaluation.  Returns the environment of the stash,
+ * borrowed: the stash holds the only reference. */
+static FilterXEnvironment *
 _stash_store_nested_dict(FilterXStashedObject **stash)
 {
-  FilterXEnvironment env;
+  FilterXEnvironment *env = filterx_env_new();
   FilterXEvalContext build_context;
 
-  filterx_env_init(&env);
-  filterx_eval_begin_restricted_context(&build_context, &env);
+  filterx_eval_begin_restricted_context(&build_context, env);
   FilterXObject *tree = _new_nested_dict();
   filterx_eval_end_restricted_context(&build_context);
 
-  cr_assert(filterx_stash_store(stash, tree, &env));
-  filterx_env_clear(&env);
+  cr_assert(filterx_stash_store(stash, tree, env));
+  filterx_env_unref(env);
+  return env;
 }
 
 Test(filterx_retain, snapshot_pins_stashed_objects_instead_of_copying_them)
@@ -860,30 +860,30 @@ Test(filterx_retain, snapshot_pins_stashed_objects_instead_of_copying_them)
   /* releasing the snapshot releases the old version */
   filterx_eval_context_free_dup(dup);
   filterx_scope_variable_layout_free(layout);
-  filterx_stashed_object_unref(stash);
+  filterx_stash_clear(&stash);
 }
 
 /* An evaluation keeps a stash pinned again in a row alive once. */
 Test(filterx_retain, an_evaluation_keeps_a_stash_pinned_again_alive_once)
 {
   FilterXStashedObject *stash = NULL;
-  _stash_store_nested_dict(&stash);
+  FilterXEnvironment *env = _stash_store_nested_dict(&stash);
 
   filterx_object_unref(filterx_stash_retrieve(&stash));
   filterx_object_unref(filterx_stash_retrieve(&stash));
-  cr_assert_eq(g_atomic_counter_get(&stash->ref_cnt), 2);
-  cr_assert_eq((*filterx_eval_get_context()->kept_stashes)->len, 1);
+  cr_assert_eq(g_atomic_counter_get(&env->ref_cnt), 2);
+  cr_assert_eq((*filterx_eval_get_context()->kept_envs)->len, 1);
 
   _end_live_evaluation();
-  cr_assert_eq(g_atomic_counter_get(&stash->ref_cnt), 1);
-  filterx_stashed_object_unref(stash);
+  cr_assert_eq(g_atomic_counter_get(&env->ref_cnt), 1);
+  filterx_stash_clear(&stash);
 }
 
-/* The evaluation takes no reference to the stash of its configuration, the
- * snapshot takes one. */
-Test(filterx_retain, snapshot_takes_a_reference_to_the_stash_of_the_configuration)
+/* The evaluation takes no reference to the environment of its configuration,
+ * the snapshot takes one. */
+Test(filterx_retain, snapshot_takes_a_reference_to_the_environment_of_the_configuration)
 {
-  FilterXStashedObject *config_stash = filterx_stashed_env_new();
+  FilterXEnvironment *config_env = filterx_env_new();
   LogMessage *msg = log_msg_new_empty();
   FilterXEvalContext *standing_context = filterx_eval_get_context();
   FilterXEvalContext eval_context;
@@ -891,42 +891,42 @@ Test(filterx_retain, snapshot_takes_a_reference_to_the_stash_of_the_configuratio
 
   FILTERX_EVAL_BEGIN_CONTEXT(eval_context, NULL, msg, NULL)
   {
-    cr_assert_eq(g_atomic_counter_get(&config_stash->ref_cnt), 1);
+    cr_assert_eq(g_atomic_counter_get(&config_env->ref_cnt), 1);
 
-    dup = filterx_eval_context_dup(&eval_context, config_stash);
-    cr_assert_eq(g_atomic_counter_get(&config_stash->ref_cnt), 2);
+    dup = filterx_eval_context_dup(&eval_context, config_env);
+    cr_assert_eq(g_atomic_counter_get(&config_env->ref_cnt), 2);
   }
   FILTERX_EVAL_END_CONTEXT(eval_context);
   filterx_eval_set_context(standing_context);
 
-  cr_assert_eq(g_atomic_counter_get(&config_stash->ref_cnt), 2);
+  cr_assert_eq(g_atomic_counter_get(&config_env->ref_cnt), 2);
   filterx_eval_context_free_dup(dup);
-  cr_assert_eq(g_atomic_counter_get(&config_stash->ref_cnt), 1);
+  cr_assert_eq(g_atomic_counter_get(&config_env->ref_cnt), 1);
 
   log_msg_unref(msg);
-  filterx_stashed_object_unref(config_stash);
+  filterx_env_unref(config_env);
 }
 
-/* A snapshot taken from a resumed snapshot keeps the stash of the
+/* A snapshot taken from a resumed snapshot keeps the environment of the
  * configuration too, even if the caller passes none: the first snapshot
- * has it among its stashes. */
-Test(filterx_retain, snapshot_of_a_snapshot_keeps_the_stash_of_the_configuration)
+ * keeps it alive already. */
+Test(filterx_retain, snapshot_of_a_snapshot_keeps_the_environment_of_the_configuration)
 {
-  FilterXStashedObject *config_stash = filterx_stashed_env_new();
+  FilterXEnvironment *config_env = filterx_env_new();
   FilterXEvalContext *standing_context = filterx_eval_get_context();
 
-  FilterXEvalContext *dup = filterx_eval_context_dup(standing_context, config_stash);
+  FilterXEvalContext *dup = filterx_eval_context_dup(standing_context, config_env);
   filterx_eval_set_context(dup);
   FilterXEvalContext *dup_of_dup = filterx_eval_context_dup(dup, NULL);
   filterx_eval_set_context(standing_context);
-  cr_assert_eq(g_atomic_counter_get(&config_stash->ref_cnt), 3);
+  cr_assert_eq(g_atomic_counter_get(&config_env->ref_cnt), 3);
 
   filterx_eval_context_free_dup(dup);
-  cr_assert_eq(g_atomic_counter_get(&config_stash->ref_cnt), 2);
+  cr_assert_eq(g_atomic_counter_get(&config_env->ref_cnt), 2);
   filterx_eval_context_free_dup(dup_of_dup);
-  cr_assert_eq(g_atomic_counter_get(&config_stash->ref_cnt), 1);
+  cr_assert_eq(g_atomic_counter_get(&config_env->ref_cnt), 1);
 
-  filterx_stashed_object_unref(config_stash);
+  filterx_env_unref(config_env);
 }
 
 /* After a reload, an evaluation resumed from a snapshot runs under the new
@@ -934,24 +934,24 @@ Test(filterx_retain, snapshot_of_a_snapshot_keeps_the_stash_of_the_configuration
  * with the old one the first snapshot keeps. */
 Test(filterx_retain, snapshot_of_a_resumed_snapshot_keeps_the_new_configuration)
 {
-  FilterXStashedObject *old_config_stash = filterx_stashed_env_new();
-  FilterXStashedObject *new_config_stash = filterx_stashed_env_new();
+  FilterXEnvironment *old_config_env = filterx_env_new();
+  FilterXEnvironment *new_config_env = filterx_env_new();
   FilterXEvalContext *standing_context = filterx_eval_get_context();
 
-  FilterXEvalContext *dup = filterx_eval_context_dup(standing_context, old_config_stash);
+  FilterXEvalContext *dup = filterx_eval_context_dup(standing_context, old_config_env);
   filterx_eval_set_context(dup);
-  FilterXEvalContext *dup_of_dup = filterx_eval_context_dup(dup, new_config_stash);
+  FilterXEvalContext *dup_of_dup = filterx_eval_context_dup(dup, new_config_env);
   filterx_eval_set_context(standing_context);
-  cr_assert_eq(g_atomic_counter_get(&new_config_stash->ref_cnt), 2);
-  cr_assert_eq(g_atomic_counter_get(&old_config_stash->ref_cnt), 3);
+  cr_assert_eq(g_atomic_counter_get(&new_config_env->ref_cnt), 2);
+  cr_assert_eq(g_atomic_counter_get(&old_config_env->ref_cnt), 3);
 
   filterx_eval_context_free_dup(dup);
   filterx_eval_context_free_dup(dup_of_dup);
-  cr_assert_eq(g_atomic_counter_get(&new_config_stash->ref_cnt), 1);
-  cr_assert_eq(g_atomic_counter_get(&old_config_stash->ref_cnt), 1);
+  cr_assert_eq(g_atomic_counter_get(&new_config_env->ref_cnt), 1);
+  cr_assert_eq(g_atomic_counter_get(&old_config_env->ref_cnt), 1);
 
-  filterx_stashed_object_unref(new_config_stash);
-  filterx_stashed_object_unref(old_config_stash);
+  filterx_env_unref(new_config_env);
+  filterx_env_unref(old_config_env);
 }
 
 typedef struct
@@ -968,8 +968,8 @@ typedef struct
 static void
 _snapshot_a_config_literal(ConfigLiteralSnapshot *self)
 {
-  FilterXStashedObject *config_stash = filterx_stashed_env_new();
-  self->literal = _new_frozen_in_env(&config_stash->env, _new_nested_dict);
+  FilterXEnvironment *config_env = filterx_env_new();
+  self->literal = _new_frozen_in_env(config_env, _new_nested_dict);
 
   self->handle = filterx_map_varname_to_handle("literalvar", FX_VAR_DECLARED_FLOATING);
   self->layout = filterx_scope_variable_layout_new_from_handles(&self->handle, 1);
@@ -985,12 +985,12 @@ _snapshot_a_config_literal(ConfigLiteralSnapshot *self)
   filterx_object_unref(value);
 
   /* the evaluation runs under this configuration */
-  self->dup = filterx_eval_context_dup(filterx_eval_get_context(), config_stash);
+  self->dup = filterx_eval_context_dup(filterx_eval_get_context(), config_env);
 
   set_libtest_filterx_scope(filterx_scope_new(NULL, NULL));
   _release_allocator_memory();
   _end_live_evaluation();
-  filterx_stashed_object_unref(config_stash);
+  filterx_env_unref(config_env);
 }
 
 static FilterXObject *
@@ -1043,7 +1043,7 @@ Test(filterx_retain, a_write_through_the_snapshot_does_not_change_a_config_liter
 /* A resumed evaluation that reads into the literal leaves an xref around a
  * frozen object in the weak refs of the snapshot.  That xref touches the
  * object when it is released, so the environment has to be still there. */
-Test(filterx_retain, snapshot_releases_its_stash_references_last)
+Test(filterx_retain, snapshot_releases_its_environments_last)
 {
   ConfigLiteralSnapshot snapshot;
   _snapshot_a_config_literal(&snapshot);
@@ -1060,7 +1060,7 @@ Test(filterx_retain, snapshot_releases_its_stash_references_last)
 }
 
 /* An error of a resumed evaluation can hold a frozen object too. */
-Test(filterx_retain, snapshot_releases_its_stash_references_after_its_errors)
+Test(filterx_retain, snapshot_releases_its_environments_after_its_errors)
 {
   ConfigLiteralSnapshot snapshot;
   _snapshot_a_config_literal(&snapshot);

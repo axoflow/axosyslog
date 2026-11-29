@@ -25,99 +25,115 @@
 /*
  * FilterXStashedObject
  *
- * This is a reference counted wrapper for stashed objects.  A stashed
- * object is a FilterXObject instance that multiple threads can access
- * (read-only!).  This mechanism is used by cached_json_file() to keep
- * loaded JSON representations around.
+ * A stashed object is a FilterXObject instance that multiple threads can
+ * access (read-only!).  This mechanism is used by cached_json_file() to
+ * keep loaded JSON representations around.
  *
- * The wrapped object is frozen and is guaranteed to be alive as long as the
- * FilterXStashedObject is alive.  Whenever the object is to be changed
- * (e.g.  JSON is reloaded), the following happens:
+ * The wrapped object is frozen into the environment of the stashed object
+ * and is guaranteed to be alive as long as that environment is alive.
+ * Whenever the object is to be changed (e.g.  JSON is reloaded), the
+ * following happens:
  *
- *   - threads currently using the "old" copy will keep a reference to the
- *     old stashed object (filterx_eval_keep_stash_alive())
+ *   - threads currently using the "old" copy keep the old environment
+ *     alive (filterx_eval_keep_env_alive())
  *
  *   - a "new" FilterXStashedObject is created, and the stash variable is
- *     updated to the new value.
+ *     updated to the new value, the old one is freed.
  *
  *   - a new thread that ends up retrieving the stashed object will use the
  *     "new" copy.
  *
- *   - when all of the "old" using threads exit, the old stashed object is
- *     destroyed, eventually destroying the stashed object as well.
+ *   - when all of the "old" using threads exit, the old environment is
+ *     destroyed, destroying the old object as well.
  *
  * NOTE: this currently uses a mutex based update protocol, which could
  * generate contention on the mutex, as all worker threads will acquire the
  * mutex for the duration of the retrieval.
  */
+
+/* It only pairs the object with the environment it is frozen into.  It is
+ * owned by the stash, and a reader only touches it under the lock of the
+ * stash: a store builds the new one before taking the lock and frees the old
+ * one after releasing it. */
+struct _FilterXStashedObject
+{
+  FilterXEnvironment *env;
+  FilterXObject *object;
+};
+
+/* NOTE: consumes the `object` reference, takes one of its own to `env` */
 static FilterXStashedObject *
 filterx_stashed_object_new(FilterXObject *object, FilterXEnvironment *env)
 {
   FilterXStashedObject *self = g_new0(FilterXStashedObject, 1);
-  g_atomic_counter_set(&self->ref_cnt, 1);
 
-  filterx_env_move(&self->env, env);
+  self->env = filterx_env_ref(env);
   self->object = object;
-  filterx_env_freeze_object(&self->env, &self->object);
+  filterx_env_freeze_object(self->env, &self->object);
   return self;
 }
 
-/* A stash of an environment alone: there is no object to retrieve, what
- * gets frozen into its environment lives as long as the stash does. */
-FilterXStashedObject *
-filterx_stashed_env_new(void)
+static void
+filterx_stashed_object_free(FilterXStashedObject *self)
 {
-  FilterXStashedObject *self = g_new0(FilterXStashedObject, 1);
-  g_atomic_counter_set(&self->ref_cnt, 1);
+  if (!self)
+    return;
 
-  filterx_env_init(&self->env);
-  return self;
+  /* object does not need to be freed, as it was frozen, so will be freed
+   * when the environment is freed */
+  filterx_env_unref(self->env);
+  g_free(self);
 }
 
 static GRWLock stash_rwl;
 
-/* Keeps what @stash holds right now alive for as long as the current
- * FilterXEvalContext.  Returns it, NULL if the stash is empty. */
-FilterXStashedObject *
-filterx_stash_pin(FilterXStashedObject **stash)
-{
-  g_rw_lock_reader_lock(&stash_rwl);
-  FilterXStashedObject *stashed_object = *stash;
-
-  /* the evaluation takes a reference while the lock keeps it alive.  Once
-   * the evaluation ends, it releases it, which in turn will release any
-   * objects stored inside the stash. */
-  if (stashed_object)
-    filterx_eval_keep_stash_alive(stashed_object);
-  g_rw_lock_reader_unlock(&stash_rwl);
-
-  return stashed_object;
-}
-
 FilterXObject *
 filterx_stash_retrieve(FilterXStashedObject **stash)
 {
-  FilterXStashedObject *stashed_object = filterx_stash_pin(stash);
+  FilterXObject *object = NULL;
 
-  if (!stashed_object)
-    return NULL;
+  g_rw_lock_reader_lock(&stash_rwl);
+  FilterXStashedObject *stashed_object = *stash;
 
-  /* this filterx_object_ref() is normally a noop as the object itself is
-   * frozen, but is here as a matter of correctness. */
-  return filterx_object_ref(stashed_object->object);
+  /* the evaluation takes a reference to the environment while the lock
+   * keeps it alive.  Once the evaluation ends, it releases it, which in
+   * turn will release any objects stored inside the stash. */
+  if (stashed_object)
+    {
+      filterx_eval_keep_env_alive(stashed_object->env);
+
+      /* this filterx_object_ref() is normally a noop as the object itself is
+       * frozen, but is here as a matter of correctness. */
+      object = filterx_object_ref(stashed_object->object);
+    }
+  g_rw_lock_reader_unlock(&stash_rwl);
+
+  return object;
 }
 
-/* NOTE: this consumes the `object` reference */
-gboolean
-filterx_stash_store(FilterXStashedObject **stash, FilterXObject *object, FilterXEnvironment *env)
+static void
+_exchange(FilterXStashedObject **stash, FilterXStashedObject *stashed_object)
 {
-  FilterXStashedObject *stashed_object = filterx_stashed_object_new(object, env);
-
   g_rw_lock_writer_lock(&stash_rwl);
   FilterXStashedObject *old_stashed_object = *stash;
   *stash = stashed_object;
   g_rw_lock_writer_unlock(&stash_rwl);
 
-  filterx_stashed_object_unref(old_stashed_object);
+  /* no reader touches it outside the lock */
+  filterx_stashed_object_free(old_stashed_object);
+}
+
+/* NOTE: this consumes the `object` reference, @object gets frozen into @env.
+ * The stash takes a reference of its own to @env. */
+gboolean
+filterx_stash_store(FilterXStashedObject **stash, FilterXObject *object, FilterXEnvironment *env)
+{
+  _exchange(stash, filterx_stashed_object_new(object, env));
   return TRUE;
+}
+
+void
+filterx_stash_clear(FilterXStashedObject **stash)
+{
+  _exchange(stash, NULL);
 }

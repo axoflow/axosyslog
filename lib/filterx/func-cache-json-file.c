@@ -161,7 +161,7 @@ _free(FilterXExpr *s)
   FilterXFunctionCacheJsonFile *self = (FilterXFunctionCacheJsonFile *) s;
 
   filterx_expr_unref(self->default_value);
-  filterx_stashed_object_unref(self->stashed_object);
+  filterx_stash_clear(&self->stashed_object);
   g_free(self->filepath);
   if (self->file_monitor)
     {
@@ -174,12 +174,11 @@ _free(FilterXExpr *s)
 gboolean
 _load_json_file_version(FilterXFunctionCacheJsonFile *self, GError **error)
 {
-  FilterXEnvironment json_env;
+  FilterXEnvironment *json_env = filterx_env_new();
   FilterXEvalContext json_reload_context;
   gboolean result = FALSE;
 
-  filterx_env_init(&json_env);
-  filterx_eval_begin_restricted_context(&json_reload_context, &json_env);
+  filterx_eval_begin_restricted_context(&json_reload_context, json_env);
   FilterXObject *json = _load_json_file(self->filepath, error);
   filterx_eval_end_restricted_context(&json_reload_context);
 
@@ -187,7 +186,7 @@ _load_json_file_version(FilterXFunctionCacheJsonFile *self, GError **error)
     {
       msg_debug("FilterX: loaded the cached JSON file, instating the new version",
                 evt_tag_str("file_name", self->filepath));
-      result = filterx_stash_store(&self->stashed_object, json, &json_env);
+      result = filterx_stash_store(&self->stashed_object, json, json_env);
     }
   else
     {
@@ -195,7 +194,7 @@ _load_json_file_version(FilterXFunctionCacheJsonFile *self, GError **error)
                 evt_tag_str("file_name", self->filepath));
     }
 
-  filterx_env_clear(&json_env);
+  filterx_env_unref(json_env);
   return result;
 }
 

@@ -311,7 +311,7 @@ static struct
 {
   LogMessage *msg;
   FilterXScope *scope;
-  FilterXEnvironment test_env;
+  FilterXEnvironment *test_env;
   FilterXEvalContext context;
 } filterx_world;
 
@@ -340,9 +340,9 @@ init_libtest_filterx(void)
    */
   filterx_world.msg = create_sample_message();
   filterx_world.scope = filterx_scope_new(NULL, NULL);
-  filterx_env_init(&filterx_world.test_env);
+  filterx_world.test_env = filterx_env_new();
   filterx_eval_begin_context(&filterx_world.context, NULL, filterx_world.scope, filterx_world.msg);
-  filterx_world.context.env = &filterx_world.test_env;
+  filterx_world.context.env = filterx_world.test_env;
   filterx_world.context.allocator = NULL;
 }
 
@@ -366,7 +366,7 @@ deinit_libtest_filterx(void)
   filterx_scope_free(filterx_world.scope);
   filterx_eval_clear_errors();
   filterx_eval_end_context(&filterx_world.context);
-  filterx_env_clear(&filterx_world.test_env);
+  filterx_env_unref(filterx_world.test_env);
 }
 
 static FilterXExpr *
