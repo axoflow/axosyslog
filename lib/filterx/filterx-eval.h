@@ -72,6 +72,14 @@ struct _FilterXEvalContext
   gint error_count;
   FilterXObject *current_frame_meta;
   GPtrArray *weak_refs;
+  /* the stashes kept alive for this evaluation, see
+   * filterx_eval_keep_stash_alive(): points to the array of the root context
+   * or the snapshot that owns it, created on the first one.  Released after
+   * the weak refs, which can hold objects frozen into them.  NULL in a
+   * restricted context, which only builds an environment and never runs
+   * code that would keep one alive. */
+  GPtrArray **kept_stashes;
+  GPtrArray *own_kept_stashes;
   FilterXAllocator *allocator;
   /* an arena owned by this context (a snapshot, see
    * filterx_eval_context_dup()), released along with it */
@@ -94,6 +102,7 @@ void filterx_eval_push_falsy_error(const gchar *message, FilterXObject *object);
 void filterx_eval_push_error_static_info(const gchar *message, const gchar *info);
 void filterx_eval_push_error_info_printf(const gchar *message, const gchar *fmt, ...) G_GNUC_PRINTF(2, 3);
 void filterx_eval_set_context(FilterXEvalContext *context);
+void filterx_eval_keep_stash_alive(FilterXStashedObject *stash);
 FilterXEvalResult filterx_eval_exec(FilterXEvalContext *context, FilterXExpr *expr, FilterXJITExecFunc jit_exec);
 const gchar *filterx_eval_get_last_error(void);
 const gchar *filterx_eval_get_error(gint index);
@@ -123,8 +132,7 @@ void filterx_eval_freeze_object(FilterXObject **object);
  * scope's entire parent chain) with all of its variables/values, and
  * current_frame_meta.  Every value is copied into the snapshot, except a
  * preserved one, which is shared: a hibernated one lasts as long as the
- * process, a frozen one as long as the stash references the snapshot
- * takes.
+ * process, a frozen one as long as the stashes the snapshot keeps alive.
  *
  * The result is a heap allocated, standalone FilterXEvalContext with no
  * previous_context and an arena of its own.  So it can be kept around

@@ -21,57 +21,6 @@
  */
 #include "filterx/filterx-stashed-object.h"
 #include "filterx/filterx-eval.h"
-#include "filterx/object-null.h"
-
-/* FilterXStashedReference:
- *
- * This is an object that ensures that stashed_objects are alive as long as
- * the current FilterXEvalContext is alive.  We basically store an instance
- * to this object as a weak reference and this will keep a reference to the
- * stashed object until its destructor is called.
- */
-typedef struct _FilterXStashReference
-{
-  FilterXObject super;
-  FilterXStashedObject *stashed_object;
-} FilterXStashReference;
-
-/* NOTE: consumes "stashed_object" reference */
-static FilterXObject *
-filterx_stash_reference_new(FilterXStashedObject *stashed_object)
-{
-  FilterXStashReference *self = filterx_new_object(FilterXStashReference);
-
-  filterx_object_init_instance(&self->super, &FILTERX_TYPE_NAME(stash_reference));
-  self->stashed_object = stashed_object;
-  return &self->super;
-}
-
-static void
-filterx_stash_reference_free(FilterXObject *s)
-{
-  FilterXStashReference *self = (FilterXStashReference *) s;
-
-  filterx_stashed_object_unref(self->stashed_object);
-  filterx_object_free_method(s);
-}
-
-/* another reference to the same stash, not a copy of it: what a context
- * snapshot holds, see _pin_stashes() */
-static FilterXObject *
-filterx_stash_reference_clone(FilterXObject *s)
-{
-  FilterXStashReference *self = (FilterXStashReference *) s;
-
-  return filterx_stash_reference_new(filterx_stashed_object_ref(self->stashed_object));
-}
-
-/* we are deriving from null to satisfy asserts in filterx_type_init(), this
- * object is never surfaced to user code */
-FILTERX_DEFINE_TYPE(stash_reference, FILTERX_TYPE_NAME(null),
-                    .free_fn = filterx_stash_reference_free,
-                    .clone = filterx_stash_reference_clone,
-                   );
 
 /*
  * FilterXStashedObject
@@ -86,7 +35,7 @@ FILTERX_DEFINE_TYPE(stash_reference, FILTERX_TYPE_NAME(null),
  * (e.g.  JSON is reloaded), the following happens:
  *
  *   - threads currently using the "old" copy will keep a reference to the
- *     old stashed object (through FilterXStashedReference)
+ *     old stashed object (filterx_eval_keep_stash_alive())
  *
  *   - a "new" FilterXStashedObject is created, and the stash variable is
  *     updated to the new value.
@@ -134,22 +83,13 @@ filterx_stash_pin(FilterXStashedObject **stash)
 {
   g_rw_lock_reader_lock(&stash_rwl);
   FilterXStashedObject *stashed_object = *stash;
+
+  /* the evaluation takes a reference while the lock keeps it alive.  Once
+   * the evaluation ends, it releases it, which in turn will release any
+   * objects stored inside the stash. */
   if (stashed_object)
-    filterx_stashed_object_ref(stashed_object);
+    filterx_eval_keep_stash_alive(stashed_object);
   g_rw_lock_reader_unlock(&stash_rwl);
-
-  if (!stashed_object)
-    return NULL;
-
-  FilterXObject *stashed_reference = filterx_stash_reference_new(stashed_object);
-
-  /* a weak_ref we store here makes sure that the "stashed_reference" is
-   * alive as long as this FilterXEvalContext.  Once stashed_reference gets
-   * freed, it releases the stashed_object ref, which in turn will release
-   * any objects stored inside the stash.  All avoiding any locks, just the
-   * use of atomics.  */
-  filterx_eval_store_weak_ref(stashed_reference);
-  filterx_object_unref(stashed_reference);
 
   return stashed_object;
 }

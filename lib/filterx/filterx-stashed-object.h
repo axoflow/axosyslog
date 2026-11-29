@@ -26,8 +26,6 @@
 #include "filterx/filterx-object.h"
 #include "filterx/filterx-env.h"
 
-FILTERX_DECLARE_TYPE(stash_reference);
-
 /*
  * This object is used to thread-safely exchange a FilterXObject instance
  * under a running configuration.  For this to work, we do need an atomic

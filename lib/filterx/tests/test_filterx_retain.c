@@ -776,6 +776,17 @@ Test(filterx_retain, snapshot_copies_a_message_backed_variable_value)
   filterx_scope_variable_layout_free(layout);
 }
 
+/* what the end of the live evaluation releases: its weak refs and the
+ * stashes it keeps alive */
+static void
+_end_live_evaluation(void)
+{
+  FilterXEvalContext *context = filterx_eval_get_context();
+
+  g_ptr_array_set_size(context->weak_refs, 0);
+  g_clear_pointer(context->kept_stashes, g_ptr_array_unref);
+}
+
 /* A frozen object is not copied: the snapshot takes its own references to
  * the stashes of the evaluation. */
 static void
@@ -841,7 +852,7 @@ Test(filterx_retain, snapshot_pins_stashed_objects_instead_of_copying_them)
   _stash_store_nested_dict(&stash);
   set_libtest_filterx_scope(filterx_scope_new(NULL, NULL));
   _release_allocator_memory();
-  g_ptr_array_set_size(filterx_eval_get_context()->weak_refs, 0);
+  _end_live_evaluation();
 
   assert_object_json_equals(dtree, NESTED_DICT_JSON);
   assert_object_json_equals(ditems, "[4242,\"list-element\"]");
@@ -849,6 +860,22 @@ Test(filterx_retain, snapshot_pins_stashed_objects_instead_of_copying_them)
   /* releasing the snapshot releases the old version */
   filterx_eval_context_free_dup(dup);
   filterx_scope_variable_layout_free(layout);
+  filterx_stashed_object_unref(stash);
+}
+
+/* An evaluation keeps a stash pinned again in a row alive once. */
+Test(filterx_retain, an_evaluation_keeps_a_stash_pinned_again_alive_once)
+{
+  FilterXStashedObject *stash = NULL;
+  _stash_store_nested_dict(&stash);
+
+  filterx_object_unref(filterx_stash_retrieve(&stash));
+  filterx_object_unref(filterx_stash_retrieve(&stash));
+  cr_assert_eq(g_atomic_counter_get(&stash->ref_cnt), 2);
+  cr_assert_eq((*filterx_eval_get_context()->kept_stashes)->len, 1);
+
+  _end_live_evaluation();
+  cr_assert_eq(g_atomic_counter_get(&stash->ref_cnt), 1);
   filterx_stashed_object_unref(stash);
 }
 
@@ -962,7 +989,7 @@ _snapshot_a_config_literal(ConfigLiteralSnapshot *self)
 
   set_libtest_filterx_scope(filterx_scope_new(NULL, NULL));
   _release_allocator_memory();
-  g_ptr_array_set_size(filterx_eval_get_context()->weak_refs, 0);
+  _end_live_evaluation();
   filterx_stashed_object_unref(config_stash);
 }
 

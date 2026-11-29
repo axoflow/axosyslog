@@ -376,6 +376,7 @@ filterx_eval_begin_context(FilterXEvalContext *context,
   if (previous_context)
     {
       context->weak_refs = previous_context->weak_refs;
+      context->kept_stashes = previous_context->kept_stashes;
       context->allocator = previous_context->allocator;
       if (filterx_scope_is_fork_point(previous_context->scope))
         {
@@ -392,6 +393,7 @@ filterx_eval_begin_context(FilterXEvalContext *context,
   else
     {
       context->weak_refs = g_ptr_array_new_full(32, (GDestroyNotify) filterx_object_unref);
+      context->kept_stashes = &context->own_kept_stashes;
       filterx_allocator_init(&eval_allocator);
       context->allocator = &eval_allocator;
     }
@@ -427,6 +429,8 @@ filterx_eval_end_context(FilterXEvalContext *context)
   context->failure_info = NULL;
   filterx_object_unref(context->current_frame_meta);
   _clear_errors(context);
+  /* last, see filterx_eval_keep_stash_alive() */
+  g_clear_pointer(&context->own_kept_stashes, g_ptr_array_unref);
   filterx_eval_set_context(context->previous_context);
 }
 
@@ -460,6 +464,35 @@ filterx_eval_end_restricted_context(FilterXEvalContext *context)
   filterx_eval_set_context(context->previous_context);
 }
 
+/*
+ * Keeps @stash, and so whatever is frozen into its environment, alive for
+ * as long as the current evaluation: the stash of the configuration, or of
+ * a stashed object (filterx_stash_pin()).  The array is released after the
+ * weak refs, the errors and the failure info: an xref around a frozen
+ * object still touches the object on its way out.
+ *
+ * Takes a reference of its own, unless @stash is the last one kept:
+ * the common case of pinning the same stash again in a row costs no
+ * atomics, and the array is not searched.  A stash kept twice is no
+ * problem otherwise, it only costs a reference.
+ *
+ * The caller has to keep @stash alive during the call.
+ */
+void
+filterx_eval_keep_stash_alive(FilterXStashedObject *stash)
+{
+  FilterXEvalContext *context = filterx_eval_get_context();
+  /* not in a restricted context: it does not run code */
+  g_assert(context && context->kept_stashes);
+
+  GPtrArray **kept_stashes = context->kept_stashes;
+  if (!*kept_stashes)
+    *kept_stashes = g_ptr_array_new_with_free_func((GDestroyNotify) filterx_stashed_object_unref);
+  else if ((*kept_stashes)->len && g_ptr_array_index(*kept_stashes, (*kept_stashes)->len - 1) == stash)
+    return;
+  g_ptr_array_add(*kept_stashes, filterx_stashed_object_ref(stash));
+}
+
 void
 filterx_eval_begin_compile(FilterXEvalContext *context, GlobalConfig *cfg)
 {
@@ -490,9 +523,9 @@ filterx_eval_set_control_modifier(FilterXEvalContext *context, FilterXEvalContro
  * up using it, and a resumed evaluation writes through it.
  *
  * A preserved object is shared: a hibernated one lasts as long as the
- * process, a frozen one as long as the stash references of the snapshot,
- * see _pin_stashes().  Anything else is copied, with whatever allocator
- * the snapshot context has in effect.
+ * process, a frozen one as long as the stashes the snapshot keeps alive,
+ * see _keep_stashes_alive().  Anything else is copied, with whatever
+ * allocator the snapshot context has in effect.
  */
 static FilterXObject *
 _snapshot_value(FilterXObject *value, gpointer user_data)
@@ -511,38 +544,18 @@ _snapshot_value(FilterXObject *value, gpointer user_data)
   return filterx_object_dup(value);
 }
 
-/* Give the snapshot stash references of its own, so the frozen objects it
- * shares stay valid across a config reload or a reload of the stashed file.
- * The references of the context may live in its arena, hence the clones. */
+/* Give the snapshot references of its own to the stashes the evaluation
+ * keeps alive, so the frozen objects it shares stay valid across a config
+ * reload or a reload of a stashed file.  The snapshot has to be the
+ * current context: the references go there. */
 static void
-_pin_stashes(FilterXEvalContext *new_context, FilterXEvalContext *context)
+_keep_stashes_alive(FilterXEvalContext *new_context, FilterXEvalContext *context)
 {
-  for (guint i = 0; i < context->weak_refs->len; i++)
-    {
-      FilterXObject *o = g_ptr_array_index(context->weak_refs, i);
+  g_assert(filterx_eval_get_context() == new_context);
 
-      if (!filterx_object_is_type(o, &FILTERX_TYPE_NAME(stash_reference)))
-        continue;
-
-      FilterXObject *pin = filterx_object_dup(o);
-      pin->weak_referenced = TRUE;
-      g_ptr_array_add(new_context->weak_refs, pin);
-    }
-}
-
-/* The stash references go last: a weak ref can be an xref around a frozen
- * object, and that xref still touches the object on its way out. */
-static void
-_free_weak_refs_of_dup(GPtrArray *weak_refs)
-{
-  for (guint i = 0; i < weak_refs->len; i++)
-    {
-      FilterXObject **weak_ref = (FilterXObject **) &g_ptr_array_index(weak_refs, i);
-
-      if (!filterx_object_is_type(*weak_ref, &FILTERX_TYPE_NAME(stash_reference)))
-        g_clear_pointer(weak_ref, filterx_object_unref);
-    }
-  g_ptr_array_free(weak_refs, TRUE);
+  GPtrArray *kept_stashes = *context->kept_stashes;
+  for (guint i = 0; kept_stashes && i < kept_stashes->len; i++)
+    filterx_eval_keep_stash_alive(g_ptr_array_index(kept_stashes, i));
 }
 
 FilterXEvalContext *
@@ -568,6 +581,7 @@ filterx_eval_context_dup(FilterXEvalContext *context, FilterXStashedObject *conf
 
   /* standalone context: not linked to where it was taken from */
   new_context->weak_refs = g_ptr_array_new_full(32, (GDestroyNotify) filterx_object_unref);
+  new_context->kept_stashes = &new_context->own_kept_stashes;
   new_context->previous_context = NULL;
 
   /* an arena of its own, it goes with the context; small to start with,
@@ -587,9 +601,9 @@ filterx_eval_context_dup(FilterXEvalContext *context, FilterXStashedObject *conf
 
   /* the snapshot can outlive the configuration, see the header */
   if (config_stash)
-    filterx_stash_pin(&config_stash);
+    filterx_eval_keep_stash_alive(config_stash);
 
-  _pin_stashes(new_context, context);
+  _keep_stashes_alive(new_context, context);
   new_context->scope = filterx_scope_dup(context->scope, _snapshot_value, NULL);
   /* borrowed, the scope holds the reference */
   new_context->msg = new_context->scope->msg;
@@ -615,8 +629,9 @@ filterx_eval_context_free_dup(FilterXEvalContext *context)
       _clear_failure_info(context->failure_info);
       g_array_free(context->failure_info, TRUE);
     }
-  /* after the errors, which can hold a frozen object too */
-  _free_weak_refs_of_dup(context->weak_refs);
+  g_ptr_array_free(context->weak_refs, TRUE);
+  /* after the weak refs and the errors, see filterx_eval_keep_stash_alive() */
+  g_clear_pointer(&context->own_kept_stashes, g_ptr_array_unref);
 
   /* last: everything released above may still have touched objects living
    * in the arena (their free_fn, the parent_container links) */
