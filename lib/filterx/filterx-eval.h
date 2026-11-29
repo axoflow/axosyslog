@@ -75,13 +75,12 @@ struct _FilterXEvalContext
    * weak_refs_offset on, and releases that part when it ends */
   GPtrArray *weak_refs;
   /* the environments kept alive for this evaluation, see
-   * filterx_eval_keep_env_alive(): points to the array of the root context
-   * or the snapshot that owns it, created on the first one.  Released after
-   * the weak refs, which can hold objects frozen into them.  NULL in a
-   * restricted context, which only builds an environment and never runs
-   * code that would keep one alive. */
-  GPtrArray **kept_envs;
-  GPtrArray *own_kept_envs;
+   * filterx_eval_keep_env_alive(): a root evaluation adds to the array of
+   * its thread from kept_envs_offset on, a snapshot has one of its own.
+   * NULL in a restricted context, which only builds an environment and
+   * never runs code that would keep one alive. */
+  GPtrArray *kept_envs;
+  gint kept_envs_offset;
   FilterXAllocator *allocator;
   /* an arena owned by this context (a snapshot, see
    * filterx_eval_context_dup()), released along with it */

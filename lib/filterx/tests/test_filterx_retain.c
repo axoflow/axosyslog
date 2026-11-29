@@ -792,7 +792,7 @@ _end_live_evaluation(void)
   FilterXEvalContext *context = filterx_eval_get_context();
 
   g_ptr_array_set_size(context->weak_refs, 0);
-  g_clear_pointer(context->kept_envs, g_ptr_array_unref);
+  g_ptr_array_set_size(context->kept_envs, 0);
 }
 
 /* A frozen object is not copied: the snapshot takes its own references to
@@ -881,7 +881,7 @@ Test(filterx_retain, an_evaluation_keeps_a_stash_pinned_again_alive_once)
   filterx_object_unref(filterx_stash_retrieve(&stash));
   filterx_object_unref(filterx_stash_retrieve(&stash));
   cr_assert_eq(g_atomic_counter_get(&env->ref_cnt), 2);
-  cr_assert_eq((*filterx_eval_get_context()->kept_envs)->len, 1);
+  cr_assert_eq(filterx_eval_get_context()->kept_envs->len, 1);
 
   _end_live_evaluation();
   cr_assert_eq(g_atomic_counter_get(&env->ref_cnt), 1);

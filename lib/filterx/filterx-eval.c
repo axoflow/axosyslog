@@ -36,15 +36,18 @@ TLS_BLOCK_START
 {
   FilterXEvalContext *eval_context;
   FilterXAllocator eval_allocator;
-  /* the weak refs of the root evaluations of the thread: emptied, not
-   * freed, when one ends, see _release_thread_array() */
+  /* the weak refs and the kept environments of the root evaluations of
+   * the thread: emptied, not freed, when one ends, see
+   * _release_thread_array() */
   GPtrArray *eval_weak_refs;
+  GPtrArray *eval_kept_envs;
 }
 TLS_BLOCK_END;
 
 #define eval_context   __tls_deref(eval_context)
 #define eval_allocator __tls_deref(eval_allocator)
 #define eval_weak_refs __tls_deref(eval_weak_refs)
+#define eval_kept_envs __tls_deref(eval_kept_envs)
 
 /* a thread array that grew past this is freed rather than emptied, so one
  * large evaluation does not pin its memory to the thread */
@@ -377,6 +380,14 @@ _thread_weak_refs(void)
   return eval_weak_refs;
 }
 
+static GPtrArray *
+_thread_kept_envs(void)
+{
+  if (!eval_kept_envs)
+    eval_kept_envs = g_ptr_array_new_with_free_func((GDestroyNotify) filterx_env_unref);
+  return eval_kept_envs;
+}
+
 /* Releases what a root evaluation added to a thread array: it started at
  * @offset, which is 0 unless the root is nested into another one (the unit
  * tests keep one standing). */
@@ -429,7 +440,8 @@ filterx_eval_begin_context(FilterXEvalContext *context,
     {
       context->weak_refs = _thread_weak_refs();
       context->weak_refs_offset = context->weak_refs->len;
-      context->kept_envs = &context->own_kept_envs;
+      context->kept_envs = _thread_kept_envs();
+      context->kept_envs_offset = context->kept_envs->len;
       filterx_allocator_init(&eval_allocator);
       context->allocator = &eval_allocator;
     }
@@ -466,7 +478,8 @@ filterx_eval_end_context(FilterXEvalContext *context)
   filterx_object_unref(context->current_frame_meta);
   _clear_errors(context);
   /* last, see filterx_eval_keep_env_alive() */
-  g_clear_pointer(&context->own_kept_envs, g_ptr_array_unref);
+  if (!context->previous_context)
+    _release_thread_array(&eval_kept_envs, context->kept_envs_offset);
   filterx_eval_set_context(context->previous_context);
 }
 
@@ -521,12 +534,10 @@ filterx_eval_keep_env_alive(FilterXEnvironment *env)
   /* not in a restricted context: it does not run code */
   g_assert(context && context->kept_envs);
 
-  GPtrArray **kept_envs = context->kept_envs;
-  if (!*kept_envs)
-    *kept_envs = g_ptr_array_new_with_free_func((GDestroyNotify) filterx_env_unref);
-  else if ((*kept_envs)->len && g_ptr_array_index(*kept_envs, (*kept_envs)->len - 1) == env)
+  GPtrArray *kept_envs = context->kept_envs;
+  if (kept_envs->len && g_ptr_array_index(kept_envs, kept_envs->len - 1) == env)
     return;
-  g_ptr_array_add(*kept_envs, filterx_env_ref(env));
+  g_ptr_array_add(kept_envs, filterx_env_ref(env));
 }
 
 void
@@ -589,8 +600,8 @@ _keep_envs_alive(FilterXEvalContext *new_context, FilterXEvalContext *context)
 {
   g_assert(filterx_eval_get_context() == new_context);
 
-  GPtrArray *kept_envs = *context->kept_envs;
-  for (guint i = 0; kept_envs && i < kept_envs->len; i++)
+  GPtrArray *kept_envs = context->kept_envs;
+  for (guint i = 0; i < kept_envs->len; i++)
     filterx_eval_keep_env_alive(g_ptr_array_index(kept_envs, i));
 }
 
@@ -618,7 +629,7 @@ filterx_eval_context_dup(FilterXEvalContext *context, FilterXEnvironment *config
 
   /* standalone context: not linked to where it was taken from */
   new_context->weak_refs = g_ptr_array_new_full(32, (GDestroyNotify) filterx_object_unref);
-  new_context->kept_envs = &new_context->own_kept_envs;
+  new_context->kept_envs = g_ptr_array_new_with_free_func((GDestroyNotify) filterx_env_unref);
   new_context->previous_context = NULL;
 
   /* an arena of its own, it goes with the context; small to start with,
@@ -667,7 +678,7 @@ filterx_eval_context_free_dup(FilterXEvalContext *context)
     }
   g_ptr_array_free(context->weak_refs, TRUE);
   /* after the weak refs and the errors, see filterx_eval_keep_env_alive() */
-  g_clear_pointer(&context->own_kept_envs, g_ptr_array_unref);
+  g_ptr_array_free(context->kept_envs, TRUE);
 
   /* last: everything released above may still have touched objects living
    * in the arena (their free_fn, the parent_container links) */
@@ -761,6 +772,7 @@ static void
 _deinit_tls(gpointer user_data)
 {
   g_clear_pointer(&eval_weak_refs, g_ptr_array_unref);
+  g_clear_pointer(&eval_kept_envs, g_ptr_array_unref);
   filterx_allocator_clear(&eval_allocator);
 }
 
