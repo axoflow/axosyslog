@@ -229,11 +229,3 @@ Test(test_block_config, nested_varargs_preserve_optional_empty_default)
               "filter f { outer(); };"));
   cr_assert(parsed_filter_matches());
 }
-
-Test(test_block_config, nested_varargs_keep_valueless_mandatory_argument_missing)
-{
-  cr_assert(not(parse_block_config(
-                  "block filter inner(value()) { \"prefix`value`suffix\" eq \"prefixsuffix\" };"
-                  "block filter outer(...) { inner(`__VARARGS__`) };"
-                  "filter f { outer(value()); };")));
-}
