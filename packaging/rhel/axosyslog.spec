@@ -1,5 +1,5 @@
 Name: axosyslog
-Version: 4.29.0
+Version: 4.30.0
 Release: 2%{?dist}
 Summary: Next-generation syslog server
 
@@ -692,6 +692,9 @@ fi
 
 
 %changelog
+* Mon Nov 30 2026 github-actions <41898282+github-actions@users.noreply.github.com> - 4.30.0-1
+- updated to 4.30.0
+
 * Mon Oct  5 2026 github-actions <41898282+github-actions@users.noreply.github.com> - 4.29.0-1
 - updated to 4.29.0
 
