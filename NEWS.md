@@ -524,6 +524,6 @@ of AxoSyslog, contribute.
 
 We would like to thank the following people for their contribution:
 
-Adam Kiss, Adrian Robotka, Andras Mitzki, Antal Nemes, Attila Szakacs-
-Bertok, Balazs Scheidler, Balint Ferencz, C3B2W23, Hofi,
-László Várady, Mate Ory, Szilard Parrag, Tamás Kosztyu
+Adam Kiss, Adrian Robotka, Andras Mitzki, Antal Nemes,
+Attila Szakacs-Bertok, Balazs Scheidler, Balint Ferencz, C3B2W23,
+Hofi, László Várady, Mate Ory, Szilard Parrag, Tamás Kosztyu

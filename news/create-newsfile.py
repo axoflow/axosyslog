@@ -146,7 +146,7 @@ def create_discord_block():
 def create_credits_block():
     def wrap(contributors):
         concated = ", ".join([c.replace(" ", "\0") for c in contributors])
-        return textwrap.fill(concated, width=70).replace("\0", " ")
+        return textwrap.fill(concated, width=70, break_on_hyphens=False).replace("\0", " ")
 
     stdout = _exec(r'git rev-list --no-merges --format=format:%aN axosyslog-' + get_last_version() + r'..HEAD | '
                    r'grep -Ev "^commit [a-z0-9]{40}$" | sort | uniq')
