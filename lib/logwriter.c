@@ -1560,9 +1560,18 @@ log_writer_deinit_queue(LogWriter *self)
 
   log_queue_reset_parallel_push(self->queue);
 
-  if (!cfg_is_shutting_down(cfg) || log_queue_flush_on_shutdown(self->queue))
-    log_writer_forced_flush(self);
-  else
+  if (cfg_is_shutting_down(cfg) && log_queue_flush_on_shutdown(self->queue))
+    {
+      log_writer_forced_flush(self);
+      return;
+    }
+
+  if (self->proto)
+    log_writer_flush_finalize(self);
+
+  /* on reload a kept-alive connection keeps its unsent data, and the
+   * backlog has to stay in step with it for the later acks */
+  if (cfg_is_shutting_down(cfg))
     log_writer_msg_rewind(self);
 }
 
