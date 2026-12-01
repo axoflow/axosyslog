@@ -880,14 +880,11 @@ _perform_final_flush(LogThreadedDestWorker *self)
 {
   GlobalConfig *cfg = log_pipe_get_config(&self->owner->super.super.super);
   LogThreadedResult result;
-  LogThreadedFlushMode mode = LTF_FLUSH_NORMAL;
 
-  if (!cfg_is_shutting_down(cfg))
-    mode = LTF_FLUSH_EXPEDITE;
-  else if (log_queue_flush_on_shutdown(self->queue))
+  if (cfg_is_shutting_down(cfg) && log_queue_flush_on_shutdown(self->queue))
     _drain_queue(self);
 
-  result = log_threaded_dest_worker_flush(self, mode);
+  result = log_threaded_dest_worker_flush(self, LTF_FLUSH_NORMAL);
   _process_result(self, result);
   log_queue_rewind_backlog_all(self->queue);
 }

@@ -512,9 +512,6 @@ DestWorker::flush(LogThreadedFlushMode mode)
 {
   LogThreadedResult result = LTR_SUCCESS;
 
-  if (mode == LTF_FLUSH_EXPEDITE)
-    return LTR_RETRY;
-
   if (logs_service_request->resource_logs_size() > 0)
     {
       result = flush_log_records();

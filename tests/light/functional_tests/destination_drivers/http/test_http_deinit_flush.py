@@ -45,3 +45,21 @@ def test_memory_queue_is_drained_at_shutdown(config, syslog_ng, port_allocator):
 
     syslog_ng.stop()
     assert http_destination.read_until_logs(MESSAGES)
+
+
+def test_reload_sends_the_pending_batch(config, syslog_ng, port_allocator):
+    config.update_global_options(stats_level=2)
+    network_source = config.create_network_source(ip="localhost", port=port_allocator())
+    # the batch is neither full nor timed out by the time of the reload
+    http_destination = config.create_http_destination(
+        port=port_allocator(), body=config.stringify("${MSGHDR}${MSG}"),
+        batch_lines=NUMBER_OF_MESSAGES * 10, batch_timeout=3600 * 1000,
+    )
+    config.create_logpath(statements=[network_source, http_destination])
+
+    syslog_ng.start(config)
+    network_source.write_logs(MESSAGES)
+    assert wait_until_true(lambda: input_events(config) == NUMBER_OF_MESSAGES)
+
+    syslog_ng.reload(config)
+    assert http_destination.read_until_logs(MESSAGES)
