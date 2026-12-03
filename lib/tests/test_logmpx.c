@@ -669,6 +669,46 @@ Test(logmpx, destination_failover_accepting_nested_alternative_makes_the_enclosi
   _free_pipe(&d->super);
 }
 
+Test(logmpx, destination_failover_rejection_after_a_conditional_midpoint_does_not_reach_the_enclosing_path)
+{
+  /* log {
+   *   log { if (filter) { destination(primary); } else { destination(secondary); }; flags(destination-failover); };
+   *   log { destination(fallback); flags(fallback); };
+   * };
+   * with primary down: the else branch delivers, the enclosing path matched,
+   * so its fallback branch must not get the message */
+  FailoverMockPipe *primary_driver = _failover_mock_pipe_new(NULL, TRUE);
+  FailoverMockPipe *secondary = _failover_mock_pipe_new(NULL, FALSE);
+  FailoverMockPipe *fallback = _failover_mock_pipe_new(NULL, FALSE);
+  LogMultiplexer *primary = _create_destination_mpx(&primary_driver, 1);
+  LogPipe *midpoint = log_pipe_new(NULL);
+
+  midpoint->flags |= PIF_CONDITIONAL_MIDPOINT;
+  log_pipe_append(midpoint, &primary->super);
+
+  LogPipe *alternatives[2] = { midpoint, &secondary->super };
+  LogMultiplexer *conditional = _create_destination_failover_mpx(NULL, alternatives, 2);
+
+  fallback->super.flags |= PIF_BRANCH_FALLBACK;
+  LogPipe *branches[2] = { &conditional->super, &fallback->super };
+  LogMultiplexer *enclosing = _create_log_junction(branches, 2);
+
+  _queue_empty_message(&enclosing->super);
+
+  cr_assert(eq(uint, primary_driver->captured_messages->len, 0));
+  cr_assert(eq(uint, secondary->captured_messages->len, 1));
+  cr_assert(eq(uint, fallback->captured_messages->len, 0),
+            "a rejection is a delivery outcome, it must not mark the enclosing path unmatched");
+
+  _free_pipe(&enclosing->super);
+  _free_pipe(&conditional->super);
+  _free_pipe(midpoint);
+  _free_pipe(&primary->super);
+  _free_pipe(&primary_driver->super);
+  _free_pipe(&secondary->super);
+  _free_pipe(&fallback->super);
+}
+
 Test(logmpx, destination_failover_destination_without_a_driver_does_not_accept)
 {
   /* failover: [ log { destination(d_ref); destination(primary); }, secondary ]

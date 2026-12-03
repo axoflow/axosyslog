@@ -696,3 +696,84 @@ def test_destination_failover_destination_without_a_driver_does_not_fail_over_a_
         """,
     )
 
+
+def test_destination_failover_fallback_inside_an_alternative_does_not_catch_a_rejection(config, syslog_ng, port_allocator):
+    # log {
+    #     source(s_network);
+    #     log {
+    #         log {
+    #             log { destination(primary); };
+    #             log { destination(spool); flags(fallback); };
+    #             flags(final);
+    #         };
+    #         log { destination(secondary); flags(final); };
+    #         flags(destination-failover);
+    #     };
+    # };
+    #
+    # flags(fallback) is about routing, not reachability: the unreachable
+    # primary fails over to the next alternative, spool gets nothing
+    source = config.create_network_source(ip="localhost", port=port_allocator(), transport="tcp")
+    spool = config.create_file_destination(file_name="spool.log")
+    primary = config.create_inner_logpath(
+        statements=[
+            config.create_inner_logpath(statements=[config.create_file_destination(file_name="missing-dir/primary.log")]),
+            config.create_inner_logpath(statements=[spool], flags="fallback"),
+        ],
+    )
+    secondary = config.create_file_destination(file_name="secondary.log")
+    _create_failover_logpath(config, source, primary, secondary)
+
+    syslog_ng.start(config)
+
+    messages = _messages("failover")
+    source.write_logs(_syslog_lines(messages))
+    assert len(secondary.read_until_logs(messages)) == NUM_MESSAGES
+
+    syslog_ng.stop()
+    assert not Path("spool.log").exists()
+
+
+IF_FILTER_PRIMARIES = {
+    "unreachable": 'destination { file("missing-dir/primary.log"); };',
+    "filtered-out": 'destination { channel { filterx { false; }; destination { file("primary.log"); }; }; };',
+}
+
+
+@pytest.mark.parametrize("primary", IF_FILTER_PRIMARIES.values(), ids=IF_FILTER_PRIMARIES.keys())
+def test_destination_failover_if_with_filter_does_not_trigger_an_enclosing_fallback(config, syslog_ng, primary):
+    # the light config builder has no if (filter), so the whole config is
+    # written by hand: the failover in the if-else is decided inside it, the
+    # enclosing log statement matched, so the fallback log does not fire
+    config.add_preamble(
+        r"""
+source s_gen { example-msg-generator(num(%d) freq(0.01) template("hello")); };
+
+log {
+    source(s_gen);
+    log {
+        if (message("hello")) {
+            %s
+        } else {
+            destination { file("secondary.log"); };
+        };
+        flags(destination-failover);
+    };
+};
+
+log {
+    source(s_gen);
+    destination { file("fallback.log"); };
+    flags(fallback);
+};
+""" % (NUM_MESSAGES, primary),
+    )
+
+    syslog_ng.start(config)
+
+    assert len(_read_lines("secondary.log", NUM_MESSAGES)) == NUM_MESSAGES
+
+    syslog_ng.stop()
+    assert not Path("fallback.log").exists()
+    assert not Path("primary.log").exists()
+    assert not Path("missing-dir").exists()
