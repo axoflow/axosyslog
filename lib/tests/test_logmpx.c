@@ -669,6 +669,37 @@ Test(logmpx, destination_failover_accepting_nested_alternative_makes_the_enclosi
   _free_pipe(&d->super);
 }
 
+Test(logmpx, destination_failover_destination_without_a_driver_does_not_accept)
+{
+  /* failover: [ log { destination(d_ref); destination(primary); }, secondary ]
+   * where d_ref reaches no driver (e.g. destination d_ref { };) and primary
+   * is down: d_ref delivered nowhere, primary may still reject */
+  FailoverMockPipe *d_ref_body = _non_driver_pipe_new();
+  FailoverMockPipe *primary_driver = _failover_mock_pipe_new(NULL, TRUE);
+  FailoverMockPipe *secondary = _failover_mock_pipe_new(NULL, FALSE);
+  LogMultiplexer *d_ref = _create_destination_mpx(&d_ref_body, 1);
+  LogMultiplexer *primary = _create_destination_mpx(&primary_driver, 1);
+
+  log_pipe_append(&d_ref->super, &primary->super);
+
+  LogPipe *pipes[2] = { &d_ref->super, &secondary->super };
+  LogMultiplexer *mpx = _create_destination_failover_mpx(NULL, pipes, 2);
+
+  _queue_empty_message(&mpx->super);
+
+  cr_assert(eq(uint, d_ref_body->captured_messages->len, 1));
+  cr_assert(primary_driver->last_seen_may_reject, "a destination without a driver is not a delivery");
+  cr_assert(eq(uint, primary_driver->captured_messages->len, 0));
+  cr_assert(eq(uint, secondary->captured_messages->len, 1));
+
+  _free_pipe(&mpx->super);
+  _free_pipe(&d_ref->super);
+  _free_pipe(&primary->super);
+  _free_pipe(&d_ref_body->super);
+  _free_pipe(&primary_driver->super);
+  _free_pipe(&secondary->super);
+}
+
 static void
 setup(void)
 {

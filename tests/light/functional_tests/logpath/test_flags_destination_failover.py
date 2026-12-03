@@ -641,3 +641,58 @@ def test_destination_failover_drivers_of_a_destination_block_are_equivalent(conf
         destination { file("missing-dir/unreachable.log"); file("primary.log"); };
         """,
     )
+
+
+NO_DRIVER_DESTINATIONS = {
+    "empty": "destination d_no_driver { };",
+    "filterx-only": "destination d_no_driver { channel { filterx { true; }; }; };",
+    "filterx-drop": "destination d_no_driver { channel { filterx { drop; }; }; };",
+}
+
+
+@pytest.mark.parametrize("no_driver_destination", NO_DRIVER_DESTINATIONS.values(), ids=NO_DRIVER_DESTINATIONS.keys())
+def test_destination_failover_destination_without_a_driver_does_not_stop_the_failover(config, syslog_ng, port_allocator, no_driver_destination):
+    # log {
+    #     source(s_network);
+    #     log {
+    #         log { destination(d_no_driver); destination(primary); flags(final); };
+    #         log { destination(secondary); flags(final); };
+    #         flags(destination-failover);
+    #     };
+    # };
+    #
+    # d_no_driver delivers nowhere: it is not a delivery, the unreachable
+    # primary after it must still fail over
+    config.add_preamble(no_driver_destination)
+
+    source = config.create_network_source(ip="localhost", port=port_allocator(), transport="tcp")
+    primary = config.create_inner_logpath(
+        statements=[
+            _NamedDestinationReference("d_no_driver"),
+            config.create_file_destination(file_name="missing-dir/primary.log"),
+        ],
+    )
+    secondary = config.create_file_destination(file_name="secondary.log")
+    _create_failover_logpath(config, source, primary, secondary)
+
+    syslog_ng.start(config)
+
+    messages = _messages("failover")
+    source.write_logs(_syslog_lines(messages))
+    assert len(secondary.read_until_logs(messages)) == NUM_MESSAGES
+
+    syslog_ng.stop()
+    assert not Path("missing-dir").exists()
+
+
+@pytest.mark.parametrize("no_driver_destination", NO_DRIVER_DESTINATIONS.values(), ids=NO_DRIVER_DESTINATIONS.keys())
+def test_destination_failover_destination_without_a_driver_does_not_fail_over_a_reachable_primary(config, syslog_ng, port_allocator, no_driver_destination):
+    config.add_preamble(no_driver_destination)
+    _assert_primary_delivers_without_failover(
+        config, syslog_ng, port_allocator,
+        r"""
+        destination(d_no_driver);
+        destination { file("primary.log"); };
+        """,
+    )
+
