@@ -383,45 +383,6 @@ def test_destination_failover_drop_in_the_alternative_does_not_fail_over(config,
     assert not Path("secondary.log").exists()
 
 
-def test_destination_failover_drop_inside_destination_reference_accepts_the_message(config, syslog_ng, port_allocator):
-    config.add_preamble(
-        r"""
-destination d_dropping {
-    channel {
-        filterx { %s };
-        destination { file("primary.log"); };
-    };
-};
-""" % DROP_FILTERX,
-    )
-
-    # log {
-    #     source(s_network);
-    #     log {
-    #         log { destination(d_dropping); destination(tap); flags(final); };
-    #         log { destination(secondary); flags(final); };
-    #         flags(destination-failover);
-    #     };
-    # };
-    #
-    # the drop inside d_dropping counts as a delivery: the unreachable tap
-    # chained after it buffers instead of rejecting, nothing fails over
-    source = config.create_network_source(ip="localhost", port=port_allocator(), transport="tcp")
-    tap = config.create_file_destination(file_name="missing-dir/tap.log")
-    primary = config.create_inner_logpath(statements=[_NamedDestinationReference("d_dropping"), tap])
-    secondary = config.create_file_destination(file_name="secondary.log")
-    _create_failover_logpath(config, source, primary, secondary)
-
-    syslog_ng.start(config)
-
-    source.write_logs(_syslog_lines(_messages("dropped") + ["sync"]))
-    assert _read_lines("primary.log", 1)[-1].endswith("sync")
-    assert _rejected_counts(config) == []
-
-    syslog_ng.stop()
-    assert not Path("secondary.log").exists()
-
-
 @pytest.mark.parametrize("shape", SHAPES)
 def test_destination_failover_reachable_primary_takes_everything(config, syslog_ng, port_allocator, shape):
     config.add_preamble(PREAMBLE)

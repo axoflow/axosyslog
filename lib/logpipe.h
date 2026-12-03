@@ -296,7 +296,7 @@ log_path_options_may_reject(const LogPathOptions *path_options)
   return path_options->delivery && *path_options->delivery != LOG_PATH_DELIVERY_ACCEPTED;
 }
 
-/* a destination accepted the message, see log_multiplexer_queue() */
+/* a destination driver accepted the message */
 static inline void
 log_path_options_mark_accepted(const LogPathOptions *path_options)
 {
