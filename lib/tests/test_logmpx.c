@@ -54,6 +54,8 @@ typedef struct _FailoverMockPipe
   LogPipe super;
   GPtrArray *captured_messages;
   gboolean down;
+  /* a destination driver, not a filterx block or other non-delivering pipe */
+  gboolean driver;
   gboolean last_seen_may_reject;
 } FailoverMockPipe;
 
@@ -72,6 +74,8 @@ _queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_options)
     }
 
   g_ptr_array_add(self->captured_messages, log_msg_ref(msg));
+  if (self->driver)
+    log_path_options_mark_accepted(path_options);
   log_pipe_forward_msg(s, msg, path_options);
 }
 
@@ -94,6 +98,16 @@ _failover_mock_pipe_new(GlobalConfig *cfg, gboolean down)
   self->super.free_fn = _free;
   self->captured_messages = g_ptr_array_new_full(0, (GDestroyNotify) log_msg_unref);
   self->down = down;
+  self->driver = TRUE;
+  return self;
+}
+
+static FailoverMockPipe *
+_non_driver_pipe_new(void)
+{
+  FailoverMockPipe *self = _failover_mock_pipe_new(NULL, FALSE);
+
+  self->driver = FALSE;
   return self;
 }
 
@@ -540,7 +554,7 @@ Test(logmpx, destination_failover_parallel_branch_without_destination_does_not_s
   /* failover: [ log { log { filterx { true; }; }; log { destination(primary); }; }, secondary ]
    * with primary down: the matching parallel branch delivers nowhere, the
    * alternative must still fail over */
-  FailoverMockPipe *matching_branch = _failover_mock_pipe_new(NULL, FALSE);
+  FailoverMockPipe *matching_branch = _non_driver_pipe_new();
   FailoverMockPipe *primary_driver = _failover_mock_pipe_new(NULL, TRUE);
   FailoverMockPipe *secondary = _failover_mock_pipe_new(NULL, FALSE);
   LogMultiplexer *primary = _create_destination_mpx(&primary_driver, 1);
