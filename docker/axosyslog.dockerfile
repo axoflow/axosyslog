@@ -57,6 +57,8 @@ RUN mkdir packages || true \
 
 FROM alpine:$ALPINE_VERSION AS prod
 
+RUN apk upgrade --no-cache
+
 RUN cp /etc/apk/repositories /etc/apk/repositories.bak
 
 # copy packages from builder image (both the base image and the previous stage)
