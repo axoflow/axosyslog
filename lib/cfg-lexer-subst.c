@@ -168,6 +168,22 @@ _encode_as_qstring(CfgLexerSubst *self, const gchar *value, GError **error)
 }
 
 static gboolean
+_encode_in_context(CfgLexerSubst *self, const gchar *string_literal, GError **error)
+{
+  switch (self->string_state)
+    {
+    case CLS_WITHIN_STRING:
+      return _encode_as_string(self, string_literal, error);
+    case CLS_WITHIN_QSTRING:
+      return _encode_as_qstring(self, string_literal, error);
+    default:
+      g_assert_not_reached();
+      break;
+    }
+  return FALSE;
+}
+
+static gboolean
 _append_value(CfgLexerSubst *self, const gchar *value, GError **error)
 {
   g_return_val_if_fail(error == NULL || (*error) == NULL, FALSE);
@@ -184,18 +200,7 @@ _append_value(CfgLexerSubst *self, const gchar *value, GError **error)
       string_literal = _extract_string_literal(value);
       if (string_literal)
         {
-          switch (self->string_state)
-            {
-            case CLS_WITHIN_STRING:
-              result = _encode_as_string(self, string_literal, error);
-              break;
-            case CLS_WITHIN_QSTRING:
-              result = _encode_as_qstring(self, string_literal, error);
-              break;
-            default:
-              g_assert_not_reached();
-              break;
-            }
+          result = _encode_in_context(self, string_literal, error);
           g_free(string_literal);
         }
       else
