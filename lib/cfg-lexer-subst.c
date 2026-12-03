@@ -43,6 +43,7 @@ struct _CfgLexerSubst
   CfgArgs *globals;
   CfgArgs *defs;
   CfgArgs *args;
+  gchar *varargs;
   CfgLexerStringTrackState string_state;
   GString *result_buffer;
 };
@@ -52,7 +53,9 @@ _lookup_value(CfgLexerSubst *self, const gchar *name)
 {
   const gchar *arg;
 
-  if (self->args && (arg = cfg_args_get(self->args, name)))
+  if (self->varargs && strcmp(name, "__VARARGS__") == 0)
+    arg = self->varargs;
+  else if (self->args && (arg = cfg_args_get(self->args, name)))
     ;
   else if (self->defs && (arg = cfg_args_get(self->defs, name)))
     ;
@@ -283,14 +286,17 @@ error:
 
 }
 
+/* varargs: the formatted unknown arguments of a block that accepts them
+ * (substituted for `__VARARGS__`), or NULL if the block doesn't */
 CfgLexerSubst *
-cfg_lexer_subst_new(CfgArgs *globals, CfgArgs *defs, CfgArgs *args)
+cfg_lexer_subst_new(CfgArgs *globals, CfgArgs *defs, CfgArgs *args, const gchar *varargs)
 {
   CfgLexerSubst *self = g_new0(CfgLexerSubst, 1);
 
   self->globals = globals;
   self->defs = defs;
   self->args = args;
+  self->varargs = g_strdup(varargs);
   return self;
 }
 
@@ -300,14 +306,15 @@ cfg_lexer_subst_free(CfgLexerSubst *self)
   cfg_args_unref(self->globals);
   cfg_args_unref(self->defs);
   cfg_args_unref(self->args);
+  g_free(self->varargs);
   g_free(self);
 }
 
 gchar *
-cfg_lexer_subst_args_in_input(CfgArgs *globals, CfgArgs *defs, CfgArgs *args, const gchar *input, gssize input_length,
-                              gsize *output_length, GError **error)
+cfg_lexer_subst_args_in_input(CfgArgs *globals, CfgArgs *defs, CfgArgs *args, const gchar *varargs,
+                              const gchar *input, gssize input_length, gsize *output_length, GError **error)
 {
-  CfgLexerSubst *subst = cfg_lexer_subst_new(cfg_args_ref(globals), cfg_args_ref(defs), cfg_args_ref(args));
+  CfgLexerSubst *subst = cfg_lexer_subst_new(cfg_args_ref(globals), cfg_args_ref(defs), cfg_args_ref(args), varargs);
   gchar *result;
 
   result = cfg_lexer_subst_invoke(subst, input, input_length, output_length, error);

@@ -71,7 +71,8 @@ construct_object_with_values(const gchar *additional_values[])
 {
   return cfg_lexer_subst_new(construct_cfg_args_for_globals(),
                              construct_cfg_args_for_defaults(),
-                             construct_cfg_args_for_args(additional_values));
+                             construct_cfg_args_for_args(additional_values),
+                             NULL);
 }
 
 static CfgLexerSubst *
