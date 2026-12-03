@@ -243,16 +243,16 @@ log_multiplexer_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_op
        * it so far (an accepting driver marks the delivery accepted
        * itself).  We need to trigger a failover to the next alternative in
        * our parent junction where flags(destination-failover) was
-       * specified.  We should not deliver the same message along
-       * pipe_next, we essentially need to drop it just like a failing
-       * filter.
+       * specified: record the rejection there, but leave "matched" alone,
+       * as it may point outside the alternative.  We should not deliver
+       * the same message along pipe_next, we drop it instead.
        *
        * If a destination did accept the message (here or earlier on the
        * path), the rest of the path executes normally: the destinations
        * chained after it can't reject the message anymore, thus they
        * can't trigger a failover in the parent.
        */
-      log_path_options_mark_unmatched(path_options);
+      log_path_options_mark_rejected(path_options);
       log_msg_drop(msg, path_options, AT_PROCESSED);
     }
   else
