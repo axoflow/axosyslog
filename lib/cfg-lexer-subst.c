@@ -53,9 +53,7 @@ _lookup_value(CfgLexerSubst *self, const gchar *name)
 {
   const gchar *arg;
 
-  if (self->varargs && strcmp(name, "__VARARGS__") == 0)
-    arg = self->varargs;
-  else if (self->args && (arg = cfg_args_get(self->args, name)))
+  if (self->args && (arg = cfg_args_get(self->args, name)))
     ;
   else if (self->defs && (arg = cfg_args_get(self->defs, name)))
     ;
@@ -187,6 +185,27 @@ _encode_in_context(CfgLexerSubst *self, const gchar *string_literal, GError **er
 }
 
 static gboolean
+_is_varargs_reference(CfgLexerSubst *self, const gchar *name)
+{
+  return self->varargs && strcmp(name, "__VARARGS__") == 0;
+}
+
+/* varargs is a list of options, never a single string literal, so within a
+ * string it is encoded as a whole instead of being unquoted first */
+static gboolean
+_append_varargs(CfgLexerSubst *self, GError **error)
+{
+  g_return_val_if_fail(error == NULL || (*error) == NULL, FALSE);
+
+  if (self->string_state == CLS_NOT_STRING)
+    {
+      g_string_append(self->result_buffer, self->varargs);
+      return TRUE;
+    }
+  return _encode_in_context(self, self->varargs, error);
+}
+
+static gboolean
 _append_value(CfgLexerSubst *self, const gchar *value, GError **error)
 {
   g_return_val_if_fail(error == NULL || (*error) == NULL, FALSE);
@@ -255,13 +274,21 @@ cfg_lexer_subst_invoke(CfgLexerSubst *self, const gchar *input, gssize input_len
             }
           else
             {
-              const gchar *value;
               gchar *name;
+              gboolean success;
 
               name = g_strndup(ref_start, p - ref_start);
-              value = _lookup_value(self, name);
+              if (_is_varargs_reference(self, name))
+                {
+                  success = _append_varargs(self, error);
+                }
+              else
+                {
+                  const gchar *value = _lookup_value(self, name);
+                  success = _append_value(self, value ? : "", error);
+                }
               g_free(name);
-              if (!_append_value(self, value ? : "", error))
+              if (!success)
                 goto error;
             }
         }
