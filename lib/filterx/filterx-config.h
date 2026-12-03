@@ -36,8 +36,9 @@ typedef struct _FilterXConfig
   gboolean enable_jit;
   FilterXJITDebugInfo jit_debug_info;
   FilterXJIT *jit;
-  /* config related objects, e.g. frozen string literals, etc */
-  FilterXEnvironment global_env;
+  /* config related objects, e.g. frozen string literals, etc: a context
+   * snapshot can keep them alive past the configuration */
+  FilterXEnvironment *global_env;
 } FilterXConfig;
 
 FilterXConfig *filterx_config_get(GlobalConfig *cfg);

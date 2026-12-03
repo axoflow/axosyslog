@@ -270,7 +270,7 @@
  * When do we ground floating xrefs
  * --------------------------------
  *
- *   1) when storing a value in a list/dict `filterx_object_cow_store()`
+ *   1) when storing a value in a list/dict `filterx_object_cow_store_child()`
  *
  *   2) filterx_object_copy() turns the floating xref into a simple xref,
  *      without generating a new clone.

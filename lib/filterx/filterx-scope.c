@@ -24,6 +24,7 @@
 #include "filterx/object-string.h"
 #include "filterx/object-null.h"
 #include "scratch-buffers.h"
+#include "logpipe.h"
 
 typedef enum _FilterXVariablePullMode
 {
@@ -31,41 +32,15 @@ typedef enum _FilterXVariablePullMode
   FX_VAR_PULL_MOVE,
 } FilterXVariablePullMode;
 
-static gboolean
-_search_variable(FilterXScope *self, FilterXVariableHandle handle, FilterXVariable **v_slot, gint *v_index)
+/* the variable of @handle in @self, NULL unless its slot is in use */
+static inline FilterXVariable *
+_get_variable_in_use(FilterXScope *self, FilterXVariableHandle handle)
 {
-  gint l, h, m;
-  FilterXVariableHandle *handles = self->layout->handles;
-  FilterXVariable *variables = self->variables;
-  gint num_variables = (gint) self->variables_size;
+  gint idx = filterx_scope_variable_layout_get_index(self->layout, handle);
 
-  /* open-coded binary search */
-  l = 0;
-  h = num_variables - 1;
-  while (l <= h)
-    {
-      m = (l + h) >> 1;
-
-      FilterXVariableHandle mv = handles[m];
-
-      if (mv == handle)
-        {
-          *v_slot = &variables[m];
-          *v_index = m;
-          return !!variables[m].variable_type;
-        }
-      else if (mv > handle)
-        {
-          h = m - 1;
-        }
-      else
-        {
-          l = m + 1;
-        }
-    }
-  *v_slot = &variables[l];
-  *v_index = l;
-  return FALSE;
+  if (idx < 0 || !self->variables[idx].variable_type)
+    return NULL;
+  return &self->variables[idx];
 }
 
 static inline gboolean
@@ -112,8 +87,6 @@ _pull_variable_from_parent_scope(FilterXScope *self, FilterXVariablePullMode pul
 static inline FilterXVariable *
 _search_and_pull_from_parent_scopes(FilterXScope *self, FilterXVariableHandle handle, FilterXVariable *output)
 {
-  FilterXVariable *v;
-  gint v_index;
   gboolean crossed_fork_point = FALSE;
 
   for (FilterXScope *scope = self->parent_scope; scope; scope = scope->parent_scope)
@@ -121,7 +94,8 @@ _search_and_pull_from_parent_scopes(FilterXScope *self, FilterXVariableHandle ha
       if (filterx_scope_is_fork_point(scope))
         crossed_fork_point = TRUE;
 
-      if (_search_variable(scope, handle, &v, &v_index))
+      FilterXVariable *v = _get_variable_in_use(scope, handle);
+      if (v)
         {
           /* NOTE: we validate against @self */
           if (_validate_variable(self, v))
@@ -419,9 +393,158 @@ filterx_scope_new(FilterXScope *parent_scope, FilterXScopeVariableLayout *layout
   return self;
 }
 
+/* the parent scope of a live scope is borrowed, see owns_parent_and_layout
+ * for a duplicate */
 void
 filterx_scope_free(FilterXScope *self)
 {
+  if (!self)
+    return;
+
+  FilterXScope *parent_scope = self->owns_parent_and_layout ? self->parent_scope : NULL;
+  FilterXScopeVariableLayout *layout = self->owns_parent_and_layout ? self->layout : NULL;
+
   filterx_scope_clear(self);
   g_free(self);
+
+  if (layout)
+    filterx_scope_variable_layout_free(layout);
+  filterx_scope_free(parent_scope);
+}
+
+/* Is the slot of @handle in use in a scope between @self and @scope, an
+ * ancestor of @self?  The nearest scope where it is wins, like in a live
+ * lookup (_search_and_pull_from_parent_scopes()), even if the variable
+ * there is unset, stale or left out of the snapshot. */
+static gboolean
+_is_hidden_by_a_nearer_scope(FilterXScope *self, FilterXScope *scope, FilterXVariableHandle handle)
+{
+  for (FilterXScope *nearer = self; nearer != scope; nearer = nearer->parent_scope)
+    {
+      /* no slots, e.g. no layout: nothing to hide */
+      if (!nearer->variables_size)
+        continue;
+      if (_get_variable_in_use(nearer, handle))
+        return TRUE;
+    }
+  return FALSE;
+}
+
+/* @variable is of @self or one of its ancestors */
+static gboolean
+_variable_needs_dup(FilterXScope *self, FilterXVariable *variable)
+{
+  if (!variable->variable_type)
+    return FALSE;
+  /* NOTE: we validate against @self */
+  if (!_validate_variable(self, variable))
+    return FALSE;
+  if (filterx_variable_is_message_tied(variable))
+    {
+      /* synced before the dup: nothing filterx_scope_sync() would write */
+      g_assert(!filterx_variable_is_assigned(variable));
+      g_assert(!variable->value || !filterx_object_is_dirty(variable->value));
+      return FALSE;
+    }
+  return variable->value != NULL;
+}
+
+static void
+_dup_variable(FilterXScope *new_scope, FilterXVariable *target, FilterXVariable *source,
+              FilterXScopeValueSnapshotFunc snapshot_value)
+{
+  g_assert(filterx_variable_is_floating(source));
+  filterx_variable_init_instance(target, source->variable_type, source->handle);
+  new_scope->variables_used++;
+
+  FilterXObject *value = snapshot_value(source->value);
+  filterx_variable_set_value(target, &value, FALSE, new_scope->generation);
+  filterx_object_unref(value);
+}
+
+static FilterXScope *
+_new_dup_scope(FilterXScope *parent, FilterXScopeVariableLayout *layout, LogMessage *msg)
+{
+  FilterXScope *new_scope = filterx_scope_new(parent, layout);
+
+  new_scope->owns_parent_and_layout = TRUE;
+  if (msg)
+    filterx_scope_set_message(new_scope, msg);
+  return new_scope;
+}
+
+/* the declared floating variables visible from @self through its ancestors,
+ * flattened into a scope of their own, NULL if there are none */
+static FilterXScope *
+_dup_ancestors(FilterXScope *self, LogMessage *msg, FilterXScopeValueSnapshotFunc snapshot_value)
+{
+  GPtrArray *variables = g_ptr_array_new();
+
+  for (FilterXScope *scope = self->parent_scope; scope; scope = scope->parent_scope)
+    {
+      for (guint32 i = 0; i < scope->variables_size; i++)
+        {
+          FilterXVariable *variable = &scope->variables[i];
+
+          if (variable->variable_type &&
+              !_is_hidden_by_a_nearer_scope(self, scope, variable->handle) &&
+              _variable_needs_dup(self, variable) &&
+              filterx_variable_is_declared(variable))
+            g_ptr_array_add(variables, variable);
+        }
+    }
+
+  FilterXScope *ancestor_scope = NULL;
+  if (variables->len > 0)
+    {
+      FilterXVariableHandle *handles = g_new(FilterXVariableHandle, variables->len);
+      for (guint32 i = 0; i < variables->len; i++)
+        handles[i] = ((FilterXVariable *) g_ptr_array_index(variables, i))->handle;
+      FilterXScopeVariableLayout *layout = filterx_scope_variable_layout_new_from_handles(handles, variables->len);
+      g_free(handles);
+
+      ancestor_scope = _new_dup_scope(NULL, layout, msg);
+      for (guint32 i = 0; i < variables->len; i++)
+        {
+          FilterXVariable *variable = g_ptr_array_index(variables, i);
+          gint idx = filterx_scope_variable_layout_get_index(layout, variable->handle);
+
+          _dup_variable(ancestor_scope, &ancestor_scope->variables[idx], variable, snapshot_value);
+        }
+    }
+
+  g_ptr_array_free(variables, TRUE);
+  return ancestor_scope;
+}
+
+FilterXScope *
+filterx_scope_dup(FilterXScope *self, FilterXScopeValueSnapshotFunc snapshot_value)
+{
+  /* see the header: @self is synced to the message first.  An ancestor can
+   * stay dirty: the sync does not walk them unless @self is syncable */
+  g_assert(!filterx_scope_is_dirty(self));
+
+  /* the message as it is right now: the live path goes on writing (and
+   * bumping the generation of) the original */
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT_NOACK;
+  LogMessage *msg = self->msg ? log_msg_clone_cow(self->msg, &path_options) : NULL;
+
+  /* the layout of @self, its handles in the same (sorted) order: every
+   * scope_var_idx the compiler assigned stays valid, slot i is slot i */
+  FilterXScopeVariableLayout *layout =
+    filterx_scope_variable_layout_new_from_handles(self->layout ? self->layout->handles : NULL,
+                                                   self->layout ? self->layout->num_variables : 0);
+  FilterXScope *new_scope = _new_dup_scope(_dup_ancestors(self, msg, snapshot_value), layout, msg);
+
+  for (guint32 i = 0; i < self->variables_size; i++)
+    {
+      FilterXVariable *variable = &self->variables[i];
+
+      if (_variable_needs_dup(self, variable))
+        _dup_variable(new_scope, &new_scope->variables[i], variable, snapshot_value);
+    }
+
+  if (msg)
+    log_msg_unref(msg);
+  return new_scope;
 }

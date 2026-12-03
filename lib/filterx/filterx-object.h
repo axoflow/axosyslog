@@ -25,6 +25,7 @@
 #include "logmsg/logmsg.h"
 #include "compat/json.h"
 #include "atomic.h"
+#include "filterx/filterx-allocator.h"
 
 typedef struct _FilterXType FilterXType;
 typedef struct _FilterXObject FilterXObject;
@@ -192,7 +193,9 @@ struct _FilterXObject
    *
    *     is_dirty          -- marks that the object was changed (mutable objects only)
    *
-   *     allocator_used    -- object was allocated using the FilterX allocator
+   *     allocator_id      -- the FilterXAllocator the object was allocated
+   *                          from (FILTERX_ALLOCATOR_ID_*); 0 (heap) if it was
+   *                          g_malloc()ed, or lives on the stack
    *
    *     floating_ref      -- object is a FilterXRef that is floating
    *
@@ -207,11 +210,17 @@ struct _FilterXObject
    *     flags             -- to be used by descendant types
    *
    */
-  guint weak_referenced:1, is_dirty:1, allocator_used:1, floating_ref:1, early_allocation:1, early_allocation_checked:1,
-        is_nvtable_backed:1, is_hashable:1, flags:5;
+  /* a field of its own, not a bitfield: it is written for every object
+   * allocated and read on every store, a plain load or store is cheaper
+   * than masking and a read-modify-write of the word it would share */
+  guint16 allocator_id;
+  guint16 weak_referenced:1, is_dirty:1, floating_ref:1,
+          early_allocation:1, early_allocation_checked:1, is_nvtable_backed:1, is_hashable:1, flags:5;
   volatile guint32 hash;
   FilterXType *type;
 };
+
+G_STATIC_ASSERT(FILTERX_ALLOCATOR_ID_PRIVATE <= G_MAXUINT16);
 
 typedef struct _FilterXMutableObject
 {
@@ -309,16 +318,30 @@ filterx_object_is_preserved(FilterXObject *self)
   return self->ref_cnt >= FILTERX_OBJECT_REFCOUNT_PRESERVED;
 }
 
+static inline gboolean
+filterx_object_is_stack_allocated(FilterXObject *self)
+{
+  return self->ref_cnt == FILTERX_OBJECT_REFCOUNT_STACK;
+}
+
 /* NOTE: these two macros actually require the inclusion of filterx-eval.h
  * which works in an implementation file, but not here */
 
 #define filterx_new_object(t) ((t *) filterx_eval_malloc_object(sizeof(t), sizeof(t)))
 #define filterx_new_object_with_extra(t, extra) ((t *) filterx_eval_malloc_object(sizeof(t), sizeof(t) + extra))
 
+/* TRUE if @self lives in a FilterXAllocator arena (whichever one): its memory
+ * is released with that arena, not by its reference count */
+static inline gboolean
+filterx_object_is_allocator_resident(FilterXObject *self)
+{
+  return self->allocator_id != FILTERX_ALLOCATOR_ID_HEAP;
+}
+
 static inline void
 filterx_free_object(FilterXObject *object)
 {
-  if (object->allocator_used)
+  if (filterx_object_is_allocator_resident(object))
     {
       /* allocated using the allocator, do nothing */
       return;
@@ -879,12 +902,67 @@ filterx_object_cow_fork(FilterXObject **pself)
   return filterx_object_cow_fork2(*pself, pself);
 }
 
-/* */
+/*
+ * A container's children must live where the container does, or outlive it:
+ * in the same arena, on the heap, or preserved.  Anything else dangles as
+ * soon as the child's arena is emptied while the container is still around
+ * (a context snapshot, an aggregate() group, a persisted value).  That is a
+ * contract for the code doing the store: allocate the child in the right
+ * place -- switch the allocator (filterx_eval_switch_allocator()) or copy it
+ * -- before storing it.  Nor may a child borrow its bytes from the message,
+ * see filterx_object_ref_as_child().  Checked in debug builds, at every
+ * store site.
+ */
+static inline void
+filterx_object_assert_child_storable(FilterXObject *container, FilterXObject *child)
+{
+#if SYSLOG_NG_ENABLE_DEBUG
+  FilterXObject *value = filterx_ref_unwrap_ro(child);
+  g_assert(("a container must not point at a child from another allocator" &&
+            (!filterx_object_is_allocator_resident(child) || child->allocator_id == container->allocator_id)));
+  g_assert(("a container must not point at a child's value from another allocator" &&
+            (!filterx_object_is_allocator_resident(value) || value->allocator_id == container->allocator_id)));
+  g_assert(("a container must not point at a message backed child" &&
+            !filterx_object_is_nvtable_backed(child)));
+#endif
+}
+
+/* A new reference to @child, for a container to keep.  A message backed
+ * value borrows bytes that a write to the message can move or overwrite,
+ * so a container gets an owned copy of it. */
+static inline FilterXObject *
+filterx_object_ref_as_child(FilterXObject *child)
+{
+  if (filterx_object_is_nvtable_backed(child))
+    return filterx_object_dup(child);
+  return filterx_object_ref(child);
+}
+
+/*
+ * Store @pself into a variable: prepare it for copy-on-write and hand back
+ * the (grounded) reference the variable is to keep.  A message backed value
+ * is kept as it is, the scope sync takes care of it.
+ */
 static inline FilterXObject *
 filterx_object_cow_store(FilterXObject **pself)
 {
   filterx_object_cow_prepare(pself);
   return filterx_ref_ground(filterx_object_ref(*pself));
+}
+
+/*
+ * Store @pself into @container, the object that will hold it, as
+ * filterx_object_cow_store() does, but with a copy of a message backed
+ * value, see filterx_object_ref_as_child().
+ */
+static inline FilterXObject *
+filterx_object_cow_store_child(FilterXObject *container, FilterXObject **pself)
+{
+  filterx_object_cow_prepare(pself);
+
+  FilterXObject *stored = filterx_ref_ground(filterx_object_ref_as_child(*pself));
+  filterx_object_assert_child_storable(container, stored);
+  return stored;
 }
 
 #endif

@@ -25,8 +25,15 @@
 
 #include "filterx/filterx-object.h"
 
+/*
+ * What is frozen into an environment lives as long as the environment: the
+ * literals of a configuration, or a stashed object (FilterXStashedObject).
+ * Its reference count is atomic, anyone on any thread can keep it alive,
+ * e.g.  an evaluation with filterx_eval_keep_env_alive().
+ */
 typedef struct _FilterXEnvironment
 {
+  GAtomicCounter ref_cnt;
   GPtrArray *frozen_objects;
   GHashTable *deduplicated_objects;
   GPtrArray *weak_refs;
@@ -34,8 +41,15 @@ typedef struct _FilterXEnvironment
 
 void filterx_env_dedup_object(FilterXEnvironment *self, FilterXObject **object);
 void filterx_env_freeze_object(FilterXEnvironment *self, FilterXObject **object);
-void filterx_env_move(FilterXEnvironment *target, FilterXEnvironment *source);
-void filterx_env_init(FilterXEnvironment *self);
-void filterx_env_clear(FilterXEnvironment *self);
+
+FilterXEnvironment *filterx_env_new(void);
+void filterx_env_unref(FilterXEnvironment *self);
+
+static inline FilterXEnvironment *
+filterx_env_ref(FilterXEnvironment *self)
+{
+  g_atomic_counter_inc(&self->ref_cnt);
+  return self;
+}
 
 #endif

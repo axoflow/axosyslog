@@ -161,7 +161,7 @@ _free(FilterXExpr *s)
   FilterXFunctionCacheJsonFile *self = (FilterXFunctionCacheJsonFile *) s;
 
   filterx_expr_unref(self->default_value);
-  filterx_stashed_object_unref(self->stashed_object);
+  filterx_stash_clear(&self->stashed_object);
   g_free(self->filepath);
   if (self->file_monitor)
     {
@@ -174,19 +174,30 @@ _free(FilterXExpr *s)
 gboolean
 _load_json_file_version(FilterXFunctionCacheJsonFile *self, GError **error)
 {
-  FilterXEnvironment json_env;
+  FilterXEnvironment *json_env = filterx_env_new();
   FilterXEvalContext json_reload_context;
   gboolean result = FALSE;
 
-  filterx_env_init(&json_env);
-  filterx_eval_begin_restricted_context(&json_reload_context, &json_env);
+  filterx_eval_begin_restricted_context(&json_reload_context, json_env);
   FilterXObject *json = _load_json_file(self->filepath, error);
-  filterx_eval_end_restricted_context(&json_reload_context);
 
   if (json)
-    result = filterx_stash_store(&self->stashed_object, json, &json_env);
+    {
+      msg_debug("FilterX: loaded the cached JSON file, instating the new version",
+                evt_tag_str("file_name", self->filepath));
+      result = filterx_stash_store(&self->stashed_object, json, json_env);
+    }
+  else
+    {
+      msg_debug("FilterX: loading the cached JSON file failed",
+                evt_tag_str("file_name", self->filepath));
+    }
 
-  filterx_env_clear(&json_env);
+  /* still in the restricted context: a file that failed to parse (e.g.
+   * trailing garbage after a valid value) leaves objects that were never
+   * frozen in the environment, allocated where allocations are shared */
+  filterx_env_unref(json_env);
+  filterx_eval_end_restricted_context(&json_reload_context);
   return result;
 }
 
@@ -202,6 +213,9 @@ _file_monitor_callback(const FileMonitorEvent *event, gpointer user_data)
     }
 
   main_loop_assert_main_thread();
+
+  msg_debug("FilterX: attempting to reload cached JSON file",
+            evt_tag_str("file_name", self->filepath));
 
   GError *error = NULL;
   if (!_load_json_file_version(self, &error) && error)

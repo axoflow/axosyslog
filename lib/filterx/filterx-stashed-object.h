@@ -26,50 +26,23 @@
 #include "filterx/filterx-object.h"
 #include "filterx/filterx-env.h"
 
-FILTERX_DECLARE_TYPE(stash_reference);
-
 /*
- * This object is used to thread-safely exchange a FilterXObject instance
- * under a running configuration.  For this to work, we do need an atomic
- * ref-counter in the object that we try to exchange, but FilterXObject
- * itself does not have an atomic refcount.
+ * A stash is used to thread-safely exchange a FilterXObject instance under
+ * a running configuration, e.g.  a JSON file cache_json_file() reloads.
  *
- * This wrapper is just an atomic ref count plus an object reference and we
- * use instances of this structure to provide the object reference to
- * readers (e.g.  the running configuration).
+ * The object is frozen into an environment of its own, which keeps it
+ * alive: a reader keeps the environment alive, not the object, as
+ * FilterXObject itself does not have an atomic refcount.
  *
  * The encapsulated "object" is not locked in any way and may be accessed by
- * multiple threads, so in general it needs to be "frozen", as otherwise its
- * refcounts could become corrupt.
+ * multiple threads, so it is "frozen", as otherwise its refcounts could
+ * become corrupt.
  */
-typedef struct _FilterXStashedObject
-{
-  GAtomicCounter ref_cnt;
-  FilterXEnvironment env;
-  FilterXObject *object;
-} FilterXStashedObject;
-
-static inline FilterXStashedObject *
-filterx_stashed_object_ref(FilterXStashedObject *self)
-{
-  g_atomic_counter_inc(&self->ref_cnt);
-  return self;
-}
-
-static inline void
-filterx_stashed_object_unref(FilterXStashedObject *self)
-{
-  if (self && g_atomic_counter_dec_and_test(&self->ref_cnt))
-    {
-      /* object does not need to be freed, as it was frozen, so will be
-       * freed when the environment is freed */
-
-      filterx_env_clear(&self->env);
-      g_free(self);
-    }
-}
+typedef struct _FilterXStashedObject FilterXStashedObject;
 
 FilterXObject *filterx_stash_retrieve(FilterXStashedObject **stash);
+/* consumes the @object reference, takes one of its own to @env */
 gboolean filterx_stash_store(FilterXStashedObject **stash, FilterXObject *object, FilterXEnvironment *env);
+void filterx_stash_clear(FilterXStashedObject **stash);
 
 #endif

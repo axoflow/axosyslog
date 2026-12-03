@@ -42,7 +42,9 @@
 typedef struct _FilterXScope FilterXScope;
 struct _FilterXScope
 {
-  guint16 fork_point:1, dirty:1, syncable:1;
+  /* owns_parent_and_layout: a filterx_scope_dup() result, which owns its
+   * parent scope and its layout, freed along with it */
+  guint16 fork_point:1, dirty:1, syncable:1, owns_parent_and_layout:1;
   FilterXGenCounter generation;
   LogMessage *msg;
   FilterXScope *parent_scope;
@@ -54,6 +56,12 @@ struct _FilterXScope
 };
 
 typedef gboolean (*FilterXScopeForeachFunc)(FilterXVariable *variable, gpointer user_data);
+
+/* Used by filterx_scope_dup() to detach a variable's value from anything
+ * that would not survive the duplication (e.g.  a thread specific
+ * allocator, or config reload).  Must return an independent, owned
+ * reference. */
+typedef FilterXObject *(*FilterXScopeValueSnapshotFunc)(FilterXObject *value);
 
 void filterx_scope_sync(FilterXScope *self, LogMessage **pmsg, const LogPathOptions *path_options);
 
@@ -71,6 +79,22 @@ void filterx_scope_init_instance(FilterXScope *storage, gsize storage_size, Filt
 void filterx_scope_clear(FilterXScope *self);
 FilterXScope *filterx_scope_new(FilterXScope *parent_scope, FilterXScopeVariableLayout *layout);
 void filterx_scope_free(FilterXScope *self);
+
+/* Duplicates @self into an independent copy that is safe to keep around
+ * (and hand to another thread) past the lifetime of @self, e.g. to resume
+ * evaluation later. The result is @self's own variables under @self's own
+ * layout (so every scope_var_idx the compiler assigned against @self
+ * stays valid), optionally parented onto a second scope holding a
+ * flattened snapshot of the declared floating variables visible through
+ * @self's ancestor chain (plain floating variables don't survive a scope
+ * boundary by design, see filterx_variable_is_declared()).
+ * @self has to be synced to the message first (filterx_scope_sync()):
+ * message-tied variables are left out altogether, the copy holds a
+ * copy-on-write clone of the message as it is at this point and pulls them
+ * from there on demand.  Every value is copied with @snapshot_value.
+ * Each scope in the returned chain owns its parent scope and its own
+ * FilterXScopeVariableLayout, filterx_scope_free() releases them too. */
+FilterXScope *filterx_scope_dup(FilterXScope *self, FilterXScopeValueSnapshotFunc snapshot_value);
 
 static inline void
 filterx_scope_set_dirty(FilterXScope *self)

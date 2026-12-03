@@ -23,20 +23,35 @@
 #include "filterx/filterx-error.h"
 #include "filterx/filterx-expr.h"
 #include "filterx/filterx-config.h"
+#include "filterx/filterx-stashed-object.h"
+#include "filterx/filterx-ref.h"
 #include "logpipe.h"
 #include "scratch-buffers.h"
 #include "tls-support.h"
 #include "apphook.h"
 
+#define FILTERX_EVAL_SNAPSHOT_INITIAL_AREA_SIZE 512
+
 TLS_BLOCK_START
 {
   FilterXEvalContext *eval_context;
   FilterXAllocator eval_allocator;
+  /* the weak refs and the kept environments of the root evaluations of
+   * the thread: emptied, not freed, when one ends, see
+   * _release_thread_array() */
+  GPtrArray *eval_weak_refs;
+  GPtrArray *eval_kept_envs;
 }
 TLS_BLOCK_END;
 
 #define eval_context   __tls_deref(eval_context)
 #define eval_allocator __tls_deref(eval_allocator)
+#define eval_weak_refs __tls_deref(eval_weak_refs)
+#define eval_kept_envs __tls_deref(eval_kept_envs)
+
+/* a thread array that grew past this is freed rather than emptied, so one
+ * large evaluation does not pin its memory to the thread */
+#define FILTERX_EVAL_THREAD_ARRAY_MAX_KEPT 1024
 
 #define FAILURE_INFO_PREALLOC_SIZE 16
 
@@ -357,6 +372,41 @@ exit:
   return result;
 }
 
+static GPtrArray *
+_thread_weak_refs(void)
+{
+  if (!eval_weak_refs)
+    eval_weak_refs = g_ptr_array_new_full(32, (GDestroyNotify) filterx_object_unref);
+  return eval_weak_refs;
+}
+
+static GPtrArray *
+_thread_kept_envs(void)
+{
+  if (!eval_kept_envs)
+    eval_kept_envs = g_ptr_array_new_with_free_func((GDestroyNotify) filterx_env_unref);
+  return eval_kept_envs;
+}
+
+/* Releases what a root evaluation added to a thread array: it started at
+ * @offset, which is 0 unless the root is nested into another one (the unit
+ * tests keep one standing). */
+static void
+_release_thread_array(GPtrArray **thread_array, guint offset)
+{
+  GPtrArray *array = *thread_array;
+
+  if (offset == 0 && array->len > FILTERX_EVAL_THREAD_ARRAY_MAX_KEPT)
+    {
+      *thread_array = NULL;
+      g_ptr_array_free(array, TRUE);
+    }
+  else
+    {
+      g_ptr_array_set_size(array, offset);
+    }
+}
+
 void
 filterx_eval_begin_context(FilterXEvalContext *context,
                            FilterXEvalContext *previous_context,
@@ -367,12 +417,12 @@ filterx_eval_begin_context(FilterXEvalContext *context,
 
   memset(context, 0, sizeof(*context));
   context->msg = msg;
-  context->template_eval_options = DEFAULT_TEMPLATE_EVAL_OPTIONS;
   context->scope = scope;
 
   if (previous_context)
     {
       context->weak_refs = previous_context->weak_refs;
+      context->kept_envs = previous_context->kept_envs;
       context->allocator = previous_context->allocator;
       if (filterx_scope_is_fork_point(previous_context->scope))
         {
@@ -388,7 +438,10 @@ filterx_eval_begin_context(FilterXEvalContext *context,
     }
   else
     {
-      context->weak_refs = g_ptr_array_new_full(32, (GDestroyNotify) filterx_object_unref);
+      context->weak_refs = _thread_weak_refs();
+      context->weak_refs_offset = context->weak_refs->len;
+      context->kept_envs = _thread_kept_envs();
+      context->kept_envs_offset = context->kept_envs->len;
       filterx_allocator_init(&eval_allocator);
       context->allocator = &eval_allocator;
     }
@@ -404,7 +457,7 @@ filterx_eval_end_context(FilterXEvalContext *context)
 {
   if (!context->previous_context)
     {
-      g_ptr_array_free(context->weak_refs, TRUE);
+      _release_thread_array(&eval_weak_refs, context->weak_refs_offset);
       filterx_allocator_empty(&eval_allocator);
       if (context->failure_info)
         {
@@ -424,6 +477,9 @@ filterx_eval_end_context(FilterXEvalContext *context)
   context->failure_info = NULL;
   filterx_object_unref(context->current_frame_meta);
   _clear_errors(context);
+  /* last, see filterx_eval_keep_env_alive() */
+  if (!context->previous_context)
+    _release_thread_array(&eval_kept_envs, context->kept_envs_offset);
   filterx_eval_set_context(context->previous_context);
 }
 
@@ -442,7 +498,6 @@ void
 filterx_eval_begin_restricted_context(FilterXEvalContext *context, FilterXEnvironment *env)
 {
   memset(context, 0, sizeof(*context));
-  context->template_eval_options = DEFAULT_TEMPLATE_EVAL_OPTIONS;
   context->weak_refs = env->weak_refs;
   context->eval_control_modifier = FXC_UNSET;
   context->previous_context = filterx_eval_get_context();
@@ -458,11 +513,38 @@ filterx_eval_end_restricted_context(FilterXEvalContext *context)
   filterx_eval_set_context(context->previous_context);
 }
 
+/*
+ * Keeps @env, and so whatever is frozen into it, alive for as long as the
+ * current evaluation: the environment of the configuration, or of a
+ * stashed object (filterx_stash_retrieve()).  The array is released after the
+ * weak refs, the errors and the failure info: an xref around a frozen
+ * object still touches the object on its way out.
+ *
+ * Takes a reference of its own, unless @env is the last one kept:
+ * the common case of pinning the same stash again in a row costs no
+ * atomics, and the array is not searched.  An environment kept twice is no
+ * problem otherwise, it only costs a reference.
+ *
+ * The caller has to keep @env alive during the call.
+ */
+void
+filterx_eval_keep_env_alive(FilterXEnvironment *env)
+{
+  FilterXEvalContext *context = filterx_eval_get_context();
+  /* not in a restricted context: it does not run code */
+  g_assert(context && context->kept_envs);
+
+  GPtrArray *kept_envs = context->kept_envs;
+  if (kept_envs->len && g_ptr_array_index(kept_envs, kept_envs->len - 1) == env)
+    return;
+  g_ptr_array_add(kept_envs, filterx_env_ref(env));
+}
+
 void
 filterx_eval_begin_compile(FilterXEvalContext *context, GlobalConfig *cfg)
 {
   FilterXConfig *config = filterx_config_get(cfg);
-  filterx_eval_begin_restricted_context(context, &config->global_env);
+  filterx_eval_begin_restricted_context(context, config->global_env);
 }
 
 void
@@ -483,17 +565,143 @@ filterx_eval_set_control_modifier(FilterXEvalContext *context, FilterXEvalContro
   context->eval_control_modifier = modifier;
 }
 
+/*
+ * What a snapshot holds has to stay valid regardless of which thread ends
+ * up using it, and a resumed evaluation writes through it.
+ *
+ * A preserved object is shared: a hibernated one lasts as long as the
+ * process, a frozen one as long as the environments the snapshot keeps
+ * alive, see _keep_envs_alive().  Anything else is copied, with whatever
+ * allocator the snapshot context has in effect.
+ */
+static FilterXObject *
+_snapshot_value(FilterXObject *value)
+{
+  if (!value)
+    return NULL;
+
+  if (filterx_object_is_preserved(value))
+    return filterx_object_ref(value);
+
+  /* an xref around a frozen value: the xref belongs to the live evaluation,
+   * so the snapshot gets one of its own, the frozen value is shared */
+  if (filterx_object_is_ref(value) && filterx_object_is_preserved(filterx_ref_unwrap_ro(value)))
+    return _filterx_ref_new(filterx_object_ref(filterx_ref_unwrap_ro(value)));
+
+  return filterx_object_dup(value);
+}
+
+/* Give the snapshot references of its own to the environments the
+ * evaluation keeps alive, so the frozen objects it shares stay valid across
+ * a config reload or a reload of a stashed file.  The snapshot has to be
+ * the current context: the references go there. */
+static void
+_keep_envs_alive(FilterXEvalContext *new_context, FilterXEvalContext *context)
+{
+  g_assert(filterx_eval_get_context() == new_context);
+
+  GPtrArray *kept_envs = context->kept_envs;
+  for (guint i = 0; i < kept_envs->len; i++)
+    filterx_eval_keep_env_alive(g_ptr_array_index(kept_envs, i));
+}
+
+FilterXEvalContext *
+filterx_eval_context_dup(FilterXEvalContext *context, FilterXEnvironment *config_env)
+{
+  g_assert(context == filterx_eval_get_context());
+  g_assert(config_env);
+
+  /* A snapshot is a fork that runs later, so sync first, like
+   * filterx_eval_prepare_for_fork(). */
+  g_assert(context->path_options || !log_msg_is_write_protected(context->msg));
+
+  /* The dirty flag gates filterx_scope_sync(), but an assignment does not set
+   * it: filterx_eval_exec() does, when a block returns.  A fork happens
+   * between blocks, so the flag is already set there, while a snapshot is
+   * taken in the middle of a block, whose changes are not flagged yet.
+   * Forcing it costs a walk at most: the sync only writes the variables
+   * that are assigned or hold a dirty value. */
+  filterx_scope_set_dirty(context->scope);
+  filterx_scope_sync(context->scope, &context->msg, context->path_options);
+  g_assert(context->scope->msg == context->msg);
+
+  FilterXEvalContext *new_context = g_new0(FilterXEvalContext, 1);
+
+  /* standalone context: not linked to where it was taken from */
+  new_context->weak_refs = g_ptr_array_new_full(32, (GDestroyNotify) filterx_object_unref);
+  new_context->kept_envs = g_ptr_array_new_with_free_func((GDestroyNotify) filterx_env_unref);
+  new_context->previous_context = NULL;
+
+  /* an arena of its own, it goes with the context; small to start with,
+   * as every snapshot has one */
+  new_context->private_allocator = g_new0(FilterXAllocator, 1);
+  filterx_allocator_init_ext(new_context->private_allocator, FILTERX_ALLOCATOR_ID_PRIVATE,
+                             FILTERX_EVAL_SNAPSHOT_INITIAL_AREA_SIZE);
+  new_context->allocator = new_context->private_allocator;
+  /* no env: the one of @context is borrowed, and it is only needed to
+   * freeze objects, which a running evaluation does not do */
+  new_context->eval_control_modifier = FXC_UNSET;
+  new_context->allocations_shared = FALSE;
+
+  /* the clones made below store their weak refs in the current context,
+   * which has to be the new one */
+  filterx_eval_set_context(new_context);
+
+  /* the snapshot can outlive the configuration, see the header */
+  filterx_eval_keep_env_alive(config_env);
+
+  _keep_envs_alive(new_context, context);
+  new_context->scope = filterx_scope_dup(context->scope, _snapshot_value);
+  /* borrowed, the scope holds the reference */
+  new_context->msg = new_context->scope->msg;
+  new_context->current_frame_meta = _snapshot_value(context->current_frame_meta);
+
+  filterx_eval_set_context(context);
+
+  return new_context;
+}
+
+void
+filterx_eval_context_free_dup(FilterXEvalContext *context)
+{
+  if (!context)
+    return;
+
+  filterx_scope_free(context->scope);
+
+  filterx_object_unref(context->current_frame_meta);
+  _clear_errors(context);
+  if (context->failure_info)
+    {
+      _clear_failure_info(context->failure_info);
+      g_array_free(context->failure_info, TRUE);
+    }
+  g_ptr_array_free(context->weak_refs, TRUE);
+  /* after the weak refs and the errors, see filterx_eval_keep_env_alive() */
+  g_ptr_array_free(context->kept_envs, TRUE);
+
+  /* last: everything released above may still have touched objects living
+   * in the arena (their free_fn, the parent_container links) */
+  if (context->private_allocator)
+    {
+      filterx_allocator_clear(context->private_allocator);
+      g_free(context->private_allocator);
+    }
+  g_free(context);
+}
+
 void
 filterx_eval_freeze_object(FilterXObject **object)
 {
   FilterXEvalContext *context = filterx_eval_get_context();
 
-  if (context && context->env)
-    {
-      g_assert(!(*object)->allocator_used);
-      /* only compile contexts have an env. We can only freeze objects during compile time. */
-      filterx_env_freeze_object(context->env, object);
-    }
+  /* only compile contexts have an env, so this can only be called during
+   * compile time. Without env, the object is silently never frozen (nor
+   * tracked anywhere else), which just leaks it -- so this is a hard
+   * requirement, not a soft/optional one. */
+  g_assert(context && context->env);
+  g_assert(!filterx_object_is_allocator_resident(*object));
+  filterx_env_freeze_object(context->env, object);
 }
 
 void
@@ -561,19 +769,21 @@ filterx_format_eval_result(FilterXEvalResult result)
 }
 
 static void
-_deinit_tls_allocator(gpointer user_data)
+_deinit_tls(gpointer user_data)
 {
+  g_clear_pointer(&eval_weak_refs, g_ptr_array_unref);
+  g_clear_pointer(&eval_kept_envs, g_ptr_array_unref);
   filterx_allocator_clear(&eval_allocator);
 }
 
 void
 filterx_eval_global_init(void)
 {
-  register_application_thread_deinit_hook(_deinit_tls_allocator, NULL);
+  register_application_thread_deinit_hook(_deinit_tls, NULL);
 }
 
 void
 filterx_eval_global_deinit(void)
 {
-  filterx_allocator_clear(&eval_allocator);
+  _deinit_tls(NULL);
 }

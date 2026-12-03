@@ -28,6 +28,7 @@
 #include "filterx/filterx-object.h"
 #include "filterx/filterx-allocator.h"
 #include "filterx/filterx-env.h"
+#include "filterx/filterx-stashed-object.h"
 #include "template/eval.h"
 
 #define FILTERX_CONTEXT_ERROR_STACK_SIZE (32)
@@ -70,9 +71,20 @@ struct _FilterXEvalContext
   FilterXError errors[FILTERX_CONTEXT_ERROR_STACK_SIZE];
   gint error_count;
   FilterXObject *current_frame_meta;
-  LogTemplateEvalOptions template_eval_options;
+  /* a root evaluation adds to the array of its thread, from
+   * weak_refs_offset on, and releases that part when it ends */
   GPtrArray *weak_refs;
+  /* the environments kept alive for this evaluation, see
+   * filterx_eval_keep_env_alive(): a root evaluation adds to the array of
+   * its thread from kept_envs_offset on, a snapshot has one of its own.
+   * NULL in a restricted context, which only builds an environment and
+   * never runs code that would keep one alive. */
+  GPtrArray *kept_envs;
+  gint kept_envs_offset;
   FilterXAllocator *allocator;
+  /* an arena owned by this context (a snapshot, see
+   * filterx_eval_context_dup()), released along with it */
+  FilterXAllocator *private_allocator;
   FilterXAllocatorPosition allocator_position;
   FilterXEvalControl eval_control_modifier;
   FilterXEvalContext *previous_context;
@@ -91,6 +103,7 @@ void filterx_eval_push_falsy_error(const gchar *message, FilterXObject *object);
 void filterx_eval_push_error_static_info(const gchar *message, const gchar *info);
 void filterx_eval_push_error_info_printf(const gchar *message, const gchar *fmt, ...) G_GNUC_PRINTF(2, 3);
 void filterx_eval_set_context(FilterXEvalContext *context);
+void filterx_eval_keep_env_alive(FilterXEnvironment *env);
 FilterXEvalResult filterx_eval_exec(FilterXEvalContext *context, FilterXExpr *expr, FilterXJITExecFunc jit_exec);
 const gchar *filterx_eval_get_last_error(void);
 const gchar *filterx_eval_get_error(gint index);
@@ -112,6 +125,38 @@ void filterx_eval_end_restricted_context(FilterXEvalContext *context);
 void filterx_eval_begin_compile(FilterXEvalContext *context, GlobalConfig *cfg);
 void filterx_eval_end_compile(FilterXEvalContext *context);
 void filterx_eval_freeze_object(FilterXObject **object);
+
+/*
+ * filterx_eval_context_dup():
+ *
+ * Takes a full, self contained snapshot of @context: its scope (and the
+ * scope's entire parent chain) with all of its variables/values, and
+ * current_frame_meta.  Every value is copied into the snapshot, except a
+ * preserved one, which is shared: a hibernated one lasts as long as the
+ * process, a frozen one as long as the environments the snapshot keeps
+ * alive.
+ *
+ * The result is a heap allocated, standalone FilterXEvalContext with no
+ * previous_context and an arena of its own.  So it can be kept around
+ * and used to resume evaluation later, potentially on a different
+ * thread, long after @context (and the thread specific allocator/stack
+ * storage it may be using) has gone away.
+ *
+ * @context must be the context that is currently active in this thread
+ * (i.e.  filterx_eval_get_context() == context): it is set back as the
+ * active context on return.
+ *
+ * @config_env is the environment of the configuration @context runs under
+ * (FilterXConfig.global_env), which holds its frozen literals: the
+ * snapshot keeps it alive, as it can outlive the configuration.  The
+ * caller keeps the pointer, e.g.  from the init of the FilterX function
+ * taking the snapshot.  It is mandatory.
+ *
+ * The returned context must eventually be released with
+ * filterx_eval_context_free_dup().
+ */
+FilterXEvalContext *filterx_eval_context_dup(FilterXEvalContext *context, FilterXEnvironment *config_env);
+void filterx_eval_context_free_dup(FilterXEvalContext *context);
 
 FilterXEvalControl filterx_eval_get_control_modifier(FilterXEvalContext *context);
 void filterx_eval_set_control_modifier(FilterXEvalContext *context, FilterXEvalControl modifier);
@@ -223,31 +268,99 @@ filterx_eval_malloc_object(gsize object_size, gsize alloc_size)
   else
     {
       result = (FilterXObject *) filterx_allocator_malloc(context->allocator, alloc_size, object_size);
-      result->allocator_used = TRUE;
+      result->allocator_id = context->allocator->id;
     }
   result->early_allocation = filterx_eval_context_allocations_are_shared(context);
 
   return result;
 }
 
+/* what filterx_eval_switch_allocator() saves: opaque, only good for
+ * filterx_eval_restore_allocator() */
+typedef gpointer FilterXAllocatorState;
+
+static inline void
+filterx_eval_switch_allocator(FilterXAllocator *new_allocator, FilterXAllocatorState *saved_state)
+{
+  FilterXEvalContext *context = filterx_eval_get_context();
+
+  /* no context, no allocator: nothing to switch away from */
+  if (!context)
+    {
+      *saved_state = NULL;
+      return;
+    }
+  *saved_state = context->allocator;
+  context->allocator = new_allocator;
+}
+
+/* the id an object of @alloc_size allocated right now would carry:
+ * FILTERX_ALLOCATOR_ID_HEAP if there is no allocator to allocate from, or if
+ * the allocation is too large for it, see filterx_eval_malloc_object() */
+static inline guint16
+filterx_eval_current_allocator_id(gsize alloc_size)
+{
+  FilterXEvalContext *context = filterx_eval_get_context();
+
+  if (!context || !context->allocator || !filterx_allocator_alloc_size_supported(context->allocator, alloc_size))
+    return FILTERX_ALLOCATOR_ID_HEAP;
+  return context->allocator->id;
+}
+
+static inline void
+filterx_eval_disable_allocator(FilterXAllocatorState *saved_state)
+{
+  filterx_eval_switch_allocator(NULL, saved_state);
+}
+
+static inline void
+filterx_eval_restore_allocator(FilterXAllocatorState *saved_state)
+{
+  FilterXEvalContext *context = filterx_eval_get_context();
+
+  if (context)
+    context->allocator = (FilterXAllocator *) *saved_state;
+  *saved_state = NULL;
+}
+
 /* unplug this object from the current context, and guarantee it remains
  * available past the end of the scope, at least until the returned
- * reference is dropped using filterx_object_unref(). */
+ * reference is dropped using filterx_object_unref().  A copy is made on
+ * the heap, whatever allocator is in effect: it has to outlive the arenas. */
+static inline FilterXObject *
+filterx_eval_retain_dup(FilterXObject *object)
+{
+  if (!object || filterx_object_is_preserved(object))
+    return filterx_object_ref(object);
+
+  if (filterx_object_is_allocator_resident(object))
+    {
+      FilterXAllocatorState allocator_state;
+
+      filterx_eval_disable_allocator(&allocator_state);
+      FilterXObject *copy = filterx_object_dup(object);
+      filterx_eval_restore_allocator(&allocator_state);
+      return copy;
+    }
+
+#if SYSLOG_NG_ENABLE_DEBUG
+
+  /* filterx_object_ref() clones a stack object: a caller handing one here
+   * skipped the reference it owes */
+  g_assert(("retaining a stack allocated object; take a reference first" &&
+            !filterx_object_is_stack_allocated(object)));
+#endif
+
+  return filterx_object_ref(object);
+}
+
 static inline void
 filterx_eval_retain_object(FilterXObject **pobject)
 {
   FilterXObject *object = *pobject;
-  if (!object || filterx_object_is_preserved(object) || !object->allocator_used)
-    return;
 
-  FilterXEvalContext *context = filterx_eval_get_context();
-  FilterXAllocator *saved_allocator = context->allocator;
-
-  /* NOTE: dup the object with a NULL allocator means we will allocate it from the heap */
-  context->allocator = NULL;
-  *pobject = filterx_object_dup(object);
+  *pobject = filterx_eval_retain_dup(object);
   filterx_object_unref(object);
-  context->allocator = saved_allocator;
 }
 
 void filterx_eval_global_init(void);

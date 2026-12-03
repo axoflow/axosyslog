@@ -34,7 +34,29 @@ typedef struct _FilterXScopeVariableLayout
 
 FilterXScopeVariableLayout *filterx_scope_variable_layout_new(FilterXExpr *root);
 FilterXScopeVariableLayout *filterx_scope_variable_layout_new_from_handles(FilterXVariableHandle *handles, gsize size);
-gint filterx_scope_variable_layout_get_index(FilterXScopeVariableLayout *self, FilterXVariableHandle handle);
 void filterx_scope_variable_layout_free(FilterXScopeVariableLayout *self);
+
+/* the index of @handle in @self, -1 if it has none; inline, as the scope
+ * looks a variable up in the layout of every ancestor it walks */
+static inline gint
+filterx_scope_variable_layout_get_index(FilterXScopeVariableLayout *self, FilterXVariableHandle handle)
+{
+  gint l = 0, h = (gint) self->num_variables - 1;
+
+  while (l <= h)
+    {
+      gint m = (l + h) >> 1;
+      FilterXVariableHandle mv = self->handles[m];
+
+      if (mv == handle)
+        return m;
+      else if (mv > handle)
+        h = m - 1;
+      else
+        l = m + 1;
+    }
+
+  return -1;
+}
 
 #endif

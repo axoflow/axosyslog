@@ -39,6 +39,7 @@
 #include "filterx/filterx-expr.h"
 #include "filterx/filterx-eval.h"
 #include "filterx/filterx-scope.h"
+#include "fuzz-literal.h"
 
 typedef FilterXExpr *(*FunctionCtor)(FilterXFunctionArgs *args, GError **error);
 
@@ -55,7 +56,7 @@ LLVMFuzzerInitialize(int *argc, char ***argv)
 static FilterXFunctionArg *
 _string_arg(const gchar *name, const gchar *value, gssize value_len)
 {
-  return filterx_function_arg_new(name, filterx_literal_new(filterx_string_new(value, value_len)));
+  return filterx_function_arg_new(name, fuzz_string_literal_new(value, value_len));
 }
 
 /* Consumes args_list, also on failure. */
@@ -86,6 +87,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
   LogMessage *msg = log_msg_new_empty();
   FilterXScope *scope = filterx_scope_new(NULL, NULL);
   FilterXEvalContext context;
+  fuzz_literals_begin();
   filterx_eval_begin_context(&context, NULL, scope, msg);
 
   /* Config 1: whole input, default separators. */
@@ -118,6 +120,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
   filterx_scope_free(scope);
   filterx_eval_clear_errors();
   filterx_eval_end_context(&context);
+  fuzz_literals_end();
   log_msg_unref(msg);
 
   scratch_buffers_explicit_gc();   /* keep the per-thread scratch pool bounded across iterations */
