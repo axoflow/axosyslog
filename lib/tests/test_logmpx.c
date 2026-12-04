@@ -745,6 +745,16 @@ _add_mpx(ForkTestGraph *graph, LogPipe *first_branch, LogPipe *second_branch)
   return (LogMultiplexer *) _add_pipe(graph, &mpx->super, 0, NULL);
 }
 
+/* a destination reference: a single branch, and the rest of the path */
+static LogMultiplexer *
+_add_reference_mpx(ForkTestGraph *graph, LogPipe *branch, LogPipe *pipe_next)
+{
+  LogMultiplexer *mpx = log_multiplexer_new(NULL);
+
+  log_multiplexer_add_next_hop(mpx, branch);
+  return (LogMultiplexer *) _add_pipe(graph, &mpx->super, 0, pipe_next);
+}
+
 static void
 _fork_test_graph_run(ForkTestGraph *graph, LogPipe *head)
 {
@@ -912,6 +922,42 @@ Test(logmpx, filterx_fork_of_an_outer_junction_on_the_same_scope_outlives_the_en
   cr_assert(filterx_scope_is_fork_point(graph.scope));
   filterx_scope_unmark_fork_point(graph.scope);
   cr_assert_not(filterx_scope_is_fork_point(graph.scope));
+  _fork_test_graph_free(&graph);
+}
+
+Test(logmpx, filterx_fork_of_a_reference_keeps_the_state_for_the_rest_of_the_path)
+{
+  /* log { destination(d); }; after */
+  ForkTestGraph graph;
+  _fork_test_graph_init(&graph);
+
+  ForkProbePipe *after = _add_probe(&graph, 0, FALSE, NULL);
+  LogPipe *junction_end = _add_junction_end(&graph, &after->super);
+  ForkProbePipe *destination = _add_probe(&graph, 0, FALSE, NULL);
+  LogMultiplexer *mpx = _add_reference_mpx(&graph, &destination->super, junction_end);
+
+  _fork_test_graph_run(&graph, &mpx->super);
+
+  assert_fork_points(destination, TRUE);
+  assert_fork_points(after, FALSE);
+  cr_assert_not(filterx_scope_is_fork_point(graph.scope));
+  _fork_test_graph_free(&graph);
+}
+
+Test(logmpx, filterx_state_is_not_forked_for_a_rest_of_the_path_that_only_ends_junctions)
+{
+  /* log { destination(d); }; at the end of the path */
+  ForkTestGraph graph;
+  _fork_test_graph_init(&graph);
+
+  LogPipe *outer_end = _add_junction_end(&graph, NULL);
+  LogPipe *inner_end = _add_junction_end(&graph, outer_end);
+  ForkProbePipe *destination = _add_probe(&graph, 0, FALSE, NULL);
+  LogMultiplexer *mpx = _add_reference_mpx(&graph, &destination->super, inner_end);
+
+  _fork_test_graph_run(&graph, &mpx->super);
+
+  assert_fork_points(destination, FALSE);
   _fork_test_graph_free(&graph);
 }
 
