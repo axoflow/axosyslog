@@ -1,8 +1,12 @@
 #!/bin/bash
 #
 # Reports of the callgrind CI job (devshell.yml), from the results that
-# dbld/callgrind-filterx left under $CALLGRIND_BUILD_DIR (dbld/build by
-# default) for the "base" and "pr" profiles.
+# dbld/callgrind-filterx and dbld/callgrind-routing left under
+# $CALLGRIND_BUILD_DIR (dbld/build by default) for the "base" and "pr"
+# profiles.
+#
+#   callgrind-report.sh summary
+#       Prints the routing table as markdown, for the job summary.
 #
 #   callgrind-report.sh comment BASE_HEAD PR_HEAD OUTPUT
 #       Writes the PR comment to OUTPUT as {"body": ...}, or leaves OUTPUT
@@ -21,8 +25,25 @@ pct() {
 	awk -v b="$1" -v p="$2" 'BEGIN { if (b > 0) printf "%+.2f", (p - b) / b * 100; else printf "n/a" }'
 }
 
+# routing_value PROFILE KEY
+routing_value() {
+	sed -n "s/^$2=//p" "${BUILD_DIR}/callgrind-routing/$1/results.txt" 2>/dev/null
+}
+
 extract_ir() {
 	grep -m1 'PROGRAM TOTALS' "$1" | grep -oE '[0-9,]+' | head -1 | tr -d ','
+}
+
+summary() {
+	echo "#### Routing per-message cost (callgrind)"
+	echo
+	echo "4 connections, $(routing_value pr messages) messages in total, tcp() to file(\"/dev/null\"). Cycles are estimated from the cache simulation."
+	echo
+	echo "| | Ir/msg (base) | Ir/msg (PR) | cycles/msg (base) | cycles/msg (PR) |"
+	echo "| --- | --- | --- | --- | --- |"
+	for side in input output total; do
+		echo "| ${side} | $(routing_value base ${side}_ir_per_msg) | $(routing_value pr ${side}_ir_per_msg) | $(routing_value base ${side}_cycles_per_msg) | $(routing_value pr ${side}_cycles_per_msg) |"
+	done
 }
 
 # filterx section: only for PRs that change filterx code, sets FILTERX_SECTION
@@ -92,12 +113,15 @@ comment() {
 }
 
 case "$1" in
+	summary)
+		summary
+		;;
 	comment)
 		[[ $# -eq 4 ]] || { echo "Usage: $0 comment BASE_HEAD PR_HEAD OUTPUT" >&2; exit 1; }
 		comment "$2" "$3" "$4"
 		;;
 	*)
-		echo "Usage: $0 comment BASE_HEAD PR_HEAD OUTPUT" >&2
+		echo "Usage: $0 summary | comment BASE_HEAD PR_HEAD OUTPUT" >&2
 		exit 1
 		;;
 esac

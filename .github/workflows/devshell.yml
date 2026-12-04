@@ -303,6 +303,10 @@ jobs:
         run: |
           cat dbld/build/callgrind-filterx/pr/callgrind_annotate.txt
 
+      - name: callgrind routing (PR)
+        run: |
+          dbld/rules callgrind-routing CALLGRIND_PROFILE=pr
+
       - name: Build the binaries (BASE)
         id: build_base
         continue-on-error: true
@@ -324,6 +328,15 @@ jobs:
             mv dbld/build/callgrind/base dbld/build/callgrind-filterx/base
           fi
 
+      - name: callgrind routing (BASE)
+        if: steps.build_base.outcome == 'success'
+        run: |
+          if [ -x dbld/callgrind-routing ]; then
+            dbld/rules callgrind-routing CALLGRIND_PROFILE=base
+          else
+            echo "::notice::The base commit has no routing callgrind test"
+          fi
+
       - name: Restore the PR checkout
         env:
           PR_HEAD: ${{ steps.commits.outputs.PR_HEAD }}
@@ -331,11 +344,18 @@ jobs:
           # the reports below run callgrind-report.sh from the PR
           git checkout ${PR_HEAD}
 
+      - name: callgrind routing summary
+        run: |
+          .github/workflows/callgrind-report.sh summary | tee -a "${GITHUB_STEP_SUMMARY}"
+
       - name: "Artifact: callgrind_annotate.txt"
         uses: actions/upload-artifact@v7.0.1
         with:
           name: callgrind_annotate.txt
-          path: dbld/build/callgrind-filterx/*/callgrind_annotate.txt
+          path: |
+            dbld/build/callgrind-filterx/*/callgrind_annotate.txt
+            dbld/build/callgrind-routing/*/callgrind_annotate.txt
+            dbld/build/callgrind-routing/*/results.txt
 
       - name: Generate callgrind diff comment
         if: github.event_name == 'pull_request'
