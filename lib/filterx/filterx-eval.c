@@ -32,9 +32,10 @@
 
 #define FILTERX_EVAL_SNAPSHOT_INITIAL_AREA_SIZE 512
 
+TLS_BLOCK_DEFINE(filterx_eval);
+
 TLS_BLOCK_START
 {
-  FilterXEvalContext *eval_context;
   FilterXAllocator eval_allocator;
   /* the weak refs and the kept environments of the root evaluations of
    * the thread: emptied, not freed, when one ends, see
@@ -44,7 +45,7 @@ TLS_BLOCK_START
 }
 TLS_BLOCK_END;
 
-#define eval_context   __tls_deref(eval_context)
+#define eval_context   __tls_deref_named(filterx_eval, context)
 #define eval_allocator __tls_deref(eval_allocator)
 #define eval_weak_refs __tls_deref(eval_weak_refs)
 #define eval_kept_envs __tls_deref(eval_kept_envs)
@@ -56,7 +57,7 @@ TLS_BLOCK_END;
 #define FAILURE_INFO_PREALLOC_SIZE 16
 
 FilterXEvalContext *
-filterx_eval_get_context(void)
+filterx_eval_get_context_func(void)
 {
   return eval_context;
 }
@@ -70,7 +71,7 @@ filterx_eval_get_scope(void)
 }
 
 void
-filterx_eval_set_context(FilterXEvalContext *context)
+filterx_eval_set_context_func(FilterXEvalContext *context)
 {
   eval_context = context;
 }
