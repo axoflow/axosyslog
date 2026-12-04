@@ -429,7 +429,6 @@ snmpdest_worker_insert(LogThreadedDestDriver *s, LogMessage *msg)
         {
           msg_warning("SNMP: error adding variable",
                       evt_tag_str("value", fs->str));
-          log_msg_unref(msg);
           g_string_free(fs, TRUE);
           snmp_free_pdu(pdu);
           return LTR_ERROR;
