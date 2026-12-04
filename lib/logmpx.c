@@ -163,12 +163,6 @@ log_multiplexer_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_op
               else if (delivery_outcome == LOG_PATH_DELIVERY_ACCEPTED)
                 log_path_options_mark_accepted(path_options);
             }
-          else if (!self->delivery_propagation && matched)
-            {
-              /* dispatching to destinations (mpx(destination-reference) or
-               * mpx(destination-junction)): one accepted the message */
-              log_path_options_mark_accepted(path_options);
-            }
 
           if (matched)
             {
@@ -241,27 +235,31 @@ log_multiplexer_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_op
         log_path_options_mark_unmatched(path_options);
       log_pipe_forward_msg(s, msg, path_options);
     }
-  else if (G_UNLIKELY(log_path_options_may_reject(path_options)))
+  else if (G_UNLIKELY(log_path_options_may_reject(path_options) &&
+                      (!delivered || *path_options->delivery == LOG_PATH_DELIVERY_REJECTED)))
     {
-      /* case 3) with failover mode: the message was rejected downstream,
-       * and no destination on this alternative accepted it so far (if one
-       * of ours did, we marked the delivery accepted above).  We
-       * need to trigger a failover to the next alternative in our parent
-       * junction where flags(destination-failover) was specified.  We
-       * should not deliver the same message along pipe_next, we
-       * essentially need to drop it just like a failing filter.
+      /* case 3) with failover mode: a destination rejected the message, or
+       * filtered it out, and no destination on this alternative accepted
+       * it so far (an accepting driver marks the delivery accepted
+       * itself).  We need to trigger a failover to the next alternative in
+       * our parent junction where flags(destination-failover) was
+       * specified: record the rejection there, but leave "matched" alone,
+       * as it may point outside the alternative.  We should not deliver
+       * the same message along pipe_next, we drop it instead.
        *
        * If a destination did accept the message (here or earlier on the
        * path), the rest of the path executes normally: the destinations
        * chained after it can't reject the message anymore, thus they
        * can't trigger a failover in the parent.
        */
-      log_path_options_mark_unmatched(path_options);
+      log_path_options_mark_rejected(path_options);
       log_msg_drop(msg, path_options, AT_PROCESSED);
     }
   else
     {
-      /* case 3) without failover mode, or with the failover decided */
+      /* case 3) without failover mode, with the failover decided, or a
+       * destination that matched without reaching a driver (e.g. an empty
+       * one): it decided nothing, the message continues along the path */
       log_pipe_forward_msg(s, msg, path_options);
     }
 }
