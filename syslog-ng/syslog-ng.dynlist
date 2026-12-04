@@ -1,0 +1,8 @@
+/*
+ * Symbols the syslog-ng executable exports in addition to the default ones,
+ * for libraries loaded into it.  malloc_conf: default jemalloc options, see
+ * main.c.
+ */
+{
+  malloc_conf;
+};
