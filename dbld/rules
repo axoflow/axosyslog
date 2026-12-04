@@ -287,6 +287,9 @@ callgrind-filterx: callgrind-filterx-$(DEFAULT_IMAGE)
 callgrind-filterx-%: setup
 	$(DOCKER) run $(DOCKER_RUN_ARGS) --rm -i  ${CONTAINER_REGISTRY}/axosyslog-dbld-$(DEFAULT_IMAGE) /dbld/callgrind-filterx "$(CALLGRIND_PROFILE)" "$(CALLGRIND_CONFIG)" "$(CALLGRIND_SAMPLES)" "$(DBLD_DIR)"
 
+callgrind-routing: setup
+	$(DOCKER) run $(DOCKER_RUN_ARGS) --rm -i  ${CONTAINER_REGISTRY}/axosyslog-dbld-$(DEFAULT_IMAGE) /dbld/callgrind-routing "$(CALLGRIND_PROFILE)" "$(DBLD_DIR)"
+
 root-login: root-login-$(DEFAULT_IMAGE)
 root-login-%: EXEC_COMMAND=/dbld/shell $(if $(SHELL_COMMAND),"$(SHELL_COMMAND)",bash)
 root-login-%: exec-%

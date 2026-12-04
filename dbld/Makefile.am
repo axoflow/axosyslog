@@ -18,6 +18,8 @@ EXTRA_DIST += \
 	dbld/callgrind-filterx-samples.log \
 	dbld/callgrind-filterx.conf \
 	dbld/callgrind-functions.sh \
+	dbld/callgrind-routing \
+	dbld/callgrind-routing.conf \
 	dbld/make \
 	dbld/build.manifest	\
 	dbld/packages.manifest \
