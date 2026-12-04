@@ -250,6 +250,11 @@ struct _LogPathOptions
   const LogPathOptions *lpo_parent_junction;
   FilterXEvalContext *filterx_context;
   LogPathDelivery *delivery;
+
+  /* filterx_fork: the filterx fork of the junction, set if this message
+   * travels on a final branch of it.  The fork ends where the junction is
+   * decided, see log_path_options_pop_conditional(). */
+  FilterXFork *filterx_fork;
 };
 
 typedef enum
@@ -260,8 +265,8 @@ typedef enum
 
 typedef gboolean (*LogPathWalkFunc)(LogPipe *from, LogPathConnectionType type, LogPipe *to, gpointer user_data);
 
-#define LOG_PATH_OPTIONS_INIT { TRUE, FALSE, NULL, NULL, NULL, NULL }
-#define LOG_PATH_OPTIONS_INIT_NOACK { FALSE, FALSE, NULL, NULL, NULL, NULL }
+#define LOG_PATH_OPTIONS_INIT { TRUE, FALSE, NULL, NULL, NULL, NULL, NULL }
+#define LOG_PATH_OPTIONS_INIT_NOACK { FALSE, FALSE, NULL, NULL, NULL, NULL, NULL }
 
 /*
  * Embed a step in our LogPathOptions chain.
@@ -329,18 +334,28 @@ log_path_options_push_junction(LogPathOptions *local_path_options,
   *local_path_options = *lpo_parent_junction;
   local_path_options->matched = matched;
   local_path_options->lpo_parent_junction = lpo_parent_junction;
+  local_path_options->filterx_fork = NULL;
 }
 
 /* Part of the junction related state needs to be "popped" once the
  * conditional decision is concluded.  This happens in the `if (filter)`
  * form, once the filter is evaluated, or at the end of the junction.  This
  * basically resets the "matched" pointer to that of the parent junction.
+ *
+ * A final branch that gets here decides the junction: the junction tries
+ * no other branch, so the filterx fork of the junction ends.
  */
 static inline void
 log_path_options_pop_conditional(LogPathOptions *local_path_options)
 {
   if (local_path_options->lpo_parent_junction)
     local_path_options->matched = local_path_options->lpo_parent_junction->matched;
+
+  if (local_path_options->filterx_fork)
+    {
+      filterx_eval_end_fork(local_path_options->filterx_fork);
+      local_path_options->filterx_fork = NULL;
+    }
 }
 
 /*
@@ -362,7 +377,10 @@ log_path_options_pop_junction(LogPathOptions *local_path_options)
   log_path_options_pop_conditional(local_path_options);
 
   if (local_path_options->lpo_parent_junction)
-    local_path_options->lpo_parent_junction = local_path_options->lpo_parent_junction->lpo_parent_junction;
+    {
+      local_path_options->filterx_fork = local_path_options->lpo_parent_junction->filterx_fork;
+      local_path_options->lpo_parent_junction = local_path_options->lpo_parent_junction->lpo_parent_junction;
+    }
 }
 
 typedef struct _LogPipeOptions LogPipeOptions;
