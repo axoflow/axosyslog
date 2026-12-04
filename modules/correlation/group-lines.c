@@ -67,9 +67,10 @@ group_lines_context_free(CorrelationContext *s)
 {
   GroupLinesContext *self = (GroupLinesContext *) s;
 
+  /* calls clear(), which still uses line_buffer */
+  correlation_context_free_method(&self->super);
   multi_line_logic_free(self->multi_line);
   g_string_free(self->line_buffer, TRUE);
-  correlation_context_free_method(&self->super);
 }
 
 GroupLinesContext *
