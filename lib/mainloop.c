@@ -48,6 +48,7 @@
 #include "healthcheck/healthcheck-control.h"
 #include "signal-handler.h"
 #include "file-monitor.h"
+#include "compat/valgrind.h"
 
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -867,6 +868,8 @@ main_loop_run(MainLoop *self)
       debugger_start(self, self->current_configuration);
     }
   app_running();
+  if (valgrind_get_instrumentation_mode() == VALGRIND_INSTRUMENTATION_RUNNING)
+    valgrind_start_instrumentation();
   iv_main();
   service_management_publish_status("Shutting down...");
 }
