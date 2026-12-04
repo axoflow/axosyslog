@@ -27,6 +27,7 @@
 #include "filterx/object-string.h"
 #include "filterx/object-primitive.h"
 #include "filterx/object-dict.h"
+#include "filterx/filterx-config.h"
 #include "filterx/json-repr.h"
 #include "scratch-buffers.h"
 #include "apphook.h"
@@ -280,6 +281,62 @@ Test(filterx_cow, test_filterx_cow_write_through_floating_ref_lands_in_its_own_i
   filterx_object_unref(zero);
   filterx_object_unref(r_comma);
   filterx_object_unref(r);
+}
+
+static const gchar *
+_string_attr(FilterXObject *dict, const gchar *attr)
+{
+  FilterXObject *value = filterx_object_getattr(dict, _attr_string(attr));
+  cr_assert(not(zero(ptr, value)));
+  gsize len;
+  const gchar *str = filterx_string_get_value_ref(value, &len);
+  filterx_object_unref(value);
+  return str;
+}
+
+Test(filterx_cow, test_filterx_cow_frozen_value_keeps_its_fx_ref_cnt_and_is_copied_on_write)
+{
+  FilterXObject *literal = filterx_object_from_json("{\"a\":\"a\",\"c\":{\"ca\":\"ca\"}}", -1, NULL);
+  filterx_config_freeze_object(configuration, &literal);
+
+  FilterXObject *value = filterx_ref_unwrap_ro(literal);
+  cr_assert(filterx_object_is_preserved(value));
+  GAtomicCounter *fx_ref_cnt = &((FilterXMutableObject *) value)->fx_ref_cnt;
+  gint fx_ref_cnt_before = g_atomic_counter_get(fx_ref_cnt);
+
+  /* what evaluating a mutable literal does: a new xref to the frozen value,
+   * which leaves its fx_ref_cnt alone */
+  FilterXObject *copy = filterx_object_cow_fork2(filterx_object_ref(literal), NULL);
+  cr_assert(ne(ptr, copy, literal));
+  cr_assert(eq(ptr, filterx_ref_unwrap_ro(copy), value));
+  cr_assert(eq(int, g_atomic_counter_get(fx_ref_cnt), fx_ref_cnt_before));
+
+  /* a write through it copies the frozen value all the same */
+  FilterXObject *new_value = _value_string("changed");
+  cr_assert(filterx_object_setattr(copy, _attr_string("a"), &new_value));
+  filterx_object_unref(new_value);
+  cr_assert(ne(ptr, filterx_ref_unwrap_ro(copy), value));
+
+  /* and so does a write into a child of the frozen value */
+  FilterXObject *c = filterx_object_getattr(copy, _attr_string("c"));
+  new_value = _value_string("changed");
+  cr_assert(filterx_object_setattr(c, _attr_string("ca"), &new_value));
+  filterx_object_unref(new_value);
+  filterx_object_unref(c);
+
+  cr_assert(eq(str, (gchar *) _string_attr(copy, "a"), "changed"));
+  FilterXObject *copy_c = filterx_object_getattr(copy, _attr_string("c"));
+  cr_assert(eq(str, (gchar *) _string_attr(copy_c, "ca"), "changed"));
+  filterx_object_unref(copy_c);
+
+  /* the literal is intact */
+  cr_assert(eq(str, (gchar *) _string_attr(literal, "a"), "a"));
+  FilterXObject *literal_c = filterx_object_getattr(literal, _attr_string("c"));
+  cr_assert(eq(str, (gchar *) _string_attr(literal_c, "ca"), "ca"));
+  filterx_object_unref(literal_c);
+
+  filterx_object_unref(copy);
+  cr_assert(eq(int, g_atomic_counter_get(fx_ref_cnt), fx_ref_cnt_before));
 }
 
 static void

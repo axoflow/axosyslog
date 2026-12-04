@@ -288,25 +288,56 @@ _filterx_ref_clone(FilterXObject *s)
   return _filterx_ref_new(filterx_object_ref(self->value));
 }
 
-static GAtomicCounter *
-_get_fx_ref_cnt(FilterXRef *self)
+/*
+ * fx_ref_cnt of a frozen value
+ * ----------------------------
+ * A frozen value (a literal of the configuration, a cache_json_file()
+ * version, or a child of one) is reachable from every thread that evaluates
+ * the configuration.  Counting its xrefs would make all of those threads
+ * write the same cache line, and the count is not needed either: a frozen
+ * value is always shared, a write through any of its xrefs has to copy it.
+ * So its fx_ref_cnt is left alone, and it always reads as shared.
+ *
+ * A value is frozen when the configuration is initialized and stays frozen
+ * until it is torn down, so an xref skips both its increment and its
+ * decrement, or neither.
+ */
+static inline void
+_fx_ref_cnt_inc(FilterXObject *value)
 {
-  return &((FilterXMutableObject *) self->value)->fx_ref_cnt;
+  if (filterx_object_is_preserved(value))
+    return;
+  g_atomic_counter_inc(&((FilterXMutableObject *) value)->fx_ref_cnt);
+}
+
+static inline void
+_fx_ref_cnt_dec(FilterXObject *value)
+{
+  if (filterx_object_is_preserved(value))
+    return;
+  g_atomic_counter_dec_and_test(&((FilterXMutableObject *) value)->fx_ref_cnt);
+}
+
+static inline gboolean
+_fx_ref_cnt_is_shared(FilterXObject *value)
+{
+  return filterx_object_is_preserved(value) ||
+         g_atomic_counter_get(&((FilterXMutableObject *) value)->fx_ref_cnt) > 1;
 }
 
 static inline void
 _filterx_ref_clone_value_if_shared(FilterXRef *self, FilterXRef *child_of_interest)
 {
-  if (g_atomic_counter_get(_get_fx_ref_cnt(self)) <= 1)
+  if (!_fx_ref_cnt_is_shared(self->value))
     return;
 
   FilterXObject *cloned = filterx_object_clone_container(self->value, &self->super, &child_of_interest->super, FALSE);
 
-  g_atomic_counter_dec_and_test(_get_fx_ref_cnt(self));
+  _fx_ref_cnt_dec(self->value);
   filterx_object_unref(self->value);
 
   self->value = cloned;
-  g_atomic_counter_inc(_get_fx_ref_cnt(self));
+  _fx_ref_cnt_inc(self->value);
 }
 
 gboolean
@@ -374,7 +405,7 @@ _filterx_ref_free(FilterXObject *s)
 {
   FilterXRef *self = (FilterXRef *) s;
 
-  g_atomic_counter_dec_and_test(_get_fx_ref_cnt(self));
+  _fx_ref_cnt_dec(self->value);
   filterx_object_unref(self->value);
 
   filterx_object_free_method(s);
@@ -461,7 +492,7 @@ _filterx_ref_replace_shared_xref_with_a_shadow(FilterXObject *s, FilterXObject *
   FilterXRef *container = (FilterXRef *) c;
 
   if (filterx_weakref_is_set_to(&self->parent_container, &container->super) &&
-      g_atomic_counter_get(_get_fx_ref_cnt(container)) <= 1)
+      !_fx_ref_cnt_is_shared(container->value))
     return s;
 
   FilterXObject *result = filterx_ref_create_shadow(&self->super);
@@ -589,7 +620,7 @@ filterx_ref_dup(FilterXObject *s)
   filterx_object_init_instance(&dup->super, &FILTERX_TYPE_NAME(ref));
 
   dup->value = filterx_object_clone_container(value, &dup->super, NULL, TRUE);
-  g_atomic_counter_inc(_get_fx_ref_cnt(dup));
+  _fx_ref_cnt_inc(dup->value);
 
   return &dup->super;
 }
@@ -609,7 +640,7 @@ _filterx_ref_new(FilterXObject *value)
   filterx_object_init_instance(&self->super, &FILTERX_TYPE_NAME(ref));
 
   self->value = value;
-  g_atomic_counter_inc(_get_fx_ref_cnt(self));
+  _fx_ref_cnt_inc(self->value);
 
   return &self->super;
 }
