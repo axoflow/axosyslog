@@ -697,6 +697,56 @@ def test_destination_failover_destination_without_a_driver_does_not_fail_over_a_
     )
 
 
+FILTERX_OUTCOMES = {
+    # drop consumes the message: the destination decided nothing, the
+    # failover is up to the primary chained after it
+    "drop": ("drop;", {True: "primary.log", False: "secondary.log"}),
+    # a falsy value filters the message out: the alternative failed, the
+    # primary chained after it never sees the message, even if reachable
+    "false": ("false;", {True: "secondary.log", False: "secondary.log"}),
+}
+
+
+@pytest.mark.parametrize("primary_reachable", [True, False], ids=["primary-up", "primary-down"])
+@pytest.mark.parametrize("filterx_outcome", FILTERX_OUTCOMES.values(), ids=FILTERX_OUTCOMES.keys())
+def test_destination_failover_filterx_drop_and_false_in_a_destination(config, syslog_ng, port_allocator, filterx_outcome, primary_reachable):
+    # log {
+    #     source(s_network);
+    #     log {
+    #         log { destination(d_filterx); destination(primary); flags(final); };
+    #         log { destination(secondary); flags(final); };
+    #         flags(destination-failover);
+    #     };
+    # };
+    filterx_body, expected_by_reachability = filterx_outcome
+    expected = expected_by_reachability[primary_reachable]
+    primary_file = "primary.log" if primary_reachable else "missing-dir/primary.log"
+
+    config.add_preamble("destination d_filterx { channel { filterx { %s }; }; };" % filterx_body)
+
+    source = config.create_network_source(ip="localhost", port=port_allocator(), transport="tcp")
+    primary = config.create_inner_logpath(
+        statements=[
+            _NamedDestinationReference("d_filterx"),
+            config.create_file_destination(file_name=primary_file),
+        ],
+    )
+    secondary = config.create_file_destination(file_name="secondary.log")
+    _create_failover_logpath(config, source, primary, secondary)
+
+    syslog_ng.start(config)
+
+    messages = _messages("filterx")
+    source.write_logs(_syslog_lines(messages))
+    assert _read_lines(expected, NUM_MESSAGES)[-1].endswith(messages[-1])
+
+    syslog_ng.stop()
+    for output in ["primary.log", "secondary.log"]:
+        if output != expected:
+            assert not Path(output).exists()
+    assert not Path("missing-dir").exists()
+
+
 def test_destination_failover_fallback_inside_an_alternative_does_not_catch_a_rejection(config, syslog_ng, port_allocator):
     # log {
     #     source(s_network);
