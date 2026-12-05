@@ -2,16 +2,16 @@
 
 # arguments
 prof="${1:-}"
-config="${2:-/dbld/callgrind-syslog-ng.conf}"
-samples="${3:-/dbld/callgrind-samples.log}"
+config="${2:-/dbld/callgrind-filterx.conf}"
+samples="${3:-/dbld/callgrind-filterx-samples.log}"
 dbld_root="${4:-/}"
 
 # variables
-mkdir -p /build/callgrind
+mkdir -p /build/callgrind-filterx
 if [ "$prof" = "" ]; then
-	outdir=`mktemp -d -p /build/callgrind report-$(date +%H%M%S).XXXX`
+	outdir=`mktemp -d -p /build/callgrind-filterx report-$(date +%H%M%S).XXXX`
 else
-	outdir="/build/callgrind/$prof"
+	outdir="/build/callgrind-filterx/$prof"
 	mkdir -p "${outdir}"
 fi
 

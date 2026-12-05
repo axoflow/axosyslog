@@ -14,9 +14,9 @@ EXTRA_DIST += \
 	dbld/shell \
 	dbld/rules \
 	dbld/bootstrap	\
-	dbld/callgrind \
-	dbld/callgrind-samples.log \
-	dbld/callgrind-syslog-ng.conf \
+	dbld/callgrind-filterx \
+	dbld/callgrind-filterx-samples.log \
+	dbld/callgrind-filterx.conf \
 	dbld/make \
 	dbld/build.manifest	\
 	dbld/packages.manifest \

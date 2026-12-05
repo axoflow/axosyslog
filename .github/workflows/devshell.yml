@@ -295,13 +295,13 @@ jobs:
           dbld/rules bootstrap
           dbld/rules make-install
 
-      - name: callgrind (PR)
+      - name: callgrind filterx (PR)
         run: |
-          dbld/rules callgrind CALLGRIND_PROFILE=pr
+          dbld/rules callgrind-filterx CALLGRIND_PROFILE=pr
 
       - name: print-profile
         run: |
-          cat dbld/build/callgrind/pr/callgrind_annotate.txt
+          cat dbld/build/callgrind-filterx/pr/callgrind_annotate.txt
 
       - name: Build the binaries (BASE)
         id: build_base
@@ -312,16 +312,23 @@ jobs:
           git checkout ${BASE_HEAD}
           dbld/rules make-install
 
-      - name: callgrind (BASE)
+      - name: callgrind filterx (BASE)
         if: steps.build_base.outcome == 'success'
         run: |
-          dbld/rules callgrind CALLGRIND_PROFILE=base
+          if [ -x dbld/callgrind-filterx ]; then
+            dbld/rules callgrind-filterx CALLGRIND_PROFILE=base
+          else
+            # the base commit predates the rename of the test
+            dbld/rules callgrind CALLGRIND_PROFILE=base
+            mkdir -p dbld/build/callgrind-filterx
+            mv dbld/build/callgrind/base dbld/build/callgrind-filterx/base
+          fi
 
       - name: "Artifact: callgrind_annotate.txt"
         uses: actions/upload-artifact@v7.0.1
         with:
           name: callgrind_annotate.txt
-          path: dbld/build/callgrind/*/callgrind_annotate.txt
+          path: dbld/build/callgrind-filterx/*/callgrind_annotate.txt
 
       - name: Generate callgrind diff comment
         if: github.event_name == 'pull_request'
@@ -332,8 +339,8 @@ jobs:
           COMMENT_FILE="${GITHUB_WORKSPACE}/callgrind-comment.json"
           : > "${COMMENT_FILE}"
 
-          PR_ANNOTATE="dbld/build/callgrind/pr/callgrind_annotate.txt"
-          BASE_ANNOTATE="dbld/build/callgrind/base/callgrind_annotate.txt"
+          PR_ANNOTATE="dbld/build/callgrind-filterx/pr/callgrind_annotate.txt"
+          BASE_ANNOTATE="dbld/build/callgrind-filterx/base/callgrind_annotate.txt"
 
           if ! git diff --name-only "${BASE_HEAD}" "${PR_HEAD}" | grep -v test | grep -qE '(^|/)filterx'; then
             echo "::notice::PR does not change filterx code (excluding tests), no callgrind comment"
