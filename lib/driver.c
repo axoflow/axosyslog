@@ -324,6 +324,7 @@ log_dest_driver_queue_method(LogPipe *s, LogMessage *msg, const LogPathOptions *
 
   stats_counter_inc(self->super.processed_group_messages);
   stats_counter_inc(self->queued_global_messages);
+  log_path_options_mark_accepted(path_options);
   log_pipe_forward_msg(s, msg, path_options);
 }
 

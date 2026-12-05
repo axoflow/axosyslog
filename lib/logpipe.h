@@ -296,7 +296,7 @@ log_path_options_may_reject(const LogPathOptions *path_options)
   return path_options->delivery && *path_options->delivery != LOG_PATH_DELIVERY_ACCEPTED;
 }
 
-/* a destination accepted the message, see log_multiplexer_queue() */
+/* a destination driver accepted the message */
 static inline void
 log_path_options_mark_accepted(const LogPathOptions *path_options)
 {
@@ -304,13 +304,15 @@ log_path_options_mark_accepted(const LogPathOptions *path_options)
     *path_options->delivery = LOG_PATH_DELIVERY_ACCEPTED;
 }
 
-/* a destination refused the message, see log_path_options_may_reject() */
+/* a destination refused the message, see log_path_options_may_reject().
+ * This is a delivery outcome, not a filtering decision: "matched" is left
+ * alone, as it may already point outside the failover alternative (e.g.
+ * after the midpoint of an "if (filter)"). */
 static inline void
 log_path_options_mark_rejected(const LogPathOptions *path_options)
 {
   if (log_path_options_may_reject(path_options))
     *path_options->delivery = LOG_PATH_DELIVERY_REJECTED;
-  log_path_options_mark_unmatched(path_options);
 }
 
 /* LogPathOptions are chained up at the start of a junction and teared down

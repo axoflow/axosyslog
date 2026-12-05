@@ -54,6 +54,8 @@ typedef struct _FailoverMockPipe
   LogPipe super;
   GPtrArray *captured_messages;
   gboolean down;
+  /* a destination driver, not a filterx block or other non-delivering pipe */
+  gboolean driver;
   gboolean last_seen_may_reject;
 } FailoverMockPipe;
 
@@ -72,6 +74,8 @@ _queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_options)
     }
 
   g_ptr_array_add(self->captured_messages, log_msg_ref(msg));
+  if (self->driver)
+    log_path_options_mark_accepted(path_options);
   log_pipe_forward_msg(s, msg, path_options);
 }
 
@@ -94,6 +98,16 @@ _failover_mock_pipe_new(GlobalConfig *cfg, gboolean down)
   self->super.free_fn = _free;
   self->captured_messages = g_ptr_array_new_full(0, (GDestroyNotify) log_msg_unref);
   self->down = down;
+  self->driver = TRUE;
+  return self;
+}
+
+static FailoverMockPipe *
+_non_driver_pipe_new(void)
+{
+  FailoverMockPipe *self = _failover_mock_pipe_new(NULL, FALSE);
+
+  self->driver = FALSE;
   return self;
 }
 
@@ -540,7 +554,7 @@ Test(logmpx, destination_failover_parallel_branch_without_destination_does_not_s
   /* failover: [ log { log { filterx { true; }; }; log { destination(primary); }; }, secondary ]
    * with primary down: the matching parallel branch delivers nowhere, the
    * alternative must still fail over */
-  FailoverMockPipe *matching_branch = _failover_mock_pipe_new(NULL, FALSE);
+  FailoverMockPipe *matching_branch = _non_driver_pipe_new();
   FailoverMockPipe *primary_driver = _failover_mock_pipe_new(NULL, TRUE);
   FailoverMockPipe *secondary = _failover_mock_pipe_new(NULL, FALSE);
   LogMultiplexer *primary = _create_destination_mpx(&primary_driver, 1);
@@ -653,6 +667,77 @@ Test(logmpx, destination_failover_accepting_nested_alternative_makes_the_enclosi
   _free_pipe(&b_driver->super);
   _free_pipe(&c_driver->super);
   _free_pipe(&d->super);
+}
+
+Test(logmpx, destination_failover_rejection_after_a_conditional_midpoint_does_not_reach_the_enclosing_path)
+{
+  /* log {
+   *   log { if (filter) { destination(primary); } else { destination(secondary); }; flags(destination-failover); };
+   *   log { destination(fallback); flags(fallback); };
+   * };
+   * with primary down: the else branch delivers, the enclosing path matched,
+   * so its fallback branch must not get the message */
+  FailoverMockPipe *primary_driver = _failover_mock_pipe_new(NULL, TRUE);
+  FailoverMockPipe *secondary = _failover_mock_pipe_new(NULL, FALSE);
+  FailoverMockPipe *fallback = _failover_mock_pipe_new(NULL, FALSE);
+  LogMultiplexer *primary = _create_destination_mpx(&primary_driver, 1);
+  LogPipe *midpoint = log_pipe_new(NULL);
+
+  midpoint->flags |= PIF_CONDITIONAL_MIDPOINT;
+  log_pipe_append(midpoint, &primary->super);
+
+  LogPipe *alternatives[2] = { midpoint, &secondary->super };
+  LogMultiplexer *conditional = _create_destination_failover_mpx(NULL, alternatives, 2);
+
+  fallback->super.flags |= PIF_BRANCH_FALLBACK;
+  LogPipe *branches[2] = { &conditional->super, &fallback->super };
+  LogMultiplexer *enclosing = _create_log_junction(branches, 2);
+
+  _queue_empty_message(&enclosing->super);
+
+  cr_assert(eq(uint, primary_driver->captured_messages->len, 0));
+  cr_assert(eq(uint, secondary->captured_messages->len, 1));
+  cr_assert(eq(uint, fallback->captured_messages->len, 0),
+            "a rejection is a delivery outcome, it must not mark the enclosing path unmatched");
+
+  _free_pipe(&enclosing->super);
+  _free_pipe(&conditional->super);
+  _free_pipe(midpoint);
+  _free_pipe(&primary->super);
+  _free_pipe(&primary_driver->super);
+  _free_pipe(&secondary->super);
+  _free_pipe(&fallback->super);
+}
+
+Test(logmpx, destination_failover_destination_without_a_driver_does_not_accept)
+{
+  /* failover: [ log { destination(d_ref); destination(primary); }, secondary ]
+   * where d_ref reaches no driver (e.g. destination d_ref { };) and primary
+   * is down: d_ref delivered nowhere, primary may still reject */
+  FailoverMockPipe *d_ref_body = _non_driver_pipe_new();
+  FailoverMockPipe *primary_driver = _failover_mock_pipe_new(NULL, TRUE);
+  FailoverMockPipe *secondary = _failover_mock_pipe_new(NULL, FALSE);
+  LogMultiplexer *d_ref = _create_destination_mpx(&d_ref_body, 1);
+  LogMultiplexer *primary = _create_destination_mpx(&primary_driver, 1);
+
+  log_pipe_append(&d_ref->super, &primary->super);
+
+  LogPipe *pipes[2] = { &d_ref->super, &secondary->super };
+  LogMultiplexer *mpx = _create_destination_failover_mpx(NULL, pipes, 2);
+
+  _queue_empty_message(&mpx->super);
+
+  cr_assert(eq(uint, d_ref_body->captured_messages->len, 1));
+  cr_assert(primary_driver->last_seen_may_reject, "a destination without a driver is not a delivery");
+  cr_assert(eq(uint, primary_driver->captured_messages->len, 0));
+  cr_assert(eq(uint, secondary->captured_messages->len, 1));
+
+  _free_pipe(&mpx->super);
+  _free_pipe(&d_ref->super);
+  _free_pipe(&primary->super);
+  _free_pipe(&d_ref_body->super);
+  _free_pipe(&primary_driver->super);
+  _free_pipe(&secondary->super);
 }
 
 static void

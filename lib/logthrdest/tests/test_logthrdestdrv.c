@@ -924,16 +924,14 @@ _setup_failover_dd(gint down_workers, const gchar *partition_key)
 static gboolean
 _queue_message(const gchar *pid, gboolean destination_failover)
 {
-  gboolean matched = TRUE;
   LogPathDelivery delivery = LOG_PATH_DELIVERY_PENDING;
   LogPathOptions path_options = LOG_PATH_OPTIONS_INIT_NOACK;
   LogMessage *msg = create_sample_message();
 
   log_msg_set_value(msg, LM_V_PID, pid, -1);
   path_options.delivery = destination_failover ? &delivery : NULL;
-  path_options.matched = &matched;
   log_pipe_queue(&fdd->super.super.super.super, msg, &path_options);
-  return matched;
+  return delivery != LOG_PATH_DELIVERY_REJECTED;
 }
 
 /* a $PID value that the "$PID" partition key maps to @worker_index */
