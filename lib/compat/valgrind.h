@@ -28,6 +28,36 @@
 #include <valgrind/callgrind.h>
 #endif
 
+/*
+ * Run callgrind with --instr-atstart=no and select what gets instrumented
+ * with the SYSLOG_NG_VALGRIND_INSTRUMENTATION environment variable.
+ */
+typedef enum
+{
+  /* not determined yet, see valgrind_get_instrumentation_mode() */
+  VALGRIND_INSTRUMENTATION_UNSET = 0,
+  /* default: only while a source posts a message (_log_source_post()), so
+   * the profile covers the processing of messages and nothing else */
+  VALGRIND_INSTRUMENTATION_MESSAGES,
+  /* "running": from the end of startup on, so other threads (e.g.
+   * destinations) are measured too; narrow it down with
+   * --collect-atstart=no and --toggle-collect */
+  VALGRIND_INSTRUMENTATION_RUNNING,
+} ValgrindInstrumentationMode;
+
+extern ValgrindInstrumentationMode valgrind_instrumentation_mode;
+
+ValgrindInstrumentationMode valgrind_init_instrumentation_mode(void);
+
+/* parses the environment at the first call, a single load afterwards */
+static inline ValgrindInstrumentationMode
+valgrind_get_instrumentation_mode(void)
+{
+  if (G_LIKELY(valgrind_instrumentation_mode != VALGRIND_INSTRUMENTATION_UNSET))
+    return valgrind_instrumentation_mode;
+  return valgrind_init_instrumentation_mode();
+}
+
 static inline void
 valgrind_start_instrumentation(void)
 {
