@@ -17,6 +17,7 @@ EXTRA_DIST += \
 	dbld/callgrind-filterx \
 	dbld/callgrind-filterx-samples.log \
 	dbld/callgrind-filterx.conf \
+	dbld/callgrind-functions.sh \
 	dbld/make \
 	dbld/build.manifest	\
 	dbld/packages.manifest \
