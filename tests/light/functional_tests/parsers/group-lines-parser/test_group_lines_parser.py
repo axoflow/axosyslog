@@ -45,3 +45,16 @@ ValueError: This is the exception text at the end
     file_source.write_logs(map(lambda line: 'python: ' + line, traceback.split('\n')))
     file_source.write_log("whatvever: the exception text at the end")
     assert file_destination.read_log().strip() == 'MESSAGE="' + traceback.strip().replace('"', "\\\"").replace('\n', '\\n') + '"'
+
+
+def test_group_is_flushed_on_timeout(config, syslog_ng):
+    file_source = config.create_file_source(file_name="input.log", flags="no-parse")
+    group_lines_parser = config.create_group_lines_parser(key=config.stringify("foo"), multi_line_mode="indented", timeout=1)
+    file_destination = config.create_file_destination(file_name="output.log", template=config.stringify("$(format-welf MESSAGE)\n"))
+    config.create_logpath(statements=[file_source, group_lines_parser, file_destination])
+
+    syslog_ng.start(config)
+    file_source.write_logs(["2026-10-09 15:31:50 ERROR first", "  at com.example.First.run(First.java:1)"])
+
+    # nothing ends the group, the timeout does; freeing the expired context must not crash at shutdown
+    assert file_destination.read_log().strip() == 'MESSAGE="2026-10-09 15:31:50 ERROR first\\n  at com.example.First.run(First.java:1)"'
