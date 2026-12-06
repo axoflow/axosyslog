@@ -253,6 +253,12 @@ _init(LogPipe *s)
   id_counter_unref(self->id_counter);
   self->id_counter = NULL;
 
+  if (self->multi_line_options.mode == MLM_NONE)
+    {
+      msg_error("multi-line-mode() is mandatory for the group-lines() parser",
+                log_pipe_location_tag(s));
+      return FALSE;
+    }
   if (self->super.timeout < 1)
     {
       msg_error("timeout() needs to be specified explicitly and must be greater than 0 in the group-lines() parser",

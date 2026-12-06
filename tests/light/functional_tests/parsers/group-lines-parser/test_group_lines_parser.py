@@ -20,6 +20,9 @@
 # COPYING for details.
 #
 #############################################################################
+from pathlib import Path
+
+import pytest
 
 
 def test_group_lines_parser(config, syslog_ng):
@@ -45,6 +48,18 @@ ValueError: This is the exception text at the end
     file_source.write_logs(map(lambda line: 'python: ' + line, traceback.split('\n')))
     file_source.write_log("whatvever: the exception text at the end")
     assert file_destination.read_log().strip() == 'MESSAGE="' + traceback.strip().replace('"', "\\\"").replace('\n', '\\n') + '"'
+
+
+def test_group_lines_requires_a_mode(config, syslog_ng):
+    file_source = config.create_file_source(file_name="input.log")
+    group_lines_parser = config.create_group_lines_parser(key=config.stringify("foo"), timeout=10)
+    file_destination = config.create_file_destination(file_name="output.log")
+    config.create_logpath(statements=[file_source, group_lines_parser, file_destination])
+
+    with pytest.raises(Exception):
+        syslog_ng.start(config)
+    stderr = Path(syslog_ng.instance_paths.get_stderr_path()).read_text()
+    assert "multi-line-mode() is mandatory for the group-lines() parser" in stderr
 
 
 def test_group_is_flushed_on_timeout(config, syslog_ng):
