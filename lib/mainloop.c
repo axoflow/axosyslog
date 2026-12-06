@@ -239,6 +239,11 @@ main_loop_reload_config_finished(MainLoop *self)
   app_config_changed();
   self->new_config = NULL;
   self->old_config = NULL;
+
+  /* the configuration is in place and all hooks have run: the threaded
+   * workers may start processing messages now */
+  cfg_post_config_init(self->current_configuration);
+  app_config_started();
 }
 
 static void
@@ -801,8 +806,6 @@ main_loop_read_and_init_config(MainLoop *self)
   if (options->check_startup)
     return 0;
 
-  self->control_server = control_init(resolved_configurable_paths.ctlfilename);
-
   self->cfg_monitor = file_monitor_new(resolved_configurable_paths.cfgfilename);
   file_monitor_add_watch(self->cfg_monitor, _cfg_file_modified, self);
   file_monitor_start_and_check(self->cfg_monitor);
@@ -849,24 +852,41 @@ main_loop_deinit(MainLoop *self)
   _unregister_metrics(self);
 }
 
+/*
+ * Start processing messages: run the AH_RUNNING hooks, then start the
+ * threaded workers.  A worker that fails to start aborts the process here,
+ * so call this before the startup is reported as successful.
+ */
 void
-main_loop_run(MainLoop *self)
+main_loop_start(MainLoop *self)
 {
-  if (main_loop_is_dry_run(self->options))
-    return;
-
   msg_notice("syslog-ng starting up",
              evt_tag_str("version", SYSLOG_NG_VERSION));
 
-  /* main loop */
-  service_management_indicate_readiness();
-  service_management_clear_status();
   if (self->options->interactive_mode)
     {
       cfg_load_module(self->current_configuration, "mod-python");
       debugger_start(self, self->current_configuration);
     }
   app_running();
+  cfg_post_config_init(self->current_configuration);
+  app_config_started();
+
+  /* the post_config_init hooks can take long (e.g. filterx JIT code
+   * generation), and the control socket is only served from iv_main(): open
+   * it last so that clients are refused instead of hanging in the meantime */
+  self->control_server = control_init(resolved_configurable_paths.ctlfilename);
+}
+
+void
+main_loop_run(MainLoop *self)
+{
+  if (main_loop_is_dry_run(self->options))
+    return;
+
+  /* main loop */
+  service_management_indicate_readiness();
+  service_management_clear_status();
   iv_main();
   service_management_publish_status("Shutting down...");
 }
