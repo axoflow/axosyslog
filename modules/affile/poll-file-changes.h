@@ -30,30 +30,7 @@
 
 #include <iv.h>
 
-typedef struct _PollFileChanges PollFileChanges;
-
-struct _PollFileChanges
-{
-  PollEvents super;
-  gint fd;
-  gchar *follow_filename;
-  gint follow_freq;
-  struct iv_timer follow_timer;
-  LogPipe *control;
-
-  gboolean stop_on_eof;
-  void (*on_read)(PollFileChanges *);
-  gboolean (*on_eof)(PollFileChanges *);
-  void (*on_file_moved)(PollFileChanges *);
-};
-
 PollEvents *poll_file_changes_new(gint fd, const gchar *follow_filename, gint follow_freq, LogPipe *control);
-
-void poll_file_changes_init_instance(PollFileChanges *self, gint fd, const gchar *follow_filename, gint follow_freq,
-                                     LogPipe *control);
-void poll_file_changes_update_watches(PollEvents *s, GIOCondition cond);
-void poll_file_changes_stop_watches(PollEvents *s);
 void poll_file_changes_stop_on_eof(PollEvents *s);
-void poll_file_changes_free(PollEvents *s);
 
 #endif

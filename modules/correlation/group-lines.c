@@ -67,9 +67,10 @@ group_lines_context_free(CorrelationContext *s)
 {
   GroupLinesContext *self = (GroupLinesContext *) s;
 
+  /* calls group_lines_context_clear(), which still uses line_buffer */
+  correlation_context_free_method(&self->super);
   multi_line_logic_free(self->multi_line);
   g_string_free(self->line_buffer, TRUE);
-  correlation_context_free_method(&self->super);
 }
 
 GroupLinesContext *
@@ -244,6 +245,28 @@ _format_persist_name(const LogPipe *s)
   return persist_name;
 }
 
+/* multi-line-timeout() is an alias of timeout(): both close the group when no
+ * new line arrived for the given number of seconds */
+static gboolean
+_resolve_timeout(GroupLines *self)
+{
+  if (self->multi_line_options.timeout <= 0)
+    return TRUE;
+
+  gint multi_line_timeout = self->multi_line_options.timeout / 1000;
+  if (self->super.timeout > 0 && self->super.timeout != multi_line_timeout)
+    {
+      msg_error("timeout() and multi-line-timeout() are aliases in the group-lines() parser, "
+                "they cannot be set to different values",
+                evt_tag_int("timeout", self->super.timeout),
+                evt_tag_int("multi_line_timeout", multi_line_timeout),
+                log_pipe_location_tag(&self->super.super.super.super));
+      return FALSE;
+    }
+  self->super.timeout = multi_line_timeout;
+  return TRUE;
+}
+
 static gboolean
 _init(LogPipe *s)
 {
@@ -252,9 +275,18 @@ _init(LogPipe *s)
   id_counter_unref(self->id_counter);
   self->id_counter = NULL;
 
+  if (self->multi_line_options.mode == MLM_NONE)
+    {
+      msg_error("multi-line-mode() is mandatory for the group-lines() parser",
+                log_pipe_location_tag(s));
+      return FALSE;
+    }
+  if (!_resolve_timeout(self))
+    return FALSE;
   if (self->super.timeout < 1)
     {
-      msg_error("timeout() needs to be specified explicitly and must be greater than 0 in the group-lines() parser",
+      msg_error("timeout() or multi-line-timeout() needs to be specified explicitly and must be greater than 0 "
+                "in the group-lines() parser",
                 log_pipe_location_tag(s));
       return FALSE;
     }

@@ -102,6 +102,7 @@ EXTRA_DIST += \
 	tests/light/functional_tests/rewrites/set-tag/test_set_tag.py \
 	tests/light/functional_tests/source_drivers/file_source/test_acceptance.py \
 	tests/light/functional_tests/source_drivers/file_source/test_follow_freq_value.py \
+	tests/light/functional_tests/source_drivers/file_source/test_multi_line_timeout.py \
 	tests/light/functional_tests/source_drivers/file_source/test_no_header_flag.py \
 	tests/light/functional_tests/source_drivers/generator_source/test_generator_source.py \
 	tests/light/functional_tests/source_drivers/internal_source/test_internal_acceptance.py \
@@ -114,6 +115,7 @@ EXTRA_DIST += \
 	tests/light/functional_tests/source_drivers/network_source/test_altp_source.py \
 	tests/light/functional_tests/source_drivers/network_source/test_client_port.py \
 	tests/light/functional_tests/source_drivers/network_source/test_lumberjack_source.py \
+	tests/light/functional_tests/source_drivers/network_source/test_multi_line.py \
 	tests/light/functional_tests/source_drivers/network_source/test_network_transports.py \
 	tests/light/functional_tests/source_drivers/network_source/test_static_and_dynamic_window.py \
 	tests/light/functional_tests/source_drivers/network_source/test_splunk_s2s_self_loop.py \
