@@ -40,34 +40,35 @@
 #include <iv_work.h>
 
 
+typedef struct _PollFileChanges
+{
+  PollEvents super;
+  gint fd;
+  gchar *follow_filename;
+  gint follow_freq;
+  struct iv_timer follow_timer;
+  LogPipe *control;
+
+  gboolean stop_on_eof;
+} PollFileChanges;
+
 static inline void
 poll_file_changes_on_read(PollFileChanges *self)
 {
-  if (self->on_read)
-    self->on_read(self);
   poll_events_invoke_callback(&self->super);
 }
 
 static inline void
 poll_file_changes_on_file_moved(PollFileChanges *self)
 {
-  if (self->on_file_moved)
-    self->on_file_moved(self);
   log_pipe_notify(self->control, NC_FILE_MOVED, self);
 }
 
 static inline gboolean
 poll_file_changes_on_eof(PollFileChanges *self)
 {
-  gboolean result = TRUE;
-  if (self->on_eof)
-    result = self->on_eof(self);
   log_pipe_notify(self->control, NC_FILE_EOF, self);
-
-  if (self->stop_on_eof)
-    return FALSE;
-
-  return result;
+  return !self->stop_on_eof;
 }
 
 /* follow timer callback. Check if the file has new content, or deleted or
@@ -159,7 +160,7 @@ reschedule:
   poll_events_update_watches(s, G_IO_IN);
 }
 
-void
+static void
 poll_file_changes_stop_watches(PollEvents *s)
 {
   PollFileChanges *self = (PollFileChanges *) s;
@@ -196,7 +197,7 @@ poll_file_changes_check_eof(PollFileChanges *self)
   return end_of_file;
 }
 
-void
+static void
 poll_file_changes_update_watches(PollEvents *s, GIOCondition cond)
 {
   PollFileChanges *self = (PollFileChanges *) s;
@@ -236,7 +237,7 @@ poll_file_changes_stop_on_eof(PollEvents *s)
   self->stop_on_eof = TRUE;
 }
 
-void
+static void
 poll_file_changes_free(PollEvents *s)
 {
   PollFileChanges *self = (PollFileChanges *) s;
@@ -245,10 +246,11 @@ poll_file_changes_free(PollEvents *s)
   g_free(self->follow_filename);
 }
 
-void
-poll_file_changes_init_instance(PollFileChanges *self, gint fd, const gchar *follow_filename, gint follow_freq,
-                                LogPipe *control)
+PollEvents *
+poll_file_changes_new(gint fd, const gchar *follow_filename, gint follow_freq, LogPipe *control)
 {
+  PollFileChanges *self = g_new0(PollFileChanges, 1);
+
   self->super.stop_watches = poll_file_changes_stop_watches;
   self->super.update_watches = poll_file_changes_update_watches;
   self->super.free_fn = poll_file_changes_free;
@@ -261,13 +263,6 @@ poll_file_changes_init_instance(PollFileChanges *self, gint fd, const gchar *fol
   IV_TIMER_INIT(&self->follow_timer);
   self->follow_timer.cookie = self;
   self->follow_timer.handler = poll_file_changes_check_file;
-}
-
-PollEvents *
-poll_file_changes_new(gint fd, const gchar *follow_filename, gint follow_freq, LogPipe *control)
-{
-  PollFileChanges *self = g_new0(PollFileChanges, 1);
-  poll_file_changes_init_instance(self, fd, follow_filename, follow_freq, control);
 
   return &self->super;
 }
