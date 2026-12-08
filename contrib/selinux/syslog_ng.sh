@@ -102,6 +102,9 @@ detect_os_version() {
 		)
 		read -r OS_FAMILY OS_VERSION <<<"${release_info}"
 		case "${OS_FAMILY}" in
+			sles)
+				return
+				;;
 			rhel|centos|ol|rocky|almalinux)
 				if [[ "${OS_VERSION}" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
 					return
@@ -142,6 +145,21 @@ omit_allowed_ports() {
 
 
 setup_vars() {
+	if [ "${OS_FAMILY}" = sles ]; then
+		if [ "${OS_VERSION}" != 16.0 ]; then
+			echo "SLES ${OS_VERSION} is not supported by this SELinux helper." >&2
+			exit 250
+		fi
+		echo "Detected SLES ${OS_VERSION}."
+		EL_FC="syslog_ng.el789.fc.in"
+		EL_TE="syslog_ng.el9.te.in"
+		# The stock targeted policy already labels 601/tcp and 601/udp.
+		# Do not create or remove overrides for those ports.
+		SYSLOG_NG_TCP_PORTS=
+		SYSLOG_NG_UDP_PORTS=
+		return
+	fi
+
 	echo "Detected ${OS_FAMILY} ${OS_VERSION}."
 	case "${OS_VERSION}" in
 		5.*)
@@ -181,7 +199,7 @@ setup_vars() {
 			EL_FC="syslog_ng.el789.fc.in"
 			EL_TE="syslog_ng.el9.te.in"
 
-			# 601/tcp and 601/udp are allowed by default on RHEL9, so there is no need to enable them
+			# Leave the stock port mappings in place.
 			omit_allowed_ports
 			;;
 		*)
