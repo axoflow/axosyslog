@@ -25,11 +25,14 @@
 #include <criterion/parameterized.h>
 
 #include "libtest/grab-logging.h"
+#include "libtest/persist_lib.h"
 
 #include "kafka-source-driver.h"
 #include "kafka-source-persist.h"
 #include "kafka-props.h"
 #include "apphook.h"
+#include "ack-tracker/bookmark.h"
+#include "persistable-state-header.h"
 
 /*
  * Criterion parameter payloads must be self-contained here.
@@ -342,6 +345,9 @@ ParameterizedTestParameters(kafka_source, set_topics_valid_tests)
     {"plain-topic", "2,1,0"},
     /* normalization: duplicate partition numbers are silently dropped */
     {"plain-topic", "0,1,1,2"},
+    /* the largest partition number Kafka has (int32) */
+    {"plain-topic", "2147483647"},
+    {"plain-topic", "0,2147483647"},
   };
 
   return cr_make_param_array(struct topic_partition_test_params, params, G_N_ELEMENTS(params));
@@ -375,6 +381,9 @@ ParameterizedTestParameters(kafka_source, set_topics_invalid_tests)
     {"plain-topic", "-1,0"},
     /* partition number below RD_KAFKA_PARTITION_UA (-1) */
     {"plain-topic", "-2"},
+    /* out of the 32-bit range, must not wrap to partition 0 or to -1 (all) */
+    {"plain-topic", "4294967296"},
+    {"plain-topic", "4294967295"},
     /* without the '^' prefix a topic is a literal name, regex syntax is illegal in it */
     {"topic.*", "0"},
     {"foo|bar", "0"},
@@ -550,3 +559,242 @@ Test(kafka_source, test_bootstrap_server_is_mandatory)
  * (see lib/logthrsource/tests/test_logthrsourcedrv.c for the full pattern).
  * That belongs in an integration/light test, not a unit test.
  */
+
+/* ******************
+ *  offset tracker
+ * ******************/
+
+static void
+_ack_offset(KafkaSourcePersist *persist, PersistState *state, int64_t offset)
+{
+  Bookmark bookmark = { .persist_state = state };
+
+  kafka_source_persist_fill_bookmark(persist, &bookmark, offset);
+  bookmark.save(&bookmark);
+}
+
+static guint8
+_persist_entry_version(PersistState *state, const gchar *persist_name)
+{
+  gsize size;
+  guint8 version;
+  PersistEntryHandle handle = persist_state_lookup_entry(state, persist_name, &size, &version);
+  cr_assert(handle);
+
+  PersistableStateHeader *header = persist_state_map_entry(state, handle);
+  guint8 header_version = header->version;
+  persist_state_unmap_entry(state, handle);
+  return header_version;
+}
+
+/* A persist entry written by a newer version, or a corrupted one, is replaced with a fresh entry. */
+Test(kafka_source, persist_with_unknown_version_is_replaced)
+{
+  const gchar *persist_file = "test_kafka_persist_version.persist";
+  gchar persist_name[MAX_KAFKA_PARTITION_KEY_NAME_LEN];
+  kafka_source_persist_format_name("topic", 0, persist_name, sizeof(persist_name));
+
+  unlink(persist_file);
+  PersistState *state = persist_state_new(persist_file);
+  cr_assert(persist_state_start(state));
+
+  KafkaSourceDriver *driver = (KafkaSourceDriver *) kafka_sd_new(configuration);
+  KafkaSourcePersist *persist = kafka_source_persist_new(driver);
+  cr_assert(kafka_source_persist_init(persist, state, "topic", 0, RD_KAFKA_OFFSET_STORED, FALSE));
+  kafka_source_persist_unref(persist);
+
+  gsize size;
+  guint8 version;
+  PersistEntryHandle handle = persist_state_lookup_entry(state, persist_name, &size, &version);
+  PersistableStateHeader *header = persist_state_map_entry(state, handle);
+  header->version = 99;
+  persist_state_unmap_entry(state, handle);
+
+  persist = kafka_source_persist_new(driver);
+  cr_assert(kafka_source_persist_init(persist, state, "topic", 0, RD_KAFKA_OFFSET_STORED, FALSE));
+  cr_assert_eq(_persist_entry_version(state, persist_name), 1);
+
+  kafka_source_persist_unref(persist);
+  log_pipe_unref(&driver->super.super.super.super);
+  cancel_and_destroy_persist_state(state);
+}
+
+/* Offset 102 is a transaction marker: the consumer never receives it, so it must not block the commit. */
+Test(kafka_source, offset_tracker_commits_past_offsets_never_received)
+{
+  const gchar *persist_file = "test_kafka_offset_tracker_gap.persist";
+
+  unlink(persist_file);
+  PersistState *state = persist_state_new(persist_file);
+  cr_assert(persist_state_start(state));
+
+  KafkaSourceDriver *driver = (KafkaSourceDriver *) kafka_sd_new(configuration);
+  KafkaSourcePersist *persist = kafka_source_persist_new(driver);
+  cr_assert(kafka_source_persist_init(persist, state, "topic", 0, RD_KAFKA_OFFSET_STORED, TRUE));
+
+  const int64_t received[] = { 100, 101, 103 };
+  for (gsize i = 0; i < G_N_ELEMENTS(received); i++)
+    kafka_source_persist_track_offset(persist, received[i]);
+  for (gsize i = 0; i < G_N_ELEMENTS(received); i++)
+    _ack_offset(persist, state, received[i]);
+
+  int64_t position;
+  kafka_source_persist_load_position(persist, &position);
+  cr_assert_eq(position, 103);
+
+  kafka_source_persist_unref(persist);
+  log_pipe_unref(&driver->super.super.super.super);
+  cancel_and_destroy_persist_state(state);
+}
+
+/* 101 is acked last, after 102..2147: the run then ends on the last bit of the 2048-bit window. */
+Test(kafka_source, offset_tracker_run_to_window_edge_does_not_abort)
+{
+  const gchar *persist_file = "test_kafka_offset_tracker_edge.persist";
+  const int64_t first = 100;
+  const int64_t last = first + 2047;
+
+  unlink(persist_file);
+  PersistState *state = persist_state_new(persist_file);
+  cr_assert(persist_state_start(state));
+
+  KafkaSourceDriver *driver = (KafkaSourceDriver *) kafka_sd_new(configuration);
+  KafkaSourcePersist *persist = kafka_source_persist_new(driver);
+  cr_assert(kafka_source_persist_init(persist, state, "topic", 0, RD_KAFKA_OFFSET_STORED, TRUE));
+
+  for (int64_t offset = first; offset <= last; offset++)
+    kafka_source_persist_track_offset(persist, offset);
+
+  _ack_offset(persist, state, first);
+  for (int64_t offset = first + 2; offset <= last; offset++)
+    _ack_offset(persist, state, offset);
+  _ack_offset(persist, state, first + 1);
+
+  int64_t position;
+  kafka_source_persist_load_position(persist, &position);
+  cr_assert_eq(position, last);
+
+  kafka_source_persist_unref(persist);
+  log_pipe_unref(&driver->super.super.super.super);
+  cancel_and_destroy_persist_state(state);
+}
+
+/* 100 and 101 are still in flight when the consumer jumps to 1101: the gap 102..1100
+ * starts and ends inside a bitmap byte, with whole bytes in between. */
+Test(kafka_source, offset_tracker_marks_a_long_gap_while_offsets_are_in_flight)
+{
+  const gchar *persist_file = "test_kafka_offset_tracker_long_gap.persist";
+
+  unlink(persist_file);
+  PersistState *state = persist_state_new(persist_file);
+  cr_assert(persist_state_start(state));
+
+  KafkaSourceDriver *driver = (KafkaSourceDriver *) kafka_sd_new(configuration);
+  KafkaSourcePersist *persist = kafka_source_persist_new(driver);
+  cr_assert(kafka_source_persist_init(persist, state, "topic", 0, RD_KAFKA_OFFSET_STORED, TRUE));
+
+  kafka_source_persist_track_offset(persist, 100);
+  kafka_source_persist_track_offset(persist, 101);
+  kafka_source_persist_track_offset(persist, 1101);
+  _ack_offset(persist, state, 1101);
+  _ack_offset(persist, state, 100);
+  _ack_offset(persist, state, 101);
+
+  int64_t position;
+  kafka_source_persist_load_position(persist, &position);
+  cr_assert_eq(position, 1101);
+
+  kafka_source_persist_unref(persist);
+  log_pipe_unref(&driver->super.super.super.super);
+  cancel_and_destroy_persist_state(state);
+}
+
+/* Everything is acked when the consumer jumps a million offsets ahead (e.g. retention removed them). */
+Test(kafka_source, offset_tracker_jump_with_nothing_in_flight)
+{
+  const gchar *persist_file = "test_kafka_offset_tracker_jump.persist";
+  const int64_t jump_to = 100 + 1000000;
+
+  unlink(persist_file);
+  PersistState *state = persist_state_new(persist_file);
+  cr_assert(persist_state_start(state));
+
+  KafkaSourceDriver *driver = (KafkaSourceDriver *) kafka_sd_new(configuration);
+  KafkaSourcePersist *persist = kafka_source_persist_new(driver);
+  cr_assert(kafka_source_persist_init(persist, state, "topic", 0, RD_KAFKA_OFFSET_STORED, TRUE));
+
+  kafka_source_persist_track_offset(persist, 100);
+  _ack_offset(persist, state, 100);
+  kafka_source_persist_track_offset(persist, jump_to);
+  kafka_source_persist_track_offset(persist, jump_to + 1);
+  _ack_offset(persist, state, jump_to + 1);
+  _ack_offset(persist, state, jump_to);
+
+  int64_t position;
+  kafka_source_persist_load_position(persist, &position);
+  cr_assert_eq(position, jump_to + 1);
+
+  kafka_source_persist_unref(persist);
+  log_pipe_unref(&driver->super.super.super.super);
+  cancel_and_destroy_persist_state(state);
+}
+
+/* The consumer reads the partition again from a lower offset, with a gap
+ * (e.g. the topic was recreated): the gap is below the window, nothing to mark. */
+Test(kafka_source, offset_tracker_gap_below_the_window)
+{
+  const gchar *persist_file = "test_kafka_offset_tracker_gap_below.persist";
+
+  unlink(persist_file);
+  PersistState *state = persist_state_new(persist_file);
+  cr_assert(persist_state_start(state));
+
+  KafkaSourceDriver *driver = (KafkaSourceDriver *) kafka_sd_new(configuration);
+  KafkaSourcePersist *persist = kafka_source_persist_new(driver);
+  cr_assert(kafka_source_persist_init(persist, state, "topic", 0, RD_KAFKA_OFFSET_STORED, TRUE));
+
+  for (int64_t o = 0; o <= 5000; o++)
+    {
+      kafka_source_persist_track_offset(persist, o);
+      _ack_offset(persist, state, o);
+    }
+  kafka_source_persist_track_offset(persist, 0);
+  kafka_source_persist_track_offset(persist, 1);
+  kafka_source_persist_track_offset(persist, 3);
+
+  kafka_source_persist_unref(persist);
+  log_pipe_unref(&driver->super.super.super.super);
+  cancel_and_destroy_persist_state(state);
+}
+
+/* An ack 2048 offsets ahead doubles the window to 4096 bits, so the shift
+ * that follows moves 384 bytes by 128: source and destination overlap. */
+Test(kafka_source, offset_tracker_shift_after_window_growth_keeps_tracked_offsets)
+{
+  const gchar *persist_file = "test_kafka_offset_tracker.persist";
+  const int64_t first = 100;
+
+  unlink(persist_file);
+  PersistState *state = persist_state_new(persist_file);
+  cr_assert(persist_state_start(state));
+
+  KafkaSourceDriver *driver = (KafkaSourceDriver *) kafka_sd_new(configuration);
+  KafkaSourcePersist *persist = kafka_source_persist_new(driver);
+  cr_assert(kafka_source_persist_init(persist, state, "topic", 0, RD_KAFKA_OFFSET_STORED, TRUE));
+
+  for (int64_t offset = first; offset <= first + 2048; offset++)
+    kafka_source_persist_track_offset(persist, offset);
+
+  _ack_offset(persist, state, first);
+  _ack_offset(persist, state, first + 2048);
+  for (int64_t offset = first + 1; offset < first + 2048; offset++)
+    _ack_offset(persist, state, offset);
+
+  int64_t position;
+  kafka_source_persist_load_position(persist, &position);
+  cr_assert_eq(position, first + 2048);
+
+  kafka_source_persist_unref(persist);
+  log_pipe_unref(&driver->super.super.super.super);
+  cancel_and_destroy_persist_state(state);
+}

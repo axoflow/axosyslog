@@ -71,3 +71,21 @@ Test(kafka_props, kafka_prop_list_allocation_and_destruction)
 
   kafka_property_list_free(pl);
 }
+
+Test(kafka_props, find_not_empty_uses_the_last_property_with_the_name)
+{
+  GList *pl = NULL;
+
+  pl = g_list_append(pl, kafka_property_new("group.id", ""));
+  pl = g_list_append(pl, kafka_property_new("other", "x"));
+  pl = g_list_append(pl, kafka_property_new("group.id", "team"));
+  KafkaProperty *found = kafka_property_list_find_not_empty(pl, "group.id");
+  cr_assert(not(zero(ptr, found)));
+  cr_assert(eq(str, found->value, "team"));
+
+  pl = g_list_append(pl, kafka_property_new("group.id", ""));
+  cr_assert(zero(ptr, kafka_property_list_find_not_empty(pl, "group.id")));
+  cr_assert(zero(ptr, kafka_property_list_find_not_empty(pl, "missing")));
+
+  kafka_property_list_free(pl);
+}

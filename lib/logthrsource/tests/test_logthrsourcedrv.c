@@ -343,3 +343,30 @@ Test(logthrsourcedrv, test_threaded_source_blocking_post_after_worker_restart)
 
   destroy_test_threaded_source(s);
 }
+
+Test(logthrsourcedrv, test_wait_for_exit_until_honours_fractional_seconds)
+{
+  gint64 start = g_get_monotonic_time();
+
+  cr_assert_not(main_loop_worker_wait_for_exit_until(0.2));
+  cr_assert(ge(i64, g_get_monotonic_time() - start, 150000));
+}
+
+static void
+_quit_main_loop(gpointer user_data)
+{
+  iv_quit();
+}
+
+/* a sync call that is neither a reload nor a shutdown, e.g. a debugger attach */
+Test(logthrsourcedrv, test_sync_call_outside_reload_reenables_worker_jobs)
+{
+  main_loop_worker_job_start();
+  main_loop_worker_sync_call(_quit_main_loop, NULL);
+  cr_assert(main_loop_worker_job_quit());
+
+  main_loop_worker_job_complete();
+  iv_main();
+
+  cr_assert_not(main_loop_worker_job_quit());
+}
