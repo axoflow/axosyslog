@@ -34,6 +34,7 @@
 
 #include <arrow/type.h>
 #include <arrow/api.h>
+#include <arrow/flight/types.h>
 
 #include <string>
 #include <vector>
@@ -88,6 +89,11 @@ public:
   const std::string &get_url() const
   {
     return this->url;
+  }
+
+  const arrow::flight::Location &get_location() const
+  {
+    return this->location;
   }
 
   void set_path_template(LogTemplate *t)
@@ -207,6 +213,7 @@ private:
   ArrowFlightDestDriver *super;
 
   std::string url;
+  arrow::flight::Location location;
   LogTemplateOptions template_options;
   LogTemplate *path_template = nullptr;
   std::vector<SchemaField> schema_fields;

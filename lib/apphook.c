@@ -343,6 +343,12 @@ app_config_changed(void)
 }
 
 void
+app_config_started(void)
+{
+  run_application_hook(AH_CONFIG_STARTED);
+}
+
+void
 app_reopen_files(void)
 {
   run_application_hook(AH_REOPEN_FILES);
