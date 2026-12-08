@@ -983,31 +983,22 @@ kafka_sd_store_persist_offset(KafkaSourceDriver *self,
 
   /* NOTE: Unlike in rd_kafka_offset_store_message(), in rd_kafka_offsets_store() the .offset field is stored as is, it will NOT be + 1 */
   ++offset;
-  rd_kafka_resp_err_t err = rd_kafka_topic_partition_list_set_offset(self->assigned_partitions,
-                            kafka_source_persist_get_topic(persist), kafka_source_persist_get_partition(persist), offset);
+  /* Store this partition only: the other entries of assigned_partitions hold the last processed
+   * offsets from the restore, and rd_kafka_offsets_store() would take those as the next ones. */
+  rd_kafka_topic_partition_list_t *acked = rd_kafka_topic_partition_list_new(1);
+  rd_kafka_topic_partition_list_add(acked, kafka_source_persist_get_topic(persist),
+                                    kafka_source_persist_get_partition(persist))->offset = offset;
+  rd_kafka_resp_err_t err = rd_kafka_offsets_store(self->kafka, acked);
+  rd_kafka_topic_partition_list_destroy(acked);
   if (err != RD_KAFKA_RESP_ERR_NO_ERROR)
     {
-      msg_error("kafka: failed to set the offset for partition (set_offset)",
+      msg_error("kafka: failed to store the offset for partitions (offsets_store)",
                 evt_tag_str("topic", kafka_source_persist_get_topic(persist)),
                 evt_tag_int("partition", (int) kafka_source_persist_get_partition(persist)),
                 evt_tag_long("offset", offset),
                 evt_tag_str("error", rd_kafka_err2str(err)),
                 evt_tag_str("driver", self->super.super.super.id));
       success = FALSE;
-    }
-  else
-    {
-      err = rd_kafka_offsets_store(self->kafka, self->assigned_partitions);
-      if (err != RD_KAFKA_RESP_ERR_NO_ERROR)
-        {
-          msg_error("kafka: failed to store the offset for partitions (offsets_store)",
-                    evt_tag_str("topic", kafka_source_persist_get_topic(persist)),
-                    evt_tag_int("partition", (int) kafka_source_persist_get_partition(persist)),
-                    evt_tag_long("offset", offset),
-                    evt_tag_str("error", rd_kafka_err2str(err)),
-                    evt_tag_str("driver", self->super.super.super.id));
-          success = FALSE;
-        }
     }
   return success;
 }
