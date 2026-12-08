@@ -220,12 +220,41 @@ filterx_eval_sync_message(FilterXEvalContext *context, LogMessage **pmsg, const 
   filterx_scope_sync(context->scope, pmsg, path_options);
 }
 
+/*
+ * The filterx state forks where a message is delivered to multiple
+ * branches (see log_multiplexer_queue()): every branch has to start from
+ * the same state, so the branches copy the variables of the forked scope
+ * instead of moving them.
+ *
+ * The fork ends once no branch needs the state of the fork any more: when
+ * all branches were run, or when a final branch reaches the end of its
+ * junction, as no other branch is tried after that (see
+ * log_path_options_pop_conditional()).  The rest of the path may move
+ * variables again.  Ending a fork is idempotent, so both may happen.
+ */
+typedef struct _FilterXFork
+{
+  FilterXScope *scope;
+} FilterXFork;
+
 static inline void
-filterx_eval_prepare_for_fork(FilterXEvalContext *context, LogMessage **pmsg, const LogPathOptions *path_options)
+filterx_eval_begin_fork(FilterXFork *fork, FilterXEvalContext *context, LogMessage **pmsg,
+                        const LogPathOptions *path_options)
 {
   filterx_eval_sync_message(context, pmsg, path_options);
-  if (context)
-    filterx_scope_mark_fork_point(context->scope);
+  fork->scope = context ? context->scope : NULL;
+  if (fork->scope)
+    filterx_scope_mark_fork_point(fork->scope);
+}
+
+static inline void
+filterx_eval_end_fork(FilterXFork *fork)
+{
+  if (!fork->scope)
+    return;
+
+  filterx_scope_unmark_fork_point(fork->scope);
+  fork->scope = NULL;
 }
 
 /*

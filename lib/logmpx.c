@@ -103,6 +103,7 @@ log_multiplexer_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_op
   LogPathDelivery delivery_outcome;
   gboolean delivered = FALSE;
   gint fallback;
+  FilterXFork fork = { NULL };
 
   log_path_options_push_junction(&local_path_options, &matched, path_options);
 
@@ -113,7 +114,7 @@ log_multiplexer_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_op
        * write protected so that changes in those branches don't overwrite
        * data we still need */
 
-      filterx_eval_prepare_for_fork(path_options->filterx_context, &msg, path_options);
+      filterx_eval_begin_fork(&fork, path_options->filterx_context, &msg, path_options);
       log_msg_write_protect(msg);
     }
   for (fallback = 0; (fallback == 0) || (fallback == 1 && self->fallback_exists && !delivered); fallback++)
@@ -148,6 +149,9 @@ log_multiplexer_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_op
                   local_path_options.delivery = &delivery_outcome;
                 }
             }
+
+          /* a final branch reaching the end of the junction ends the fork */
+          local_path_options.filterx_fork = (next_hop->flags & PIF_BRANCH_FINAL) ? &fork : NULL;
 
           matched = TRUE;
           log_msg_add_ack(msg, &local_path_options);
@@ -227,6 +231,9 @@ log_multiplexer_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_op
    *    through nesting.  Once a destination accepted the message, the
    *    failover is decided: log_path_options_may_reject() returns FALSE.
    */
+
+  /* all branches were run, the rest of the path is the only one left */
+  filterx_eval_end_fork(&fork);
 
   if (self->delivery_propagation)
     {
