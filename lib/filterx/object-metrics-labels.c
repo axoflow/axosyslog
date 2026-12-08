@@ -43,8 +43,11 @@ typedef struct _FilterXObjectMetricsLabels
     FilterXMapping super;
     GArray *labels;
     GPtrArray *objects;
+    /* labels are sorted, and blob holds them serialized, with blob_hash */
     gboolean sorted;
     gboolean deduped;
+    GString *blob;
+    guint blob_hash;
   }
   FILTERX_MUTABLE_OBJECT_TAILER;
 } FilterXObjectMetricsLabels;
@@ -236,7 +239,10 @@ _unset_key(FilterXObject *s, FilterXObject *key)
     {
       StatsClusterLabel *label = &g_array_index(self->labels, StatsClusterLabel, i);
       if (label->name_len == key_len && strncmp(label->name, key_str, key_len) == 0)
-        g_array_remove_index(self->labels, i);
+        {
+          g_array_remove_index(self->labels, i);
+          self->sorted = FALSE;
+        }
     }
 
   return TRUE;
@@ -309,6 +315,8 @@ _free(FilterXObject *s)
 
   g_array_free(self->labels, TRUE);
   g_ptr_array_unref(self->objects);
+  if (self->blob)
+    g_string_free(self->blob, TRUE);
   filterx_object_free_method(s);
 }
 
@@ -330,7 +338,10 @@ _dedup(FilterXObjectMetricsLabels *self)
       g_hash_table_replace(labels_map, (gpointer) label_name, label);
     }
 
-  g_array_set_size(self->labels, 0);
+  /* the values of labels_map point into self->labels: collect the result
+   * into a new array, appending to self->labels would overwrite labels
+   * that are still to be read */
+  GArray *deduped = g_array_sized_new(FALSE, FALSE, sizeof(StatsClusterLabel), g_hash_table_size(labels_map));
 
   GHashTableIter iter;
   g_hash_table_iter_init(&iter, labels_map);
@@ -339,18 +350,36 @@ _dedup(FilterXObjectMetricsLabels *self)
   while (g_hash_table_iter_next(&iter, &k, &v))
     {
       StatsClusterLabel *label = v;
-      g_array_append_val(self->labels, *label);
+      g_array_append_val(deduped, *label);
     }
 
+  g_array_free(self->labels, TRUE);
+  self->labels = deduped;
+
   self->deduped = TRUE;
+  /* the hash table returned them in its own order */
+  self->sorted = FALSE;
 
   g_hash_table_unref(labels_map);
 }
 
-static gint
-_label_cmp(const StatsClusterLabel *lhs, const StatsClusterLabel *rhs)
+/* sorts the labels and serializes them into the blob, once for any number
+ * of lookups (e.g.  update_metric() calls with the same labels) */
+static void
+_sort(FilterXObjectMetricsLabels *self)
 {
-  return strcmp(lhs->name, rhs->name);
+  if (self->sorted)
+    return;
+
+  stats_cluster_labels_sort((StatsClusterLabel *) self->labels->data, self->labels->len);
+
+  if (!self->blob)
+    self->blob = g_string_sized_new(256);
+  g_string_truncate(self->blob, 0);
+  stats_cluster_labels_serialize((StatsClusterLabel *) self->labels->data, self->labels->len, self->blob);
+  self->blob_hash = stats_cluster_labels_blob_hash(self->blob->str, self->blob->len);
+
+  self->sorted = TRUE;
 }
 
 StatsClusterLabel *
@@ -358,14 +387,24 @@ filterx_object_metrics_labels_get_value_ref(FilterXObject *s, gsize *len)
 {
   FilterXObjectMetricsLabels *self = (FilterXObjectMetricsLabels *) s;
 
-  if (!self->sorted)
-    {
-      g_array_sort(self->labels, (GCompareFunc) _label_cmp);
-      self->sorted = TRUE;
-    }
+  _sort(self);
 
   *len = self->labels->len;
   return (StatsClusterLabel *) self->labels->data;
+}
+
+/* the labels of filterx_object_metrics_labels_get_value_ref() as a single
+ * block, valid until the object changes */
+void
+filterx_object_metrics_labels_get_blob(FilterXObject *s, StatsClusterLabelsBlob *blob)
+{
+  FilterXObjectMetricsLabels *self = (FilterXObjectMetricsLabels *) s;
+
+  _sort(self);
+
+  blob->data = self->blob->str;
+  blob->len = self->blob->len;
+  blob->hash = self->blob_hash;
 }
 
 FilterXObject *
