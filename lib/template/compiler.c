@@ -77,10 +77,13 @@ parse_msg_ref(LogTemplateCompiler *self)
       self->cursor++;
       if ((*self->cursor) >= '0' && (*self->cursor) <= '9')
         {
-          /* syntax: ${name}@1 to denote the log message index in the correlation state */
+          /* syntax: ${name}@1 to denote the log message index in the correlation state.
+           * An index too large for LogTemplateElem.msg_ref saturates: it is
+           * out of range for any context and expands to an empty string. */
           while ((*self->cursor) >= '0' && (*self->cursor) <= '9')
             {
-              self->msg_ref += self->msg_ref * 10 + ((*self->cursor) - '0');
+              if (self->msg_ref < G_MAXUINT16 - 1)
+                self->msg_ref = MIN(self->msg_ref * 10 + ((*self->cursor) - '0'), G_MAXUINT16 - 1);
               self->cursor++;
             }
           self->msg_ref += 1;
