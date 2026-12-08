@@ -21,6 +21,7 @@
  */
 
 #include "filterx/filterx-env.h"
+#include "filterx/filterx-eval.h"
 
 static FilterXObject *
 _get_object(FilterXObjectDeduplicator *self, const gchar *key)
@@ -126,7 +127,11 @@ filterx_env_unref(FilterXEnvironment *self)
   if (!self || !g_atomic_counter_dec_and_test(&self->ref_cnt))
     return;
 
+  /* compile time allocations that were never frozen are released here */
+  FilterXEvalContext context;
+  filterx_eval_begin_restricted_context(&context, self);
   g_ptr_array_unref(self->weak_refs);
+  filterx_eval_end_restricted_context(&context);
   if (self->deduplicated_objects)
     g_hash_table_unref(self->deduplicated_objects);
   if (self->frozen_objects)
