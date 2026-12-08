@@ -263,7 +263,7 @@ if(SYSLOG_NG_ENABLE_JIT)
       OUTPUT "${_bc}"
       COMMAND ${CMAKE_COMMAND} -E make_directory "${_bc_dir}"
       COMMAND ${LLVM_CLANG}
-              -D_GNU_SOURCE=1 -D_LARGEFILE64_SOURCE=1
+              -D_GNU_SOURCE=1 -D_LARGEFILE64_SOURCE=1 -DSYSLOG_NG_FILTERX_JIT_BITCODE=1
               "-I$<JOIN:$<TARGET_PROPERTY:syslog-ng,INCLUDE_DIRECTORIES>,;-I>"
               -emit-llvm -O3 --no-warnings -mno-outline-atomics
               -MMD -MP -MT "${_bc}" -MF "${_bc}.d"
