@@ -137,6 +137,70 @@ def test_clean_startup_and_shutdown(config, syslog_ng):
     syslog_ng.stop()
 
 
+@pytest.mark.parametrize(
+    "partitions, expected", [
+        ("3", ["3"]),
+        ("0, 7", ["0", "7"]),
+        ("2147483647", ["2147483647"]),
+    ],
+)
+def test_partition_numbers_are_assigned_as_written(config, syslog_ng, partitions, expected):
+    config.set_raw_config(
+        _kafka_source_config(
+            config.get_version(),
+            topic_clause=f'topic("my-topic" => "{partitions}")',
+        ),
+    )
+
+    syslog_ng.start(config)
+    for partition in expected:
+        assert syslog_ng.is_message_in_console_log(f"topic='my-topic', partition='{partition}'")
+    syslog_ng.stop()
+
+
+def test_disable_bookmarks_with_local_persist_store(config, syslog_ng):
+    """disable-bookmarks(yes) creates no local persists, so the offset
+    restore after the partition assignment must not look one up. The assign
+    strategy assigns at startup, a reachable broker is not needed."""
+    config.set_raw_config(
+        _kafka_source_config(
+            config.get_version(),
+            topic_clause='topic("my-topic" => "0")',
+            extra='disable-bookmarks(yes)',
+        ),
+    )
+
+    syslog_ng.start(config)
+    syslog_ng.stop()
+
+
+def test_failed_reload_reinitializes_the_old_config(config, syslog_ng, syslog_ng_ctl):
+    """A reload whose new config fails to initialize reverts to the old
+    config: the old kafka() source is deinitialized and initialized again,
+    which must not free its group id and topic list twice."""
+    config.set_raw_config(
+        _kafka_source_config(
+            config.get_version(),
+            topic_clause='topic("my-topic" => "0")',
+        ),
+    )
+    syslog_ng.start(config)
+
+    config.set_raw_config(
+        _kafka_source_config(
+            config.get_version(),
+            topic_clause='topic("my-topic" => "0")',
+            extra='config("totally.invalid.librdkafka.property" => "x")',
+        ),
+    )
+    config.write_config(syslog_ng.instance_paths.get_config_path())
+    syslog_ng_ctl.reload()
+
+    syslog_ng.wait_for_message_in_console_log("Error initializing new configuration, reverting to old config")
+    assert syslog_ng_ctl.is_control_socket_alive()
+    syslog_ng.stop()
+
+
 # ---------------------------------------------------------------------------
 #  Offline broker - retry / reconnect behaviour
 #
