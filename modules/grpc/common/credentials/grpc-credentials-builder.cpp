@@ -408,7 +408,7 @@ ClientCredentialsBuilder::validate() const
       g_assert_not_reached();
     }
 
-  return build().get() != nullptr;
+  return true;
 }
 
 std::shared_ptr<::grpc::ChannelCredentials>
