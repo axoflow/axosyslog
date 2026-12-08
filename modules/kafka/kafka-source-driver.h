@@ -100,6 +100,8 @@ struct _KafkaSourceDriver
   gint last_error;
 
   rd_kafka_t *kafka;
+  /* the consumer replaces these on every restart, while other threads yield them */
+  GMutex kafka_queues_mutex;
   rd_kafka_queue_t *consumer_kafka_queue;
   rd_kafka_queue_t *main_kafka_queue;
   rd_kafka_topic_partition_list_t *assigned_partitions;

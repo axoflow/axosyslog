@@ -1471,10 +1471,12 @@ void
 kafka_sd_wakeup_kafka_queues(KafkaSourceDriver *self)
 {
 #ifdef SYSLOG_NG_HAVE_RD_KAFKA_QUEUE_YIELD
+  g_mutex_lock(&self->kafka_queues_mutex);
   if (self->consumer_kafka_queue)
     rd_kafka_queue_yield(self->consumer_kafka_queue);
   if (self->main_kafka_queue)
     rd_kafka_queue_yield(self->main_kafka_queue);
+  g_mutex_unlock(&self->kafka_queues_mutex);
 #else
   msg_warning_once("kafka: rd_kafka_queue_yield() is not available in the linked librdkafka version, syslog-ng shutdown latency may increase to `poll_timeout` value");
 #endif
@@ -1853,6 +1855,7 @@ _free_init_resources(KafkaSourceDriver *self)
   self->requested_topics = NULL;
 
   g_mutex_clear(&self->state_mutex);
+  g_mutex_clear(&self->kafka_queues_mutex);
   g_mutex_clear(&self->partition_assignement_mutex);
   _destroy_msg_queues(self);
 
@@ -1898,6 +1901,7 @@ kafka_sd_init(LogPipe *s)
   self->stats_topics = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   self->stats_workers = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   g_mutex_init(&self->state_mutex);
+  g_mutex_init(&self->kafka_queues_mutex);
   self->state = KFS_UNKNOWN;
   self->last_error = -1;
 

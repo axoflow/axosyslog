@@ -421,8 +421,10 @@ _consumer_run(LogThreadedSourceWorker *worker)
   do
     {
       /* We just steal these from the main/consumer event loops to be able to stop the blocking rd_kafka_consumer_poll */
+      g_mutex_lock(&driver->kafka_queues_mutex);
       driver->consumer_kafka_queue = rd_kafka_queue_get_consumer(driver->kafka);
       driver->main_kafka_queue = rd_kafka_queue_get_main(driver->kafka);
+      g_mutex_unlock(&driver->kafka_queues_mutex);
 
       /* The order and the conditonal entering to the _run_consumer loop is very important here now for the assign strategy
        * see _kafka_error_cb for details */
@@ -436,10 +438,12 @@ _consumer_run(LogThreadedSourceWorker *worker)
           _stop_consumer(self);
         }
 
+      g_mutex_lock(&driver->kafka_queues_mutex);
       rd_kafka_queue_destroy(driver->consumer_kafka_queue);
       driver->consumer_kafka_queue = NULL;
       rd_kafka_queue_destroy(driver->main_kafka_queue);
       driver->main_kafka_queue = NULL;
+      g_mutex_unlock(&driver->kafka_queues_mutex);
 
       main_loop_worker_run_gc();
       exit_requested = main_loop_worker_job_quit();
