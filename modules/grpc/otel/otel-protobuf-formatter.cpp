@@ -534,6 +534,10 @@ _set_syslog_ng_nv_pairs_log_msg_foreach_fn(NVHandle handle, const gchar *name, c
   if (strcmp(name, "SOURCE") == 0)
     return FALSE;
 
+  /* unset or unknown type: nothing valid to send */
+  if (type == LM_VT_NONE || !log_msg_value_type_to_str(type))
+    return FALSE;
+
   KeyValueList *type_kvlist = lmvt_to_types_kvlist_mapping[type];
   if (type_kvlist == NULL)
     lmvt_to_types_kvlist_mapping[type] = type_kvlist = _create_types_kvlist_for_type(type, types);
@@ -557,7 +561,7 @@ ProtobufFormatter::set_syslog_ng_nv_pairs(LogMessage *msg, LogRecord &log_record
   KeyValue *n = log_record.add_attributes();
   n->set_key("n");
   KeyValueList *types = n->mutable_value()->mutable_kvlist_value();
-  KeyValueList *lmvt_to_types_kvlist_mapping[LM_VT_NONE] = { 0 };
+  KeyValueList *lmvt_to_types_kvlist_mapping[LM_VT_NONE + 1] = { 0 };
 
   gpointer user_data[2];
   user_data[0] = types;

@@ -1213,7 +1213,7 @@ syslogng::grpc::otel::ProtobufParser::set_syslog_ng_nv_pairs(LogMessage *msg, co
     {
       LogMessageValueType log_msg_type;
       const std::string &type_as_str = nv_pairs_by_type.key();
-      if (!log_msg_value_type_from_str(type_as_str.c_str(), &log_msg_type))
+      if (!log_msg_value_type_from_str(type_as_str.c_str(), &log_msg_type) || log_msg_type == LM_VT_NONE)
         {
           msg_debug("OpenTelemetry: unexpected attribute logmsg type, skipping",
                     evt_tag_msg_reference(msg),

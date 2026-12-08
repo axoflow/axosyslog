@@ -104,6 +104,8 @@ _update_context(GroupingParser *s, CorrelationContext *context, LogMessage *msg)
 {
   GroupingBy *self = (GroupingBy *) s;
 
+  /* the context keeps the message, later pipes must clone it before changing it */
+  log_msg_write_protect(msg);
   g_ptr_array_add(context->messages, log_msg_ref(msg));
 
   if (self->trigger_condition_expr &&
