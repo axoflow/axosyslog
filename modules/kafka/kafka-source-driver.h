@@ -122,7 +122,10 @@ struct _KafkaSourceDriver
   GAtomicCounter sleeping_thread_num;
 
   GHashTable *persists;
-  gboolean all_persists_ready;
+  /* consumer thread only: the persist of the partition seen last */
+  struct _KafkaSourcePersist *tracked_persist;
+  rd_kafka_topic_t *tracked_rkt;
+  int32_t tracked_partition;
   const gchar *persist_name;
 
   const gchar *stat_persist_name;
@@ -188,10 +191,7 @@ gboolean kafka_sd_store_persist_offset(KafkaSourceDriver *self,
                                        struct _KafkaSourcePersist *persist,
                                        int64_t offset);
 gboolean kafka_sd_parallel_processing(KafkaSourceDriver *self);
-gboolean kafka_sd_persist_all_ready(KafkaSourceDriver *self);
-gboolean kafka_sd_persist_is_ready(KafkaSourceDriver *self,
-                                   const gchar *msg_topic_name,
-                                   int32_t msg_partition);
+void kafka_sd_persist_track_offset(KafkaSourceDriver *self, rd_kafka_message_t *msg);
 
 void kafka_sd_update_msg_length_stats(KafkaSourceDriver *self, gsize len);
 void kafka_sd_inc_msg_topic_stats(KafkaSourceDriver *self, const gchar *topic);

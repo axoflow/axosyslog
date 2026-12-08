@@ -41,6 +41,7 @@ typedef struct _OffsetTracker
   guint64 window_start;         // first bit in bitmap corresponds to this offset
   guint64 window_size;          // number of bits allocated
   gboolean offsets_resolved;    // whether the initial offset setup is finished
+  guint64 last_dispatched;      // last offset the consumer handed out, only the consumer thread uses it
   guint8 *bitmap;               // the bit array
 
   KafkaSourcePersist *owner;    // This is just for easier debugging
@@ -91,10 +92,8 @@ _offset_tracker_new(KafkaSourcePersist *owner, gint64 committed_offset)
   /* If we use the offset tracker, it means a parallel processing mode is used, which means that messages
    * can be processed out-of-order. In this case, we cannot properly determine how to set up the offset tracker
    * until we receive the first message, which tells us the actual starting offset.
-   * NOTE: This is possible currently only because we use offsets_resolved/_offset_tracker_is_ready() in
-   *       _run_consumer of kafka-source-worker.c to keep the messages ordered (direct processing instead of queueing)
-   *       until the offset tracker is ready (the first oredered message is received).
-   *       After that point, the offset tracker will be able to handle out-of-order processing and the consumer start using the queues.
+   * NOTE: The consumer thread resolves it in kafka_source_persist_track_offset() before it hands out the first message,
+   *       so the acks can arrive out-of-order from the start.
    */
   t->offsets_resolved = FALSE;
 
@@ -181,12 +180,6 @@ _offset_tracker_free(OffsetTracker *t)
 }
 
 static inline gboolean
-_offset_tracker_is_ready(OffsetTracker *t)
-{
-  return t->offsets_resolved;
-}
-
-static inline gboolean
 _offset_tracker_try_bitmap_shift(OffsetTracker *t)
 {
   gboolean advanced = FALSE;
@@ -238,61 +231,9 @@ _offset_tracker_try_bitmap_shift(OffsetTracker *t)
   return FALSE;
 }
 
-static inline gboolean
-_offset_tracker_bitmap_set(OffsetTracker *t, guint64 offset, gboolean *partitions_changed)
+static void
+_offset_tracker_ensure_window(OffsetTracker *t, guint64 idx, guint64 offset)
 {
-  /* Handle initial offsets resolution on the first message, see _offset_tracker_new for details */
-  if (G_UNLIKELY(!_offset_tracker_is_ready(t)))
-    {
-      if (t->window_start != offset)
-        {
-          if (offset < t->window_start)
-            {
-              kafka_msg_debug("kafka: offset_tracker initial offset is behind the committed offset, possible data duplication",
-                              evt_tag_str("topic", t->owner->topic),
-                              evt_tag_int("partition", (int) t->owner->partition),
-                              evt_tag_long("window_start", t->window_start),
-                              evt_tag_long("first_message_offset", offset));
-            }
-          else
-            {
-              kafka_msg_debug("kafka: offset_tracker initial offset is ahead of the committed offset, possible data loss",
-                              evt_tag_str("topic", t->owner->topic),
-                              evt_tag_int("partition", (int) t->owner->partition),
-                              evt_tag_long("window_start", t->window_start),
-                              evt_tag_long("first_message_offset", offset));
-            }
-        }
-      t->offsets_resolved = TRUE;
-
-      t->committed = offset - 1;
-      t->window_start = t->committed + 1;
-
-      kafka_msg_trace("kafka: offset_tracker finished setup",
-                      evt_tag_str("topic", t->owner->topic),
-                      evt_tag_int("partition", (int) t->owner->partition),
-                      evt_tag_long("prev_committed_offset", t->committed),
-                      evt_tag_long("window_start", t->window_start),
-                      evt_tag_int("window_size", t->window_size));
-    }
-
-
-  if (offset < t->window_start)
-    {
-      /* This can happen no matter if we work with assign or subscribe strategy, explicitely assigned partitions which are removed and re-added
-       * will not signal any rebalance event, we have to deal with this case manually */
-      kafka_msg_debug("kafka: offset_tracker detected an offset behind of the committed offset, possible partition reassignment or recreation",
-                      evt_tag_str("topic", t->owner->topic),
-                      evt_tag_int("partition", (int) t->owner->partition),
-                      evt_tag_long("window_start", t->window_start),
-                      evt_tag_long("first_message_offset", offset));
-      /* Instead of manipulating the internal state and offset tracking, signal an error back to the owner (kafka-source-driver)
-       * and let it handle this case like a broker partition reassignment */
-      *partitions_changed = TRUE;
-      return FALSE;
-    }
-
-  guint64 idx = offset - t->window_start;
   if (idx >= t->window_size)
     {
       /* Check if the gap is suspiciously large
@@ -329,6 +270,91 @@ _offset_tracker_bitmap_set(OffsetTracker *t, guint64 offset, gboolean *partition
         }
       t->window_size = new_size;
     }
+}
+
+static void
+_offset_tracker_resolve_start(OffsetTracker *t, guint64 offset)
+{
+  if (t->window_start != offset)
+    {
+      if (offset < t->window_start)
+        {
+          kafka_msg_debug("kafka: offset_tracker initial offset is behind the committed offset, possible data duplication",
+                          evt_tag_str("topic", t->owner->topic),
+                          evt_tag_int("partition", (int) t->owner->partition),
+                          evt_tag_long("window_start", t->window_start),
+                          evt_tag_long("first_message_offset", offset));
+        }
+      else
+        {
+          kafka_msg_debug("kafka: offset_tracker initial offset is ahead of the committed offset, possible data loss",
+                          evt_tag_str("topic", t->owner->topic),
+                          evt_tag_int("partition", (int) t->owner->partition),
+                          evt_tag_long("window_start", t->window_start),
+                          evt_tag_long("first_message_offset", offset));
+        }
+    }
+  t->offsets_resolved = TRUE;
+
+  t->committed = offset - 1;
+  t->window_start = t->committed + 1;
+
+  kafka_msg_trace("kafka: offset_tracker finished setup",
+                  evt_tag_str("topic", t->owner->topic),
+                  evt_tag_int("partition", (int) t->owner->partition),
+                  evt_tag_long("prev_committed_offset", t->committed),
+                  evt_tag_long("window_start", t->window_start),
+                  evt_tag_int("window_size", t->window_size));
+  t->last_dispatched = offset;
+}
+
+/* The consumer sees every partition in offset order, so a jump means the offsets in between
+ * (transaction markers, compacted records) never come as messages; mark them as done. */
+static void
+_offset_tracker_track(OffsetTracker *t, guint64 offset)
+{
+  if (G_UNLIKELY(!t->offsets_resolved))
+    {
+      _offset_tracker_resolve_start(t, offset);
+      return;
+    }
+
+  if (offset > t->last_dispatched + 1)
+    {
+      guint64 from = MAX(t->last_dispatched + 1, t->window_start);
+      if (offset - 1 >= from)
+        {
+          _offset_tracker_ensure_window(t, offset - 1 - t->window_start, offset - 1);
+          for (guint64 o = from; o < offset; o++)
+            {
+              guint64 idx = o - t->window_start;
+              t->bitmap[idx / 8] |= (1 << (idx % 8));
+            }
+        }
+    }
+  t->last_dispatched = offset;
+}
+
+static inline gboolean
+_offset_tracker_bitmap_set(OffsetTracker *t, guint64 offset, gboolean *partitions_changed)
+{
+  if (offset < t->window_start)
+    {
+      /* This can happen no matter if we work with assign or subscribe strategy, explicitely assigned partitions which are removed and re-added
+       * will not signal any rebalance event, we have to deal with this case manually */
+      kafka_msg_debug("kafka: offset_tracker detected an offset behind of the committed offset, possible partition reassignment or recreation",
+                      evt_tag_str("topic", t->owner->topic),
+                      evt_tag_int("partition", (int) t->owner->partition),
+                      evt_tag_long("window_start", t->window_start),
+                      evt_tag_long("first_message_offset", offset));
+      /* Instead of manipulating the internal state and offset tracking, signal an error back to the owner (kafka-source-driver)
+       * and let it handle this case like a broker partition reassignment */
+      *partitions_changed = TRUE;
+      return FALSE;
+    }
+
+  guint64 idx = offset - t->window_start;
+  _offset_tracker_ensure_window(t, idx, offset);
 
   g_assert(offset >= t->window_start);
   t->bitmap[idx / 8] |= (1 << (idx % 8));
@@ -618,13 +644,23 @@ void kafka_source_persist_invalidate(KafkaSourcePersist *self)
   g_mutex_unlock(&self->mutex);
 }
 
-inline gboolean
-kafka_source_persist_is_ready(KafkaSourcePersist *self)
+void
+kafka_source_persist_track_offset(KafkaSourcePersist *self, int64_t offset)
 {
-  g_mutex_lock(&self->mutex);
-  gboolean ready = self->use_offset_tracker ? _offset_tracker_is_ready(self->tracker) : TRUE;
-  g_mutex_unlock(&self->mutex);
-  return ready;
+  if (!self->use_offset_tracker)
+    return;
+
+  /* only the consumer thread writes these, so it can read them without the lock */
+  OffsetTracker *t = self->tracker;
+  if (G_LIKELY(t->offsets_resolved && (guint64) offset == t->last_dispatched + 1))
+    {
+      t->last_dispatched = offset;
+      return;
+    }
+
+  _persist_lock(self);
+  _offset_tracker_track(t, offset);
+  _persist_unlock(self);
 }
 
 inline gboolean

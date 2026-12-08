@@ -52,7 +52,7 @@ gboolean kafka_source_persist_init(KafkaSourcePersist *self,
                                    int64_t override_position,
                                    gboolean use_offset_tracker);
 void kafka_source_persist_invalidate(KafkaSourcePersist *self);
-gboolean kafka_source_persist_is_ready(KafkaSourcePersist *self);
+void kafka_source_persist_track_offset(KafkaSourcePersist *self, int64_t offset);
 gboolean kafka_source_persist_matching(KafkaSourcePersist *self,
                                        const gchar *topic,
                                        int32_t partition);

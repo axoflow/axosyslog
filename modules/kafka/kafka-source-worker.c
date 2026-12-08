@@ -356,20 +356,10 @@ _run_consumer(KafkaSourceWorker *self, const gdouble iteration_sleep_time)
         }
       else
         {
-          gboolean can_use_queue = kafka_sd_using_queues(driver);
-          /* This is needed for now because offset tracker readiness for topics which has no stored offsets yet
-           * is only guaranteed after the first message is consumed for a given topic-partition
-           * (see kafka_source_persist_is_ready implementation and offset_tracker_new comments for details)
-           * TODO: improve offset tracker readiness handling to avoid this check per message
-           */
-          if (G_UNLIKELY(can_use_queue && persist_use_offset_tracker && !kafka_sd_persist_all_ready(driver)))
-            {
-              gboolean persist_is_ready = kafka_sd_persist_is_ready(driver, rd_kafka_topic_name(msg->rkt), msg->partition);
-              if (!persist_is_ready)
-                can_use_queue = FALSE;
-            }
+          if (persist_use_offset_tracker)
+            kafka_sd_persist_track_offset(driver, msg);
 
-          if (can_use_queue)
+          if (kafka_sd_using_queues(driver))
             {
               if (G_UNLIKELY(!_queue_message(self, msg, _next_target_queue_ndx(driver, &rr))))
                 rd_kafka_message_destroy(msg);

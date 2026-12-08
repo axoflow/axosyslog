@@ -950,7 +950,7 @@ _partitions_persists_destroy(KafkaSourceDriver *self)
     {
       g_hash_table_destroy(self->persists);
       self->persists = NULL;
-      self->all_persists_ready = FALSE;
+      self->tracked_persist = NULL;
     }
 }
 
@@ -1031,46 +1031,18 @@ kafka_sd_persist_add_msg_bookmark(KafkaSourceDriver *self,
             evt_tag_str("driver", self->super.super.super.id));
 }
 
-gboolean
-kafka_sd_persist_all_ready(KafkaSourceDriver *self)
+void
+kafka_sd_persist_track_offset(KafkaSourceDriver *self, rd_kafka_message_t *msg)
 {
-  if (self->all_persists_ready)
-    return TRUE;
-
-  gboolean all_persists_ready = TRUE;
-  GHashTableIter iter;
-  gpointer key, value;
-
-  g_hash_table_iter_init(&iter, self->persists);
-  while (g_hash_table_iter_next(&iter, &key, &value))
+  /* messages come in runs from one partition, so look the persist up only when the partition changes */
+  if (!self->tracked_persist || self->tracked_rkt != msg->rkt || self->tracked_partition != msg->partition)
     {
-      KafkaSourcePersist *persist = (KafkaSourcePersist *)value;
-      if (!kafka_source_persist_is_ready(persist))
-        {
-          all_persists_ready = FALSE;
-          break;
-        }
+      self->tracked_persist = _find_persist(self, rd_kafka_topic_name(msg->rkt), msg->partition);
+      g_assert(self->tracked_persist);
+      self->tracked_rkt = msg->rkt;
+      self->tracked_partition = msg->partition;
     }
-  self->all_persists_ready = all_persists_ready;
-
-  return all_persists_ready;
-}
-
-gboolean
-kafka_sd_persist_is_ready(KafkaSourceDriver *self,
-                          const gchar *msg_topic_name,
-                          int32_t msg_partition)
-{
-  if (self->all_persists_ready)
-    return TRUE;
-
-  gboolean this_persist_ready = FALSE;
-  KafkaSourcePersist *persist = _find_persist(self, msg_topic_name, msg_partition);
-  g_assert(persist);
-
-  this_persist_ready = kafka_source_persist_is_ready(persist);
-
-  return this_persist_ready;
+  kafka_source_persist_track_offset(self->tracked_persist, msg->offset);
 }
 
 inline guint
