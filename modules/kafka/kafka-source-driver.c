@@ -1167,10 +1167,10 @@ _apply_assigned_partitions(KafkaSourceDriver *self, rd_kafka_topic_partition_lis
                       evt_tag_str("driver", self->super.super.super.id));
     }
 
+  self->assignement_invalidated_signaled = FALSE;
   if (kafka_sd_using_queues(self))
     {
       self->reassign_signaled = FALSE;
-      self->assignement_invalidated_signaled = FALSE;
       kafka_sd_signal_queues(self);
     }
 
@@ -1504,9 +1504,10 @@ _kafka_rebalance_cb(rd_kafka_t *rk,
                     evt_tag_str("group_id", self->group_id),
                     evt_tag_str("driver", self->super.super.super.id));
           /* Clear the broker-side assignment too — without persists we cannot
-           * safely process messages from this assignment. The next rebalance or
-           * the consumer poll loop will surface the failed state. */
+           * safely process messages from this assignment. A stable group never
+           * rebalances on its own, so restart the consumer to get a fresh assignment. */
           _apply_assigned_partitions(self, NULL);
+          kafka_sd_signal_assignement_invalidated(self);
         }
       break;
 
