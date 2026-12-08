@@ -568,7 +568,8 @@ _load_persist_entry(KafkaSourcePersist *self, const gchar *persist_name, int64_t
   if (!persist_handle)
     return FALSE;
 
-  g_assert(_check_compatibility(self, persist_handle, persist_name));
+  if (!_check_compatibility(self, persist_handle, persist_name))
+    return FALSE;
 
   self->handle = persist_handle;
   if (self->use_offset_tracker)
