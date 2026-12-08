@@ -229,3 +229,11 @@ Test(test_block_config, nested_varargs_preserve_optional_empty_default)
               "filter f { outer(); };"));
   cr_assert(parsed_filter_matches());
 }
+
+Test(test_block_config, varargs_are_encoded_within_strings)
+{
+  cr_assert(parse_block_config(
+              "block filter outer(...) { \"`__VARARGS__`\" eq \"x(\\\"\\\") \" };"
+              "filter f { outer(x(\"\")); };"));
+  cr_assert(parsed_filter_matches());
+}
