@@ -49,7 +49,7 @@ Test(filterx_metrics_labels, null_labels)
   StatsClusterLabel *sc_labels;
   gsize len;
   FilterXObject *owner;
-  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len, &owner));
+  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len, NULL, &owner));
   cr_assert_null(owner);
   cr_assert(eq(sz, len, 0));
 
@@ -74,7 +74,7 @@ Test(filterx_metrics_labels, const_literal_generator_empty_labels)
   StatsClusterLabel *sc_labels;
   gsize len;
   FilterXObject *owner;
-  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len, &owner));
+  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len, NULL, &owner));
   cr_assert_null(owner);
   cr_assert(eq(sz, len, 0));
 
@@ -99,7 +99,7 @@ Test(filterx_metrics_labels, non_literal_empty_labels)
   StatsClusterLabel *sc_labels;
   gsize len;
   FilterXObject *owner;
-  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len, &owner));
+  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len, NULL, &owner));
   cr_assert_null(owner);
   cr_assert(eq(sz, len, 0));
 
@@ -128,7 +128,7 @@ Test(filterx_metrics_labels, const_literal_generator_labels)
   StatsClusterLabel *sc_labels;
   gsize len;
   FilterXObject *owner;
-  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len, &owner));
+  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len, NULL, &owner));
   cr_assert_null(owner);
   cr_assert(eq(sz, len, 2));
 
@@ -162,7 +162,7 @@ Test(filterx_metrics_labels, non_const_literal_generator_labels)
   StatsClusterLabel *sc_labels;
   gsize len;
   FilterXObject *owner;
-  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len, &owner));
+  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len, NULL, &owner));
   cr_assert_null(owner);
   cr_assert(eq(sz, len, 2));
 
