@@ -92,10 +92,13 @@ _format_sck(FilterXMetrics *self, StatsClusterKey *sck, DynMetricsStore *store, 
 
   StatsClusterLabel *labels;
   gsize labels_len;
-  if (!filterx_metrics_labels_format(self->labels, store, &labels, &labels_len, labels_owner))
+  StatsClusterLabelsBlob blob;
+  if (!filterx_metrics_labels_format(self->labels, store, &labels, &labels_len, &blob, labels_owner))
     return FALSE;
 
   stats_cluster_single_key_set(sck, name, labels, labels_len);
+  if (blob.data)
+    stats_cluster_key_set_labels_blob(sck, &blob);
   return TRUE;
 }
 
