@@ -501,6 +501,57 @@ error:
   return NULL;
 }
 
+/* Evaluates the elements of a literal dict into @keys and @values, for a
+ * caller that stores them somewhere else than a dict of their own (e.g.
+ * "mapping += {...}").  An element whose value is null or fails with ?? is
+ * skipped, as when the dict is built.  Returns the number of elements
+ * evaluated, -1 on error (nothing is returned then), or -2 if the dict has
+ * more than @max elements. */
+gssize
+filterx_literal_dict_eval_elements(FilterXExpr *s, FilterXObject **keys, FilterXObject **values, gsize max)
+{
+  FilterXLiteralContainer *self = (FilterXLiteralContainer *) s;
+
+  gsize len = filterx_pointer_list_get_length(&self->elements);
+  if (len > max)
+    return -2;
+
+  gsize n = 0;
+  for (gsize i = 0; i < len; i++)
+    {
+      FilterXLiteralElement *elem = (FilterXLiteralElement *) filterx_pointer_list_index_fast(&self->elements, i);
+
+      FilterXObject *key, *value;
+      if (!_literal_dict_eval_elem(self, elem, &key, &value, FALSE))
+        goto error;
+
+      if (elem->nullv)
+        {
+          if (!value)
+            filterx_eval_dump_errors("FilterX: null coalesce assignment suppressing error");
+          if (!value || filterx_object_extract_null(value))
+            {
+              filterx_object_unref(value);
+              filterx_object_unref(key);
+              continue;
+            }
+        }
+
+      keys[n] = key;
+      values[n] = value;
+      n++;
+    }
+
+  return n;
+error:
+  for (gsize i = 0; i < n; i++)
+    {
+      filterx_object_unref(keys[i]);
+      filterx_object_unref(values[i]);
+    }
+  return -1;
+}
+
 /* Literal dict objects */
 
 gboolean
