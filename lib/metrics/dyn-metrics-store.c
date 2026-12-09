@@ -32,6 +32,8 @@ struct _DynMetricsStore
 {
   GHashTable *clusters;
   GArray *label_buffers;
+  /* reused for the label block of keys that come without one */
+  GString *labels_blob;
 };
 
 static StatsCluster *
@@ -70,6 +72,7 @@ dyn_metrics_store_new(void)
                                          NULL,
                                          (GDestroyNotify) _unregister_single_cluster_locked);
   self->label_buffers = g_array_new(FALSE, FALSE, sizeof(StatsClusterLabel));
+  self->labels_blob = g_string_sized_new(256);
 
   return self;
 }
@@ -79,12 +82,21 @@ dyn_metrics_store_free(DynMetricsStore *self)
 {
   g_hash_table_destroy(self->clusters);
   g_array_free(self->label_buffers, TRUE);
+  g_string_free(self->labels_blob, TRUE);
   g_free(self);
 }
 
 StatsCounterItem *
 dyn_metrics_store_retrieve_counter(DynMetricsStore *self, StatsClusterKey *key, gint level)
 {
+  /* hash and compare the labels as one block, see StatsClusterKey */
+  if (!key->labels_blob.data)
+    {
+      g_string_truncate(self->labels_blob, 0);
+      stats_cluster_labels_pack(key->labels, key->labels_len, self->labels_blob);
+      stats_cluster_labels_blob_init(&key->labels_blob, self->labels_blob->str, self->labels_blob->len);
+    }
+
   StatsCluster *cluster = g_hash_table_lookup(self->clusters, key);
   if (!cluster)
     {
@@ -164,14 +176,8 @@ dyn_metrics_store_get_cached_labels_len(DynMetricsStore *self)
   return self->label_buffers->len;
 }
 
-static gint
-_label_cmp(StatsClusterLabel *lhs, StatsClusterLabel *rhs)
-{
-  return strcmp(lhs->name, rhs->name);
-}
-
 void
 dyn_metrics_store_sort_cached_labels(DynMetricsStore *self)
 {
-  g_array_sort(self->label_buffers, (GCompareFunc) _label_cmp);
+  stats_cluster_labels_sort((StatsClusterLabel *) self->label_buffers->data, self->label_buffers->len);
 }

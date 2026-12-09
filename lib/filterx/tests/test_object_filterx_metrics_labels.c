@@ -21,24 +21,377 @@
  *
  */
 #include <criterion/criterion.h>
+#include <criterion/new/assert.h>
 #include "libtest/filterx-lib.h"
 
 #include "filterx/object-metrics-labels.h"
+#include "filterx/object-string.h"
+#include "filterx/object-primitive.h"
+#include "filterx/filterx-eval.h"
+#include "filterx/object-null.h"
+#include "filterx/object-dict.h"
+#include "stats/stats-cluster.h"
 
 #include "apphook.h"
 #include "scratch-buffers.h"
 
 static void
+_set_label(FilterXObject *labels, const gchar *name, const gchar *value)
+{
+  FilterXObject *key = filterx_string_new(name, -1);
+  FilterXObject *v = filterx_string_new(value, -1);
+  cr_assert(filterx_object_set_subscript(labels, key, &v));
+  filterx_object_unref(v);
+  filterx_object_unref(key);
+}
+
+/* the labels are sorted, and the blob is what they pack into */
+#define _assert_labels(...) _assert_labels_at(__LINE__, __VA_ARGS__)
+static void
+_assert_labels_at(gint line, FilterXObject *labels, const gchar *expected[][2], gsize expected_len)
+{
+  gsize len;
+  StatsClusterLabel *l = filterx_object_metrics_labels_get_value_ref(labels, &len);
+  cr_assert(eq(sz, len, expected_len));
+  for (gsize i = 0; i < len; i++)
+    {
+      cr_assert(eq(u32, l[i].name_len, (guint32) strlen(expected[i][0])), "line %d: name length at %zu", line, i);
+      cr_assert(eq(int, memcmp(l[i].name, expected[i][0], l[i].name_len), 0), "name at %zu", i);
+      cr_assert(eq(u32, l[i].value_len, (guint32) strlen(expected[i][1])), "value length at %zu", i);
+      cr_assert(eq(int, memcmp(l[i].value, expected[i][1], l[i].value_len), 0), "value at %zu", i);
+    }
+
+  GString *packed = g_string_new(NULL);
+  stats_cluster_labels_pack(l, len, packed);
+  StatsClusterLabelsBlob blob;
+  filterx_object_metrics_labels_get_blob(labels, &blob);
+  cr_assert(eq(sz, blob.len, packed->len));
+  cr_assert(eq(int, memcmp(blob.data, packed->str, blob.len), 0));
+  cr_assert(eq(uint, blob.hash, stats_cluster_labels_blob_hash(packed->str, packed->len)));
+  g_string_free(packed, TRUE);
+}
+
+Test(filterx_object_metrics_labels, test_blob_follows_the_labels_and_dedup_sorts_them_again)
+{
+  FilterXObject *labels = filterx_object_metrics_labels_new();
+
+  _set_label(labels, "zone", "a");
+  _set_label(labels, "app", "b");
+  _set_label(labels, "zone", "c");
+  _assert_labels(labels, (const gchar *[][2])
+  {
+    { "app", "b" }, { "zone", "a" }, { "zone", "c" }
+  }, 3);
+
+  _set_label(labels, "host", "d");
+  _assert_labels(labels, (const gchar *[][2])
+  {
+    { "app", "b" }, { "host", "d" }, { "zone", "a" }, { "zone", "c" }
+  }, 4);
+
+  /* the last value of a name wins, the labels stay sorted */
+  FilterXObject *args[] = { labels };
+  FilterXObject *result = filterx_simple_function_dedup_metrics_labels(NULL, args, 1);
+  cr_assert(filterx_boolean_get_value(result));
+  filterx_object_unref(result);
+  _assert_labels(labels, (const gchar *[][2])
+  {
+    { "app", "b" }, { "host", "d" }, { "zone", "c" }
+  }, 3);
+
+  FilterXObject *key = filterx_string_new("host", -1);
+  cr_assert(filterx_object_unset_key(labels, key));
+  filterx_object_unref(key);
+  _assert_labels(labels, (const gchar *[][2])
+  {
+    { "app", "b" }, { "zone", "c" }
+  }, 2);
+
+  filterx_object_unref(labels);
+}
+
+static void
 setup(void)
 {
   app_startup();
+  init_libtest_filterx();
 }
 
 static void
 teardown(void)
 {
+  deinit_libtest_filterx();
   scratch_buffers_explicit_gc();
   app_shutdown();
 }
 
 TestSuite(filterx_object_metrics_labels, .init = setup, .fini = teardown);
+
+Test(filterx_object_metrics_labels, test_dedup_keeps_the_last_value_of_each_name)
+{
+  FilterXObject *labels = filterx_object_metrics_labels_new();
+
+  /* sorted before dedup: the blob has to follow the shrinking */
+  _set_label(labels, "b", "1");
+  _set_label(labels, "a", "2");
+  _set_label(labels, "b", "3");
+  _set_label(labels, "a", "4");
+  _set_label(labels, "c", "5");
+  _set_label(labels, "b", "6");
+  _assert_labels(labels, (const gchar *[][2])
+  {
+    { "a", "2" }, { "a", "4" }, { "b", "1" }, { "b", "3" }, { "b", "6" }, { "c", "5" }
+  }, 6);
+
+  FilterXObject *args[] = { labels };
+  FilterXObject *result = filterx_simple_function_dedup_metrics_labels(NULL, args, 1);
+  cr_assert(filterx_boolean_get_value(result));
+  filterx_object_unref(result);
+  _assert_labels(labels, (const gchar *[][2])
+  {
+    { "a", "4" }, { "b", "6" }, { "c", "5" }
+  }, 3);
+
+  filterx_object_unref(labels);
+}
+
+Test(filterx_object_metrics_labels, test_names_sharing_a_prefix_sort_by_length)
+{
+  FilterXObject *labels = filterx_object_metrics_labels_new();
+
+  _set_label(labels, "ab", "1");
+  _set_label(labels, "a", "2");
+  _set_label(labels, "abc", "3");
+  _set_label(labels, "a", "4");
+
+  FilterXObject *args[] = { labels };
+  FilterXObject *result = filterx_simple_function_dedup_metrics_labels(NULL, args, 1);
+  cr_assert(filterx_boolean_get_value(result));
+  filterx_object_unref(result);
+  _assert_labels(labels, (const gchar *[][2])
+  {
+    { "a", "4" }, { "ab", "1" }, { "abc", "3" }
+  }, 3);
+
+  filterx_object_unref(labels);
+}
+
+Test(filterx_object_metrics_labels, test_number_of_labels_is_limited)
+{
+  FilterXObject *labels = filterx_object_metrics_labels_new();
+
+  for (gint i = 0; i < FILTERX_METRICS_LABELS_MAX; i++)
+    {
+      gchar name[16];
+      g_snprintf(name, sizeof(name), "l%d", i);
+      _set_label(labels, name, "v");
+    }
+
+  FilterXObject *key = filterx_string_new("one_too_many", -1);
+  FilterXObject *value = filterx_string_new("v", -1);
+  cr_assert_not(filterx_object_set_subscript(labels, key, &value));
+  filterx_object_unref(value);
+  filterx_object_unref(key);
+  filterx_eval_clear_errors();
+
+  guint64 len;
+  cr_assert(filterx_object_len(labels, &len));
+  cr_assert(eq(u64, len, FILTERX_METRICS_LABELS_MAX));
+
+  filterx_object_unref(labels);
+}
+
+static void
+_set_null_label(FilterXObject *labels, const gchar *name)
+{
+  FilterXObject *key = filterx_string_new(name, -1);
+  FilterXObject *v = filterx_null_new();
+  cr_assert(filterx_object_set_subscript(labels, key, &v));
+  filterx_object_unref(v);
+  filterx_object_unref(key);
+}
+
+Test(filterx_object_metrics_labels, test_empty_value_drops_the_name_in_dedup)
+{
+  FilterXObject *labels = filterx_object_metrics_labels_new();
+
+  _set_label(labels, "app", "a");
+  _set_label(labels, "app", "");
+  _set_label(labels, "host", "h");
+  _set_null_label(labels, "host");
+  _set_label(labels, "zone", "");
+  _set_label(labels, "zone", "z");
+  _set_null_label(labels, "vendor");
+
+  /* the last value of each name decides, but empty values are not labels */
+  guint64 len;
+  cr_assert(filterx_object_len(labels, &len));
+  cr_assert(eq(u64, len, 3));
+
+  FilterXObject *key = filterx_string_new("host", -1);
+  cr_assert_not(filterx_object_is_key_set(labels, key));
+  cr_assert_null(filterx_object_get_subscript(labels, key));
+  filterx_object_unref(key);
+
+  FilterXObject *args[] = { labels };
+  FilterXObject *result = filterx_simple_function_dedup_metrics_labels(NULL, args, 1);
+  cr_assert(filterx_boolean_get_value(result));
+  filterx_object_unref(result);
+  _assert_labels(labels, (const gchar *[][2])
+  {
+    { "zone", "z" },
+  }, 1);
+
+  filterx_object_unref(labels);
+}
+
+Test(filterx_object_metrics_labels, test_empty_values_are_dropped_without_dedup)
+{
+  FilterXObject *labels = filterx_object_metrics_labels_new();
+
+  _set_label(labels, "app", "a");
+  _set_label(labels, "app", "");
+  _set_null_label(labels, "host");
+  _set_label(labels, "zone", "z");
+
+  _assert_labels(labels, (const gchar *[][2])
+  {
+    { "app", "a" }, { "zone", "z" }
+  }, 2);
+
+  filterx_object_unref(labels);
+}
+
+Test(filterx_object_metrics_labels, test_clone_keeps_empty_values)
+{
+  FilterXObject *labels = filterx_object_metrics_labels_new();
+
+  _set_label(labels, "app", "a");
+  _set_label(labels, "app", "");
+  _set_label(labels, "zone", "z");
+
+  FilterXObject *cloned = filterx_object_dup(labels);
+  FilterXObject *args[] = { cloned };
+  FilterXObject *result = filterx_simple_function_dedup_metrics_labels(NULL, args, 1);
+  cr_assert(filterx_boolean_get_value(result));
+  filterx_object_unref(result);
+  _assert_labels(cloned, (const gchar *[][2])
+  {
+    { "zone", "z" },
+  }, 1);
+
+  filterx_object_unref(cloned);
+  filterx_object_unref(labels);
+}
+
+Test(filterx_object_metrics_labels, test_clone_is_independent_of_the_original)
+{
+  FilterXObject *labels = filterx_object_metrics_labels_new();
+
+  _set_label(labels, "zone", "z");
+  _set_label(labels, "app", "a");
+  FilterXObject *args[] = { labels };
+  FilterXObject *result = filterx_simple_function_dedup_metrics_labels(NULL, args, 1);
+  filterx_object_unref(result);
+
+  FilterXObject *cloned = filterx_object_dup(labels);
+  _set_label(cloned, "host", "h");
+  _assert_labels(labels, (const gchar *[][2])
+  {
+    { "app", "a" },
+    { "zone", "z" },
+  }, 2);
+  filterx_object_unref(labels);
+
+  args[0] = cloned;
+  result = filterx_simple_function_dedup_metrics_labels(NULL, args, 1);
+  filterx_object_unref(result);
+  _assert_labels(cloned, (const gchar *[][2])
+  {
+    { "app", "a" },
+    { "host", "h" },
+    { "zone", "z" },
+  }, 3);
+
+  filterx_object_unref(cloned);
+}
+
+Test(filterx_object_metrics_labels, test_removed_labels_release_their_objects)
+{
+  FilterXObject *labels = filterx_object_metrics_labels_new();
+  FilterXObject *key = filterx_string_new("app", -1);
+  FilterXObject *value = filterx_string_new("a", -1);
+
+  _set_label(labels, "zone", "z");
+  for (gint i = 0; i < 4 * FILTERX_METRICS_LABELS_MAX; i++)
+    {
+      FilterXObject *v = filterx_object_ref(value);
+      cr_assert(filterx_object_set_subscript(labels, key, &v));
+      filterx_object_unref(v);
+
+      FilterXObject *args[] = { labels };
+      FilterXObject *result = filterx_simple_function_dedup_metrics_labels(NULL, args, 1);
+      filterx_object_unref(result);
+    }
+  filterx_object_unref(value);
+  filterx_object_unref(key);
+
+  _assert_labels(labels, (const gchar *[][2])
+  {
+    { "app", "a" },
+    { "zone", "z" },
+  }, 2);
+
+  filterx_object_unref(labels);
+}
+
+static void
+_set_dict_elem(FilterXObject *dict, const gchar *name, FilterXObject *value)
+{
+  FilterXObject *key = filterx_string_new(name, -1);
+  cr_assert(filterx_object_set_subscript(dict, key, &value));
+  filterx_object_unref(value);
+  filterx_object_unref(key);
+}
+
+Test(filterx_object_metrics_labels, test_add_inplace_appends_the_elements_of_a_dict)
+{
+  FilterXObject *labels = filterx_object_metrics_labels_new();
+  _set_label(labels, "app", "a");
+  _set_label(labels, "zone", "z");
+
+  FilterXObject *dict = filterx_dict_new();
+  _set_dict_elem(dict, "port", filterx_integer_new(514));
+  _set_dict_elem(dict, "zone", filterx_string_new("", -1));
+  _set_dict_elem(dict, "nothing", filterx_null_new());
+  _set_dict_elem(dict, "host", filterx_string_new("h", -1));
+
+  FilterXObject *result = filterx_object_add_inplace(labels, dict);
+  cr_assert(result == labels);
+  filterx_object_unref(result);
+  filterx_object_unref(dict);
+
+  FilterXObject *args[] = { labels };
+  result = filterx_simple_function_dedup_metrics_labels(NULL, args, 1);
+  filterx_object_unref(result);
+  _assert_labels(labels, (const gchar *[][2])
+  {
+    { "app", "a" },
+    { "host", "h" },
+    { "port", "514" },
+  }, 3);
+
+  filterx_object_unref(labels);
+}
+
+Test(filterx_object_metrics_labels, test_add_inplace_refuses_a_non_mapping)
+{
+  FilterXObject *labels = filterx_object_metrics_labels_new();
+  FilterXObject *other = filterx_string_new("x", -1);
+
+  cr_assert_null(filterx_object_add_inplace(labels, other));
+  filterx_eval_clear_errors();
+
+  filterx_object_unref(other);
+  filterx_object_unref(labels);
+}

@@ -20,7 +20,14 @@
  *
  */
 #include "expr-plus-assign.h"
+#include "expr-literal-container.h"
 #include "filterx-eval.h"
+#include "filterx-mapping.h"
+#include "object-dict.h"
+
+/* the most elements of a literal dict that "mapping += {...}" sets
+ * without building the dict */
+#define PLUS_ASSIGN_LITERAL_DICT_MAX 16
 
 typedef struct FilterXOperatorPlusAssign
 {
@@ -28,9 +35,75 @@ typedef struct FilterXOperatorPlusAssign
 } FilterXOperatorPlusAssign;
 
 static FilterXObject *
+_set_elements(FilterXObject *object, FilterXObject **keys, FilterXObject **values, gsize n)
+{
+  for (gsize i = 0; i < n; i++)
+    {
+      FilterXObject *value = filterx_object_cow_fork2(filterx_object_ref(values[i]), NULL);
+      gboolean success = filterx_object_set_subscript(object, keys[i], &value);
+      filterx_object_unref(value);
+      if (!success)
+        {
+          filterx_eval_push_error_static_info("Failed to add to object", "set-subscript() method failed");
+          return NULL;
+        }
+    }
+  return filterx_object_ref(object);
+}
+
+/* "mapping += {...}": the same as merging the dict the literal evaluates
+ * to, but the elements are set on the mapping one by one, without building
+ * that dict first.  The elements are all evaluated before the first one is
+ * set, as with the dict.  Anything else than a mapping gets the dict. */
+static FilterXObject *
+_eval_plus_assign_literal_dict(FilterXOperatorPlusAssign *self)
+{
+  FilterXObject *keys[PLUS_ASSIGN_LITERAL_DICT_MAX];
+  FilterXObject *values[PLUS_ASSIGN_LITERAL_DICT_MAX];
+
+  gssize n = filterx_literal_dict_eval_elements(self->super.rhs, keys, values, G_N_ELEMENTS(keys));
+  if (n < 0)
+    return NULL;
+
+  FilterXObject *result = NULL;
+  FilterXObject *object = filterx_expr_eval_typed(self->super.lhs);
+  if (!object)
+    goto exit;
+
+  if (filterx_object_is_type(filterx_ref_unwrap_ro(object), &FILTERX_TYPE_NAME(mapping)))
+    {
+      result = _set_elements(object, keys, values, n);
+      goto exit;
+    }
+
+  FilterXObject *dict = filterx_dict_sized_new(n);
+  FilterXObject *stored = _set_elements(dict, keys, values, n);
+  if (stored)
+    {
+      filterx_object_unref(stored);
+      result = filterx_expr_plus_assign(self->super.lhs, dict);
+    }
+  filterx_object_unref(dict);
+
+exit:
+  filterx_object_unref(object);
+  for (gssize i = 0; i < n; i++)
+    {
+      filterx_object_unref(keys[i]);
+      filterx_object_unref(values[i]);
+    }
+  return result;
+}
+
+static FilterXObject *
 _eval_plus_assign(FilterXExpr *s)
 {
   FilterXOperatorPlusAssign *self = (FilterXOperatorPlusAssign *) s;
+
+  if (filterx_expr_is_literal_dict(self->super.rhs) &&
+      self->super.lhs->plus_assign == filterx_expr_plus_assign_method &&
+      filterx_literal_container_len(self->super.rhs) <= PLUS_ASSIGN_LITERAL_DICT_MAX)
+    return _eval_plus_assign_literal_dict(self);
 
   FilterXObject *rhs_object = filterx_expr_eval_typed(self->super.rhs);
   if (!rhs_object)
