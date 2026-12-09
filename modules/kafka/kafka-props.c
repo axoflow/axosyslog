@@ -46,6 +46,24 @@ kafka_property_free(KafkaProperty *self)
   g_free(self);
 }
 
+/* librdkafka applies the properties in list order, so the last one with the name is the effective one */
+KafkaProperty *
+kafka_property_list_find_not_empty(GList *l, const gchar *name)
+{
+  KafkaProperty *last = NULL;
+
+  for (GList *li = l; li; li = li->next)
+    {
+      KafkaProperty *kp = (KafkaProperty *) li->data;
+      if (g_strcmp0(kp->name, name) == 0)
+        last = kp;
+    }
+
+  if (last && last->value && last->value[0] != '\0')
+    return last;
+  return NULL;
+}
+
 void
 kafka_property_list_free(GList *l)
 {
