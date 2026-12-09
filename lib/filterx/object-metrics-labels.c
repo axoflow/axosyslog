@@ -312,45 +312,30 @@ _free(FilterXObject *s)
   filterx_object_free_method(s);
 }
 
+/* The sort is stable, so of the labels sharing a name, the one set last
+ * ends its run: keep that one.  Done in place, the labels only move towards
+ * the front, nothing is allocated. */
 static void
 _dedup(FilterXObjectMetricsLabels *self)
 {
-  GHashTable *labels_map = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, NULL);
+  StatsClusterLabel *labels = (StatsClusterLabel *) self->labels->data;
+  guint len = self->labels->len;
 
-  /* NOTE: nul terminated labels are stored on the stack if they are not NUL
-   * terminated originally, but this is not a problem, the hash table is
-   * only used locally.
-   */
-  for (guint i = 0; i < self->labels->len; i++)
+  if (!self->sorted)
+    stats_cluster_labels_sort(labels, len);
+
+  guint kept = 0;
+  for (guint i = 0; i < len; i++)
     {
-      StatsClusterLabel *label = &g_array_index(self->labels, StatsClusterLabel, i);
-
-      const gchar *label_name = label->name;
-      APPEND_ZERO(label_name, label_name, label->name_len);
-      g_hash_table_replace(labels_map, (gpointer) label_name, label);
+      if (i + 1 < len && stats_cluster_label_name_equals(&labels[i], labels[i + 1].name, labels[i + 1].name_len))
+        continue;
+      labels[kept++] = labels[i];
     }
 
-  g_array_set_size(self->labels, 0);
+  g_array_set_size(self->labels, kept);
 
-  GHashTableIter iter;
-  g_hash_table_iter_init(&iter, labels_map);
-
-  gpointer k, v;
-  while (g_hash_table_iter_next(&iter, &k, &v))
-    {
-      StatsClusterLabel *label = v;
-      g_array_append_val(self->labels, *label);
-    }
-
+  self->sorted = TRUE;
   self->deduped = TRUE;
-
-  g_hash_table_unref(labels_map);
-}
-
-static gint
-_label_cmp(const StatsClusterLabel *lhs, const StatsClusterLabel *rhs)
-{
-  return strcmp(lhs->name, rhs->name);
 }
 
 StatsClusterLabel *
@@ -360,7 +345,7 @@ filterx_object_metrics_labels_get_value_ref(FilterXObject *s, gsize *len)
 
   if (!self->sorted)
     {
-      g_array_sort(self->labels, (GCompareFunc) _label_cmp);
+      stats_cluster_labels_sort((StatsClusterLabel *) self->labels->data, self->labels->len);
       self->sorted = TRUE;
     }
 
