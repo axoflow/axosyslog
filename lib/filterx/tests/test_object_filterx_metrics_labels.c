@@ -130,7 +130,7 @@ Test(filterx_object_metrics_labels, test_dedup_keeps_the_last_value_of_each_name
 {
   FilterXObject *labels = filterx_object_metrics_labels_new();
 
-  /* already sorted when dedup runs, which then only drops labels */
+  /* sorted before dedup: the blob has to follow the shrinking */
   _set_label(labels, "b", "1");
   _set_label(labels, "a", "2");
   _set_label(labels, "b", "3");
@@ -281,6 +281,38 @@ Test(filterx_object_metrics_labels, test_clone_keeps_empty_values)
 
   filterx_object_unref(cloned);
   filterx_object_unref(labels);
+}
+
+Test(filterx_object_metrics_labels, test_clone_is_independent_of_the_original)
+{
+  FilterXObject *labels = filterx_object_metrics_labels_new();
+
+  _set_label(labels, "zone", "z");
+  _set_label(labels, "app", "a");
+  FilterXObject *args[] = { labels };
+  FilterXObject *result = filterx_simple_function_dedup_metrics_labels(NULL, args, 1);
+  filterx_object_unref(result);
+
+  FilterXObject *cloned = filterx_object_dup(labels);
+  _set_label(cloned, "host", "h");
+  _assert_labels(labels, (const gchar *[][2])
+  {
+    { "app", "a" },
+    { "zone", "z" },
+  }, 2);
+  filterx_object_unref(labels);
+
+  args[0] = cloned;
+  result = filterx_simple_function_dedup_metrics_labels(NULL, args, 1);
+  filterx_object_unref(result);
+  _assert_labels(cloned, (const gchar *[][2])
+  {
+    { "app", "a" },
+    { "host", "h" },
+    { "zone", "z" },
+  }, 3);
+
+  filterx_object_unref(cloned);
 }
 
 Test(filterx_object_metrics_labels, test_removed_labels_release_their_objects)
