@@ -27,6 +27,8 @@
 #include "filterx/object-metrics-labels.h"
 #include "filterx/object-string.h"
 #include "filterx/object-primitive.h"
+#include "filterx/filterx-eval.h"
+#include "filterx/object-extractor.h"
 #include "stats/stats-cluster.h"
 
 #include "apphook.h"
@@ -60,6 +62,15 @@ _assert_labels_at(gint line, FilterXObject *labels, const gchar *expected[][2], 
 }
 
 static void
+_assert_string_value(FilterXObject *value, const gchar *expected)
+{
+  const gchar *str;
+  gsize len;
+  cr_assert(filterx_object_extract_string_ref(value, &str, &len));
+  cr_assert(eq(int, len == strlen(expected) && memcmp(str, expected, len) == 0, TRUE), "expected %s", expected);
+}
+
+static void
 setup(void)
 {
   app_startup();
@@ -78,7 +89,7 @@ TestSuite(filterx_object_metrics_labels, .init = setup, .fini = teardown);
 
 Test(filterx_object_metrics_labels, test_dedup_keeps_the_last_value_of_each_name)
 {
-  FilterXObject *labels = filterx_object_metrics_labels_new(4);
+  FilterXObject *labels = filterx_object_metrics_labels_new();
 
   /* already sorted when dedup runs, which then only drops labels */
   _set_label(labels, "b", "1");
@@ -106,7 +117,7 @@ Test(filterx_object_metrics_labels, test_dedup_keeps_the_last_value_of_each_name
 
 Test(filterx_object_metrics_labels, test_names_sharing_a_prefix_sort_by_length)
 {
-  FilterXObject *labels = filterx_object_metrics_labels_new(4);
+  FilterXObject *labels = filterx_object_metrics_labels_new();
 
   _set_label(labels, "ab", "1");
   _set_label(labels, "a", "2");
@@ -121,6 +132,95 @@ Test(filterx_object_metrics_labels, test_names_sharing_a_prefix_sort_by_length)
   {
     { "a", "4" }, { "ab", "1" }, { "abc", "3" }
   }, 3);
+
+  filterx_object_unref(labels);
+}
+
+Test(filterx_object_metrics_labels, test_number_of_labels_is_limited)
+{
+  FilterXObject *labels = filterx_object_metrics_labels_new();
+
+  for (gint i = 0; i < FILTERX_METRICS_LABELS_MAX; i++)
+    {
+      gchar name[16];
+      g_snprintf(name, sizeof(name), "l%d", i);
+      _set_label(labels, name, "v");
+    }
+
+  FilterXObject *key = filterx_string_new("one_too_many", -1);
+  FilterXObject *value = filterx_string_new("v", -1);
+  cr_assert_not(filterx_object_set_subscript(labels, key, &value));
+  filterx_object_unref(value);
+  filterx_object_unref(key);
+  filterx_eval_clear_errors();
+
+  guint64 len;
+  cr_assert(filterx_object_len(labels, &len));
+  cr_assert(eq(u64, len, FILTERX_METRICS_LABELS_MAX));
+
+  /* a name that is set again fits, each replacement leaves the old value
+   * behind in objects[] */
+  for (gint i = 0; i < 200; i++)
+    _set_label(labels, "l0", i % 2 ? "b" : "c");
+
+  cr_assert(filterx_object_len(labels, &len));
+  cr_assert(eq(u64, len, FILTERX_METRICS_LABELS_MAX));
+  key = filterx_string_new("l0", -1);
+  value = filterx_object_get_subscript(labels, key);
+  _assert_string_value(value, "b");
+  filterx_object_unref(value);
+  filterx_object_unref(key);
+
+  filterx_object_unref(labels);
+}
+
+Test(filterx_object_metrics_labels, test_duplicates_do_not_count_towards_the_limit)
+{
+  FilterXObject *labels = filterx_object_metrics_labels_new();
+
+  for (gint i = 0; i < 3 * FILTERX_METRICS_LABELS_MAX; i++)
+    {
+      gchar value[16];
+      g_snprintf(value, sizeof(value), "%d", i);
+      _set_label(labels, "k", value);
+      _set_label(labels, "e", i % 2 ? "y" : "x");
+    }
+
+  FilterXObject *args[] = { labels };
+  filterx_object_unref(filterx_simple_function_dedup_metrics_labels(NULL, args, 1));
+  _assert_labels(labels, (const gchar *[][2])
+  {
+    { "e", "y" }, { "k", "191" }
+  }, 2);
+
+  filterx_object_unref(labels);
+}
+
+Test(filterx_object_metrics_labels, test_removed_labels_release_their_objects)
+{
+  FilterXObject *labels = filterx_object_metrics_labels_new();
+  FilterXObject *key = filterx_string_new("app", -1);
+  FilterXObject *value = filterx_string_new("a", -1);
+
+  _set_label(labels, "zone", "z");
+  for (gint i = 0; i < 4 * FILTERX_METRICS_LABELS_MAX; i++)
+    {
+      FilterXObject *v = filterx_object_ref(value);
+      cr_assert(filterx_object_set_subscript(labels, key, &v));
+      filterx_object_unref(v);
+
+      FilterXObject *args[] = { labels };
+      FilterXObject *result = filterx_simple_function_dedup_metrics_labels(NULL, args, 1);
+      filterx_object_unref(result);
+    }
+  filterx_object_unref(value);
+  filterx_object_unref(key);
+
+  _assert_labels(labels, (const gchar *[][2])
+  {
+    { "app", "a" },
+    { "zone", "z" },
+  }, 2);
 
   filterx_object_unref(labels);
 }
