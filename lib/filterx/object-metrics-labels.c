@@ -138,12 +138,10 @@ _get_subscript(FilterXObject *s, FilterXObject *key)
   return NULL;
 }
 
+/* a new string object with @obj formatted, for a value that is not a string */
 static FilterXObject *
 _obj_to_string(FilterXObject *obj, const gchar **str, gsize *len)
 {
-  if (filterx_object_extract_string_ref(obj, str, len))
-    return filterx_object_ref(obj);
-
   GString *buf = scratch_buffers_alloc();
   FilterXObject *result = NULL;
   if (filterx_object_str(obj, buf))
@@ -280,19 +278,24 @@ _append_label(FilterXObjectMetricsLabels *self, FilterXObject *key, FilterXObjec
   const gchar *value_str = NULL;
   gsize value_len = 0;
   FilterXObject *value = NULL;
-  if (!filterx_object_is_type(new_value, &FILTERX_TYPE_NAME(null)))
+  if (filterx_object_extract_string_ref(new_value, &value_str, &value_len))
+    {
+      if (value_len)
+        value = _ref_string_as_child(new_value, &value_str, &value_len);
+    }
+  else if (!filterx_object_is_type(new_value, &FILTERX_TYPE_NAME(null)))
     {
       value = _obj_to_string(new_value, &value_str, &value_len);
       if (!value)
         return FALSE;
-
-      if (value_len == 0)
+      if (!value_len)
         {
           filterx_object_unref(value);
           value = NULL;
-          value_str = NULL;
         }
     }
+  if (!value)
+    value_str = NULL;
 
   StatsClusterLabel *replaced;
   if (!_make_room(self, key_str, key_len, &replaced))
@@ -314,10 +317,8 @@ _append_label(FilterXObjectMetricsLabels *self, FilterXObject *key, FilterXObjec
 
   if (value)
     {
-      FilterXObject *stored_value = _ref_string_as_child(value, &value_str, &value_len);
-      filterx_object_unref(value);
-      filterx_object_assert_child_storable(&self->super.super, stored_value);
-      _storage(self)->objects[self->objects_len++] = stored_value;
+      filterx_object_assert_child_storable(&self->super.super, value);
+      _storage(self)->objects[self->objects_len++] = value;
     }
 
   StatsClusterLabel label = stats_cluster_label_len(key_str, key_len, value_str, value_len);
@@ -353,6 +354,39 @@ _set_subscript(FilterXObject *s, FilterXObject *key, FilterXObject **new_value)
 
   scratch_buffers_reclaim_marked(marker);
   return success;
+}
+
+static gboolean
+_merge_elem(FilterXObject *key, FilterXObject *value, gpointer user_data)
+{
+  return _append_label((FilterXObjectMetricsLabels *) user_data, key, value);
+}
+
+/* labels += mapping: appends the elements of the mapping as labels, the
+ * same as setting them one by one, but without the generic merge going
+ * through set_subscript() of the container for each of them */
+static FilterXObject *
+_add_inplace(FilterXObject *s, FilterXObject *container, FilterXObject *other)
+{
+  FilterXObjectMetricsLabels *self = (FilterXObjectMetricsLabels *) s;
+  FilterXObject *typed_other = filterx_ref_unwrap_ro(other);
+
+  /* labels += labels: every label has this value already */
+  if (typed_other == s)
+    return filterx_object_ref(container ? container : s);
+
+  if (!filterx_object_is_type(typed_other, &FILTERX_TYPE_NAME(mapping)))
+    return FILTERX_TYPE_NAME(mapping).add_inplace(s, container, other);
+
+  ScratchBuffersMarker marker;
+  scratch_buffers_mark(&marker);
+
+  gboolean success = filterx_object_iter(typed_other, _merge_elem, self);
+
+  scratch_buffers_reclaim_marked(marker);
+  if (!success)
+    return NULL;
+  return filterx_object_ref(container ? container : s);
 }
 
 static gboolean
@@ -671,13 +705,15 @@ filterx_simple_function_metrics_labels(FilterXExpr *s, FilterXObject *args[], gs
 
   FilterXObject *metrics_labels = filterx_object_metrics_labels_new();
 
-  if (!filterx_mapping_merge(metrics_labels, typed_obj))
+  FilterXObject *merged = _add_inplace(metrics_labels, NULL, typed_obj);
+  if (!merged)
     {
       filterx_object_unref(metrics_labels);
       filterx_simple_function_argument_error(s, "failed to cast dict into metrics_labels. "
                                              METRICS_LABELS_USAGE);
       return NULL;
     }
+  filterx_object_unref(merged);
 
   return metrics_labels;
 }
@@ -729,6 +765,7 @@ FILTERX_DEFINE_TYPE(metrics_labels, FILTERX_TYPE_NAME(mapping),
                     .clone_container = _clone_container,
                     .get_subscript = _get_subscript,
                     .set_subscript = _set_subscript,
+                    .add_inplace = _add_inplace,
                     .is_key_set = _is_key_set,
                     .unset_key = _unset_key,
                     .iter = _iter,
