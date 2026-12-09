@@ -436,13 +436,12 @@ _iter(FilterXObject *s, FilterXObjectIterFunc func, gpointer user_data)
  * objects[] of the storage, so sharing those (as a shallow copy would) would leave the
  * clone depending on the original's storage: the allocator, the message,
  * whatever the originals happened to borrow from.  Re-create every name and
- * value as a string of the clone's own instead -- filterx_object_dup() is
+ * value as a string of the clone's own instead -- filterx_ref_dup() is
  * expected to hand back an independent object, that is what the retain
  * machinery builds on. */
 static FilterXObject *
-_clone(FilterXObject *s)
+_deep_clone(FilterXObjectMetricsLabels *self)
 {
-  FilterXObjectMetricsLabels *self = (FilterXObjectMetricsLabels *) s;
   FilterXObjectMetricsLabels *cloned = (FilterXObjectMetricsLabels *) filterx_object_metrics_labels_new();
 
   for (guint i = 0; i < self->len; i++)
@@ -469,6 +468,54 @@ _clone(FilterXObject *s)
   cloned->len = self->len;
 
   return &cloned->super.super;
+}
+
+/* The copy copy-on-write makes, like a dict's: the names and values are
+ * immutable strings, the clone takes a reference to them and keeps
+ * borrowing the same bytes.  The sort, dedup and blob are copied along. */
+static FilterXObject *
+_shallow_clone(FilterXObjectMetricsLabels *self)
+{
+  FilterXObjectMetricsLabels *cloned = (FilterXObjectMetricsLabels *) filterx_object_metrics_labels_new();
+
+  memcpy(_storage(cloned)->labels, _storage(self)->labels, self->len * sizeof(StatsClusterLabel));
+  cloned->len = self->len;
+  for (guint i = 0; i < self->objects_len; i++)
+    {
+      FilterXObject *child = _storage(self)->objects[i];
+      FilterXObject *copy = filterx_object_copy(child);
+#if SYSLOG_NG_ENABLE_DEBUG
+      g_assert(("the labels borrow the children's bytes, a copy must be the same object" && copy == child));
+#endif
+      _storage(cloned)->objects[i] = copy;
+    }
+
+  cloned->objects_len = self->objects_len;
+  cloned->sorted = self->sorted;
+  cloned->deduped = self->deduped;
+  if (self->blob)
+    {
+      cloned->blob = g_string_new_len(self->blob->str, self->blob->len);
+      cloned->blob_hash = self->blob_hash;
+    }
+
+  return &cloned->super.super;
+}
+
+static FilterXObject *
+_clone_container(FilterXObject *s, FilterXObject *container, FilterXObject *child_of_interest, gboolean dup)
+{
+  FilterXObjectMetricsLabels *self = (FilterXObjectMetricsLabels *) s;
+
+  if (dup)
+    return _deep_clone(self);
+  return _shallow_clone(self);
+}
+
+static FilterXObject *
+_clone(FilterXObject *s)
+{
+  return _clone_container(s, NULL, NULL, FALSE);
 }
 
 static void
@@ -675,6 +722,7 @@ FILTERX_DEFINE_TYPE(metrics_labels, FILTERX_TYPE_NAME(mapping),
                     .marshal = _marshal,
                     .repr = _repr,
                     .clone = _clone,
+                    .clone_container = _clone_container,
                     .get_subscript = _get_subscript,
                     .set_subscript = _set_subscript,
                     .is_key_set = _is_key_set,
