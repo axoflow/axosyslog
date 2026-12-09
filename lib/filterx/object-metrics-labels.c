@@ -103,7 +103,7 @@ _get_subscript(FilterXObject *s, FilterXObject *key)
   for (gssize i = (gssize)(self->labels->len) - 1; i >= 0; i--)
     {
       StatsClusterLabel *label = &g_array_index(self->labels, StatsClusterLabel, i);
-      if (label->name_len == key_len && strncmp(label->name, key_str, key_len) == 0)
+      if (stats_cluster_label_name_equals(label, key_str, key_len))
         return filterx_string_new(label->value, label->value_len);
     }
 
@@ -211,7 +211,7 @@ _is_key_set(FilterXObject *s, FilterXObject *key)
   for (gssize i = (gssize)(self->labels->len) - 1; i >= 0; i--)
     {
       StatsClusterLabel *label = &g_array_index(self->labels, StatsClusterLabel, i);
-      if (label->name_len == key_len && strncmp(label->name, key_str, key_len) == 0)
+      if (stats_cluster_label_name_equals(label, key_str, key_len))
         return TRUE;
     }
 
@@ -235,7 +235,7 @@ _unset_key(FilterXObject *s, FilterXObject *key)
   for (gssize i = (gssize)(self->labels->len) - 1; i >= 0; i--)
     {
       StatsClusterLabel *label = &g_array_index(self->labels, StatsClusterLabel, i);
-      if (label->name_len == key_len && strncmp(label->name, key_str, key_len) == 0)
+      if (stats_cluster_label_name_equals(label, key_str, key_len))
         g_array_remove_index(self->labels, i);
     }
 
