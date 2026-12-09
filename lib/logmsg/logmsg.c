@@ -427,14 +427,19 @@ log_msg_rename_value(LogMessage *self, NVHandle from, NVHandle to)
   if (from == to)
     return;
 
+  /* the value points into the payload, keep that around while it is stored under the new name */
+  LogMessagePin pin = log_msg_pin_payload(self);
+
   gssize value_len = 0;
   LogMessageValueType type;
   const gchar *value = log_msg_get_value_if_set_with_type(self, from, &value_len, &type);
-  if (!value)
-    return;
+  if (value)
+    {
+      log_msg_set_value_with_type(self, to, value, value_len, type);
+      log_msg_unset_value(self, from);
+    }
 
-  log_msg_set_value_with_type(self, to, value, value_len, type);
-  log_msg_unset_value(self, from);
+  log_msg_unpin_payload(self, pin);
 }
 
 static inline void
