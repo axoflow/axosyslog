@@ -126,11 +126,27 @@ stats_cluster_label_len(const gchar *name, gsize name_len, const gchar *value, g
   };
 }
 
+/* the labels of a key serialized into a single block, see
+ * stats_cluster_labels_serialize() */
+typedef struct _StatsClusterLabelsBlob
+{
+  const gchar *data;
+  gsize len;
+  guint hash;
+} StatsClusterLabelsBlob;
+
 struct _StatsClusterKey
 {
   const gchar *name;
   StatsClusterLabel *labels;
   gsize labels_len;
+
+  /* Optional: the labels serialized into a single block (see
+   * stats_cluster_labels_serialize()) and its hash.  Equal labels give
+   * equal blocks, so a key that has one is hashed and compared as one
+   * memory block instead of label by label.  Borrowed in a key being looked
+   * up, owned by a cloned key, which always has one. */
+  StatsClusterLabelsBlob labels_blob;
 
   struct
   {
@@ -149,6 +165,12 @@ struct _StatsClusterKey
 };
 
 void stats_cluster_key_add_unit(StatsClusterKey *key, StatsClusterUnit stored_unit);
+
+void stats_cluster_labels_sort(StatsClusterLabel *labels, gsize labels_len);
+void stats_cluster_labels_serialize(StatsClusterLabel *labels, gsize labels_len, GString *blob);
+guint stats_cluster_labels_blob_hash(const gchar *data, gsize len);
+void stats_cluster_labels_blob_init(StatsClusterLabelsBlob *self, const gchar *data, gsize len);
+void stats_cluster_key_set_labels_blob(StatsClusterKey *self, const StatsClusterLabelsBlob *blob);
 
 
 /* NOTE: This struct can only be used by the stats implementation and not by client code. */

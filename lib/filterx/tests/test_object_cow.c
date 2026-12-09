@@ -27,6 +27,7 @@
 #include "filterx/object-string.h"
 #include "filterx/object-primitive.h"
 #include "filterx/object-dict.h"
+#include "filterx/filterx-config.h"
 #include "filterx/json-repr.h"
 #include "scratch-buffers.h"
 #include "apphook.h"
@@ -279,6 +280,117 @@ Test(filterx_cow, test_filterx_cow_write_through_floating_ref_lands_in_its_own_i
   filterx_object_unref(one);
   filterx_object_unref(zero);
   filterx_object_unref(r_comma);
+  filterx_object_unref(r);
+}
+
+static void
+_assert_string_attr(FilterXObject *dict, const gchar *attr, const gchar *expected)
+{
+  FilterXObject *value = filterx_object_getattr(dict, _attr_string(attr));
+  cr_assert(not(zero(ptr, value)));
+  assert_object_str_equals(value, expected);
+  filterx_object_unref(value);
+}
+
+Test(filterx_cow, test_filterx_cow_frozen_value_keeps_its_fx_ref_cnt_and_is_copied_on_write)
+{
+  FilterXObject *literal = filterx_object_from_json("{\"a\":\"a\",\"c\":{\"ca\":\"ca\"}}", -1, NULL);
+  filterx_config_freeze_object(configuration, &literal);
+
+  FilterXObject *value = filterx_ref_unwrap_ro(literal);
+  cr_assert(filterx_object_is_preserved(value));
+  GAtomicCounter *fx_ref_cnt = &((FilterXMutableObject *) value)->fx_ref_cnt;
+  gint fx_ref_cnt_before = g_atomic_counter_get(fx_ref_cnt);
+
+  /* what evaluating a mutable literal does: a new xref to the frozen value,
+   * which leaves its fx_ref_cnt alone */
+  FilterXObject *copy = filterx_object_cow_fork2(filterx_object_ref(literal), NULL);
+  cr_assert(ne(ptr, copy, literal));
+  cr_assert(eq(ptr, filterx_ref_unwrap_ro(copy), value));
+  cr_assert(eq(int, g_atomic_counter_get(fx_ref_cnt), fx_ref_cnt_before));
+
+  /* a write through it copies the frozen value all the same */
+  FilterXObject *new_value = _value_string("changed");
+  cr_assert(filterx_object_setattr(copy, _attr_string("a"), &new_value));
+  filterx_object_unref(new_value);
+  cr_assert(ne(ptr, filterx_ref_unwrap_ro(copy), value));
+
+  /* and so does a write into a child of the frozen value */
+  FilterXObject *c = filterx_object_getattr(copy, _attr_string("c"));
+  new_value = _value_string("changed");
+  cr_assert(filterx_object_setattr(c, _attr_string("ca"), &new_value));
+  filterx_object_unref(new_value);
+  filterx_object_unref(c);
+
+  _assert_string_attr(copy, "a", "changed");
+  FilterXObject *copy_c = filterx_object_getattr(copy, _attr_string("c"));
+  _assert_string_attr(copy_c, "ca", "changed");
+  filterx_object_unref(copy_c);
+
+  /* the literal is intact */
+  _assert_string_attr(literal, "a", "a");
+  FilterXObject *literal_c = filterx_object_getattr(literal, _attr_string("c"));
+  _assert_string_attr(literal_c, "ca", "ca");
+  filterx_object_unref(literal_c);
+
+  filterx_object_unref(copy);
+  cr_assert(eq(int, g_atomic_counter_get(fx_ref_cnt), fx_ref_cnt_before));
+}
+
+static void
+_set_string_attr(FilterXObject *dict, const gchar *attr, const gchar *value)
+{
+  FilterXObject *new_value = _value_string(value);
+  cr_assert(filterx_object_setattr(dict, _attr_string(attr), &new_value));
+  filterx_object_unref(new_value);
+}
+
+static void
+_assert_json(FilterXObject *object, const gchar *expected)
+{
+  GString *json = scratch_buffers_alloc();
+  cr_assert(filterx_object_to_json(object, json));
+  cr_assert(eq(str, json->str, (gchar *) expected));
+}
+
+/* a copy of @r made for a write, as the first write through a copy of a variable does */
+static FilterXObject *
+_copy_and_write(FilterXObject *r)
+{
+  FilterXObject *copy = filterx_object_copy(r);
+  _set_string_attr(copy, "a", "written");
+  cr_assert(ne(ptr, filterx_ref_unwrap_ro(copy), filterx_ref_unwrap_ro(r)));
+  return copy;
+}
+
+Test(filterx_cow, test_filterx_cow_copy_grows_past_the_table_it_was_copied_with)
+{
+  FilterXObject *r = filterx_object_from_json("{\"a\":\"a\",\"c\":{\"ca\":\"ca\"}}", -1, NULL);
+  FilterXObject *copy = _copy_and_write(r);
+
+  for (gint i = 0; i < 64; i++)
+    {
+      gchar key[16];
+      g_snprintf(key, sizeof(key), "key%d", i);
+      FilterXObject *k = filterx_string_new(key, -1);
+      FilterXObject *v = filterx_integer_new(i);
+      cr_assert(filterx_object_set_subscript(copy, k, &v));
+      filterx_object_unref(v);
+      filterx_object_unref(k);
+    }
+
+  guint64 len;
+  cr_assert(filterx_object_len(copy, &len));
+  cr_assert(eq(int, len, 66));
+  FilterXObject *copy_a = filterx_object_getattr(copy, _attr_string("a"));
+  _assert_json(copy_a, "\"written\"");
+  filterx_object_unref(copy_a);
+  FilterXObject *copy_c = filterx_object_getattr(copy, _attr_string("c"));
+  _assert_json(copy_c, "{\"ca\":\"ca\"}");
+  filterx_object_unref(copy_c);
+  _assert_json(r, "{\"a\":\"a\",\"c\":{\"ca\":\"ca\"}}");
+
+  filterx_object_unref(copy);
   filterx_object_unref(r);
 }
 

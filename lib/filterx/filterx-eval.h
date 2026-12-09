@@ -30,8 +30,9 @@
 #include "filterx/filterx-env.h"
 #include "filterx/filterx-stashed-object.h"
 #include "template/eval.h"
+#include "tls-support.h"
 
-#define FILTERX_CONTEXT_ERROR_STACK_SIZE (32)
+#define FILTERX_CONTEXT_ERROR_STACK_SIZE (4)
 #define FILTERX_EVAL_ERROR_IDX_FMT_SIZE (8)
 
 typedef enum _FilterXEvalResult
@@ -68,7 +69,6 @@ struct _FilterXEvalContext
   LogMessage *msg;
   const LogPathOptions *path_options;
   FilterXScope *scope;
-  FilterXError errors[FILTERX_CONTEXT_ERROR_STACK_SIZE];
   gint error_count;
   FilterXObject *current_frame_meta;
   /* a root evaluation adds to the array of its thread, from
@@ -93,16 +93,52 @@ struct _FilterXEvalContext
   GArray *failure_info;
   gint weak_refs_offset;
   FilterXEnvironment *env;
+
+  /* NOTE: this must be the last member: filterx_eval_begin_context() only
+   * zeroes the members before it, a slot is initialized when an error is
+   * pushed into it */
+  FilterXError errors[FILTERX_CONTEXT_ERROR_STACK_SIZE];
 };
 
-FilterXEvalContext *filterx_eval_get_context(void);
+TLS_BLOCK_START_NAMED(filterx_eval)
+{
+  FilterXEvalContext *context;
+}
+TLS_BLOCK_END_NAMED(filterx_eval);
+
+/* the same as filterx_eval_get_context() and filterx_eval_set_context(), out of line */
+FilterXEvalContext *filterx_eval_get_context_func(void);
+void filterx_eval_set_context_func(FilterXEvalContext *context);
+
+#if SYSLOG_NG_FILTERX_JIT_BITCODE
+
+/* the bitcode is inlined into JIT compiled code, which cannot access thread
+ * local storage, so it calls out to these */
+#define filterx_eval_get_context() filterx_eval_get_context_func()
+#define filterx_eval_set_context(context) filterx_eval_set_context_func(context)
+
+#else
+
+static inline FilterXEvalContext *
+filterx_eval_get_context(void)
+{
+  return __tls_deref_named(filterx_eval, context);
+}
+
+static inline void
+filterx_eval_set_context(FilterXEvalContext *context)
+{
+  __tls_deref_named(filterx_eval, context) = context;
+}
+
+#endif
+
 FilterXScope *filterx_eval_get_scope(void);
 void filterx_eval_update_error_location_from_expr(FilterXExpr *expr);
 void filterx_eval_push_error(const gchar *message, FilterXObject *object);
 void filterx_eval_push_falsy_error(const gchar *message, FilterXObject *object);
 void filterx_eval_push_error_static_info(const gchar *message, const gchar *info);
 void filterx_eval_push_error_info_printf(const gchar *message, const gchar *fmt, ...) G_GNUC_PRINTF(2, 3);
-void filterx_eval_set_context(FilterXEvalContext *context);
 void filterx_eval_keep_env_alive(FilterXEnvironment *env);
 FilterXEvalResult filterx_eval_exec(FilterXEvalContext *context, FilterXExpr *expr, FilterXJITExecFunc jit_exec);
 const gchar *filterx_eval_get_last_error(void);
@@ -184,12 +220,41 @@ filterx_eval_sync_message(FilterXEvalContext *context, LogMessage **pmsg, const 
   filterx_scope_sync(context->scope, pmsg, path_options);
 }
 
+/*
+ * The filterx state forks where a message is delivered to multiple
+ * branches (see log_multiplexer_queue()): every branch has to start from
+ * the same state, so the branches copy the variables of the forked scope
+ * instead of moving them.
+ *
+ * The fork ends once no branch needs the state of the fork any more: when
+ * all branches were run, or when a final branch reaches the end of its
+ * junction, as no other branch is tried after that (see
+ * log_path_options_pop_conditional()).  The rest of the path may move
+ * variables again.  Ending a fork is idempotent, so both may happen.
+ */
+typedef struct _FilterXFork
+{
+  FilterXScope *scope;
+} FilterXFork;
+
 static inline void
-filterx_eval_prepare_for_fork(FilterXEvalContext *context, LogMessage **pmsg, const LogPathOptions *path_options)
+filterx_eval_begin_fork(FilterXFork *fork, FilterXEvalContext *context, LogMessage **pmsg,
+                        const LogPathOptions *path_options)
 {
   filterx_eval_sync_message(context, pmsg, path_options);
-  if (context)
-    filterx_scope_mark_fork_point(context->scope);
+  fork->scope = context ? context->scope : NULL;
+  if (fork->scope)
+    filterx_scope_mark_fork_point(fork->scope);
+}
+
+static inline void
+filterx_eval_end_fork(FilterXFork *fork)
+{
+  if (!fork->scope)
+    return;
+
+  filterx_scope_unmark_fork_point(fork->scope);
+  fork->scope = NULL;
 }
 
 /*

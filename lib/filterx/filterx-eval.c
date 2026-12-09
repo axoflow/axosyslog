@@ -32,9 +32,10 @@
 
 #define FILTERX_EVAL_SNAPSHOT_INITIAL_AREA_SIZE 512
 
+TLS_BLOCK_DEFINE(filterx_eval);
+
 TLS_BLOCK_START
 {
-  FilterXEvalContext *eval_context;
   FilterXAllocator eval_allocator;
   /* the weak refs and the kept environments of the root evaluations of
    * the thread: emptied, not freed, when one ends, see
@@ -44,7 +45,7 @@ TLS_BLOCK_START
 }
 TLS_BLOCK_END;
 
-#define eval_context   __tls_deref(eval_context)
+#define eval_context   __tls_deref_named(filterx_eval, context)
 #define eval_allocator __tls_deref(eval_allocator)
 #define eval_weak_refs __tls_deref(eval_weak_refs)
 #define eval_kept_envs __tls_deref(eval_kept_envs)
@@ -56,7 +57,7 @@ TLS_BLOCK_END;
 #define FAILURE_INFO_PREALLOC_SIZE 16
 
 FilterXEvalContext *
-filterx_eval_get_context(void)
+filterx_eval_get_context_func(void)
 {
   return eval_context;
 }
@@ -70,7 +71,7 @@ filterx_eval_get_scope(void)
 }
 
 void
-filterx_eval_set_context(FilterXEvalContext *context)
+filterx_eval_set_context_func(FilterXEvalContext *context)
 {
   eval_context = context;
 }
@@ -86,9 +87,9 @@ _push_new_error(FilterXEvalContext *context)
       return NULL;
     }
 
-  context->error_count++;
-
-  return &context->errors[context->error_count - 1];
+  FilterXError *error = &context->errors[context->error_count++];
+  memset(error, 0, sizeof(*error));
+  return error;
 }
 
 static void
@@ -168,7 +169,7 @@ filterx_eval_push_error_info_printf(const gchar *message, const gchar *fmt, ...)
 }
 
 static void
-_clear_errors(FilterXEvalContext *context)
+_clear_pushed_errors(FilterXEvalContext *context)
 {
   for (gint i = 0; i < context->error_count; i++)
     {
@@ -176,6 +177,21 @@ _clear_errors(FilterXEvalContext *context)
     }
 
   context->error_count = 0;
+}
+
+static inline void
+_clear_errors(FilterXEvalContext *context)
+{
+  if (G_LIKELY(context->error_count == 0))
+    return;
+
+  _clear_pushed_errors(context);
+}
+
+static inline void
+_zero_context(FilterXEvalContext *context)
+{
+  memset(context, 0, G_STRUCT_OFFSET(FilterXEvalContext, errors));
 }
 
 void
@@ -415,7 +431,7 @@ filterx_eval_begin_context(FilterXEvalContext *context,
 {
   filterx_scope_set_message(scope, msg);
 
-  memset(context, 0, sizeof(*context));
+  _zero_context(context);
   context->msg = msg;
   context->scope = scope;
 
@@ -469,6 +485,13 @@ filterx_eval_end_context(FilterXEvalContext *context)
     {
       /* we can only drop our weakrefs/allocator if we are not reusing variables
        * from previous scopes (this is only allowed until a fork point is reached).
+       *
+       * NOTE: the fork may end while we are running (see
+       * filterx_eval_end_fork()), our descendants may move variables out of
+       * the previous scopes from then on.  The position saved in
+       * filterx_eval_begin_context() is not restored then, our allocations
+       * are released by the outermost context, like those of a scope that
+       * did not start at a fork point.
        */
       g_ptr_array_set_size(context->weak_refs, context->weak_refs_offset);
       filterx_allocator_restore_position(context->allocator, &context->allocator_position);
@@ -497,7 +520,7 @@ filterx_eval_make_message_writable(FilterXEvalContext *context)
 void
 filterx_eval_begin_restricted_context(FilterXEvalContext *context, FilterXEnvironment *env)
 {
-  memset(context, 0, sizeof(*context));
+  _zero_context(context);
   context->weak_refs = env->weak_refs;
   context->eval_control_modifier = FXC_UNSET;
   context->previous_context = filterx_eval_get_context();

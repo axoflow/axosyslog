@@ -1339,6 +1339,12 @@ log_msg_clone_ack(LogMessage *msg, AckType ack_type)
   log_msg_ack(msg->original, &path_options, ack_type);
 }
 
+/*
+ * A clone is made because its creator is about to change it, which almost
+ * always means changing its name-value pairs.  Copy the payload right away,
+ * into the same allocation as the clone, instead of a separate allocation
+ * on the first write.
+ */
 static inline LogMessage *
 log_msg_alloc_clone(LogMessage *original)
 {
@@ -1348,9 +1354,16 @@ log_msg_alloc_clone(LogMessage *original)
   gint nodes = (volatile gint) logmsg_queue_node_max;
 
   gsize alloc_size = sizeof(LogMessage) + sizeof(LogMessageQueueNode) * nodes;
+  /* align to 8 boundary */
+  alloc_size = (alloc_size + 7) & ~7;
+  gsize payload_ofs = alloc_size;
+  gsize payload_space = nv_table_get_clone_size(original->payload, 0);
+  alloc_size += payload_space;
+
   msg = g_malloc(alloc_size);
 
   memcpy(msg, original, sizeof(*msg));
+  msg->payload = nv_table_clone_borrowed(original->payload, ((gchar *) msg) + payload_ofs, payload_space);
   msg->allocated_bytes = 0;
   msg->num_nodes = nodes;
   msg->origin_thread_id = log_msg_free_queue_get_current_id();
@@ -1397,6 +1410,7 @@ log_msg_clone_cow(LogMessage *msg, const LogPathOptions *path_options)
     }
 
   self->flags &= ~(LF_STATE_MASK - LF_STATE_CLONED_MASK);
+  self->flags |= LF_STATE_OWN_PAYLOAD;
 
   if (self->num_tags == 0)
     self->flags |= LF_STATE_OWN_TAGS;

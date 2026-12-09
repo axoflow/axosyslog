@@ -394,17 +394,22 @@ _table_size(FilterXDictTable *table)
   return table->entries_num - table->entries_empty;
 }
 
-static FilterXDictTable *
-_table_new(gsize initial_size)
+/* the number of bytes a table of @table_size (a power of 2) takes */
+static inline gsize
+_table_alloc_size(gsize table_size)
 {
-  gint table_size_log2 = round_to_log2(initial_size);
-  gsize table_size = pow2(table_size_log2);
+  return sizeof(FilterXDictTable) +
+         table_size * _table_index_element_size(table_size) +
+         _table_usable_entries(table_size) * sizeof(FilterXDictEntry);
+}
+
+/* initialize an empty table of @table_size (a power of 2), except for its index */
+static inline void
+_table_init_without_index(FilterXDictTable *table, gsize table_size)
+{
   gsize entries_size = _table_usable_entries(table_size);
   gsize element_size = _table_index_element_size(table_size);
 
-  FilterXDictTable *table = g_malloc(sizeof(FilterXDictTable) +
-                                     table_size * element_size +
-                                     entries_size * sizeof(FilterXDictEntry));
   table->size = table_size;
   table->mask = table_size - 1;
   table->entries_size = entries_size;
@@ -412,12 +417,22 @@ _table_new(gsize initial_size)
   table->entries_empty = 0;
   table->element_size = element_size;
   table->index_size_bytes = table_size * element_size;
+}
+
+static FilterXDictTable *
+_table_new(gsize initial_size)
+{
+  gint table_size_log2 = round_to_log2(initial_size);
+  gsize table_size = pow2(table_size_log2);
+
+  FilterXDictTable *table = g_malloc(_table_alloc_size(table_size));
+  _table_init_without_index(table, table_size);
 
   /* this should set all elements to -1, regardless of element size, at
    * least on computers with 2 complements representation of binary numbers
    * */
 
-  memset(&table->indices, -1, table_size * element_size);
+  memset(&table->indices, -1, table->index_size_bytes);
   return table;
 }
 
@@ -507,13 +522,15 @@ _table_clone(FilterXDictTable *target, FilterXDictTable *source, FilterXObject *
 
   target->entries_num = source->entries_num;
   target->entries_empty = source->entries_empty;
-  memcpy(_table_get_entries(target), _table_get_entries(source), source->entries_size * sizeof(FilterXDictEntry));
+  /* the entries past entries_num are not initialized, see _table_insert() */
+  memcpy(_table_get_entries(target), _table_get_entries(source), source->entries_num * sizeof(FilterXDictEntry));
 
   _table_clone_index(target, source, container, child_of_interest, dup);
 }
 
+/* @release is FALSE for a table embedded in the dict object */
 static inline void
-_table_free(FilterXDictTable *table, gboolean free_entries)
+_table_free(FilterXDictTable *table, gboolean free_entries, gboolean release)
 {
   if (free_entries)
     {
@@ -523,19 +540,8 @@ _table_free(FilterXDictTable *table, gboolean free_entries)
           filterx_dict_entry_clear(entry);
         }
     }
-  g_free(table);
-}
-
-static inline FilterXDictTable *
-_table_resize_if_needed(FilterXDictTable *old_table)
-{
-  if (old_table->entries_num < old_table->entries_size)
-    return old_table;
-
-  FilterXDictTable *new_table = _table_new(old_table->size * 2);
-  _table_resize(new_table, old_table);
-  _table_free(old_table, FALSE);
-  return new_table;
+  if (release)
+    g_free(table);
 }
 
 typedef struct _FilterXDictObject
@@ -547,6 +553,33 @@ typedef struct _FilterXDictObject
   }
   FILTERX_MUTABLE_OBJECT_TAILER;
 } FilterXDictObject;
+
+/* a copy allocates its table along with the dict object, see _filterx_dict_clone_container() */
+static inline gboolean
+_filterx_dict_table_is_embedded(FilterXDictObject *self)
+{
+  return self->table == (FilterXDictTable *) (self + 1);
+}
+
+static inline void
+_filterx_dict_free_table(FilterXDictObject *self, gboolean free_entries)
+{
+  _table_free(self->table, free_entries, !_filterx_dict_table_is_embedded(self));
+}
+
+static inline void
+_filterx_dict_resize_table_if_needed(FilterXDictObject *self)
+{
+  FilterXDictTable *old_table = self->table;
+
+  if (old_table->entries_num < old_table->entries_size)
+    return;
+
+  FilterXDictTable *new_table = _table_new(old_table->size * 2);
+  _table_resize(new_table, old_table);
+  _filterx_dict_free_table(self, FALSE);
+  self->table = new_table;
+}
 
 static gboolean
 _filterx_dict_truthy(FilterXObject *s)
@@ -635,7 +668,7 @@ _filterx_dict_set_subscript(FilterXObject *s, FilterXObject *key, FilterXObject 
   if (!self->table)
     self->table = _table_new(FILTERX_DICT_MIN_SIZE);
 
-  self->table = _table_resize_if_needed(self->table);
+  _filterx_dict_resize_table_if_needed(self);
 
   /* the key is ours to keep just like the value, the same rule applies */
   FilterXObject *stored_key = filterx_object_ref_as_child(key);
@@ -767,14 +800,19 @@ _filterx_dict_clone_container(FilterXObject *s, FilterXObject *container, Filter
                               gboolean dup)
 {
   FilterXDictObject *self = (FilterXDictObject *) s;
-  FilterXDictTable *new_table = NULL;
 
-  if (self->table)
-    {
-      new_table = _table_new(self->table->size);
-      _table_clone(new_table, self->table, container, child_of_interest, dup);
-    }
-  return _filterx_dict_new_bare_with_table(new_table);
+  if (!self->table)
+    return _filterx_dict_new_bare_with_table(NULL);
+
+  /* one allocation for the dict and its table */
+  gsize table_size = self->table->size;
+  FilterXDictObject *clone = filterx_new_object_with_extra(FilterXDictObject, _table_alloc_size(table_size));
+  filterx_mapping_init_instance(&clone->super, &FILTERX_TYPE_NAME(dict));
+  clone->table = (FilterXDictTable *) (clone + 1);
+  _table_init_without_index(clone->table, table_size);
+
+  _table_clone(clone->table, self->table, container, child_of_interest, dup);
+  return &clone->super.super;
 }
 
 static FilterXObject *
@@ -864,16 +902,22 @@ filterx_dict_new(void)
 }
 
 FilterXObject *
-filterx_dict_sized_new(gsize init_size)
+filterx_dict_sized_new_bare(gsize init_size)
 {
   if (init_size == 0)
-    return filterx_dict_new();
+    return filterx_dict_new_bare();
 
   if (init_size < FILTERX_DICT_MIN_SIZE)
     init_size = FILTERX_DICT_MIN_SIZE;
   init_size = init_size * 3 / 2;
 
-  FilterXObject *self = _filterx_dict_new_bare_with_table(_table_new(init_size));
+  return _filterx_dict_new_bare_with_table(_table_new(init_size));
+}
+
+FilterXObject *
+filterx_dict_sized_new(gsize init_size)
+{
+  FilterXObject *self = filterx_dict_sized_new_bare(init_size);
   filterx_object_cow_prepare(&self);
   return self;
 }
@@ -884,7 +928,7 @@ _filterx_dict_free(FilterXObject *s)
   FilterXDictObject *self = (FilterXDictObject *) s;
 
   if (self->table)
-    _table_free(self->table, TRUE);
+    _filterx_dict_free_table(self, TRUE);
   filterx_object_free_method(s);
 }
 
