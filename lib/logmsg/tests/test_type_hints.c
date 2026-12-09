@@ -136,6 +136,13 @@ Test(type_hints, test_invalid_bool_cast)
   cr_assert(eq(int, error->code, TYPE_HINTING_INVALID_CAST));
 
   g_clear_error(&error);
+
+  cr_assert(not(type_cast_to_boolean("", 0, &value, &error)),
+            "Type cast of an empty value to gboolean should be failed");
+  cr_assert(not(zero(ptr, error)));
+  cr_assert(eq(int, error->code, TYPE_HINTING_INVALID_CAST));
+
+  g_clear_error(&error);
 }
 
 Test(type_hints, test_int32_cast)

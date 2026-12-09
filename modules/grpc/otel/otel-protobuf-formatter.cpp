@@ -173,7 +173,10 @@ _get_string(LogMessage *msg, NVHandle handle, gssize *len)
   const gchar *value = log_msg_get_value_with_type(msg, handle, len, &type);
 
   if (type != LM_VT_STRING)
-    return "";
+    {
+      *len = 0;
+      return "";
+    }
 
   return value;
 }

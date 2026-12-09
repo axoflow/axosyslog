@@ -303,12 +303,29 @@ log_template_format_tmpbuf(LogTemplate *self, LogMessage *message, LogTemplateEv
     {
       NVHandle handle = log_template_get_trivial_value_handle(self);
       g_assert(handle != LM_V_NONE);
-      return log_msg_get_value(message, handle, value_len);
+
+      gssize len;
+      const gchar *value = log_msg_get_value(message, handle, &len);
+      if (value_len)
+        {
+          *value_len = len;
+          return value;
+        }
+
+      /* without a length the caller needs a NUL terminated string, indirect values are not */
+      if (value[len] == '\0')
+        return value;
+
+      GString *buffer = scratch_buffers_alloc();
+      g_string_append_len(buffer, value, len);
+      return buffer->str;
     }
 
   GString *buffer = scratch_buffers_alloc();
   log_template_format(self, message, options, buffer);
 
+  if (value_len)
+    *value_len = buffer->len;
   return buffer->str;
 }
 
