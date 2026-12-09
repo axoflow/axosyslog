@@ -46,24 +46,21 @@ kafka_property_free(KafkaProperty *self)
   g_free(self);
 }
 
-static gint
-_property_name_compare(const KafkaProperty *kp1, const KafkaProperty *kp2)
-{
-  return g_strcmp0(kp1->name, kp2->name);
-}
-
+/* librdkafka applies the properties in list order, so the last one with the name is the effective one */
 KafkaProperty *
 kafka_property_list_find_not_empty(GList *l, const gchar *name)
 {
-  KafkaProperty key = { (gchar *)name, NULL };
-  GList *li = g_list_find_custom(l, &key, (GCompareFunc) _property_name_compare);
+  KafkaProperty *last = NULL;
 
-  if (li == NULL)
-    return NULL;
+  for (GList *li = l; li; li = li->next)
+    {
+      KafkaProperty *kp = (KafkaProperty *) li->data;
+      if (g_strcmp0(kp->name, name) == 0)
+        last = kp;
+    }
 
-  KafkaProperty *conf_data = (KafkaProperty *)li->data;
-  if (conf_data != NULL && conf_data->value != NULL && conf_data->value[0] != '\0')
-    return conf_data;
+  if (last && last->value && last->value[0] != '\0')
+    return last;
   return NULL;
 }
 

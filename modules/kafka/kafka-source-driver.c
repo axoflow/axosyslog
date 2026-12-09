@@ -1649,9 +1649,6 @@ _apply_group_id(KafkaSourceDriver *self)
                       evt_tag_str("group_id", conf_group_id),
                       evt_tag_str("new_group_id", group_id),
                       evt_tag_str("driver", self->super.super.super.id));
-
-          g_free(kp->value);
-          kp->value = g_strdup(group_id);
         }
       else
         {
@@ -1669,9 +1666,6 @@ _apply_group_id(KafkaSourceDriver *self)
                        "kafka: config group.id not found, using a self-generated one"),
                       evt_tag_str("group_id", group_id),
                       evt_tag_str("driver", self->super.super.super.id));
-
-      KafkaProperty *kp_groupid = kafka_property_new(group_id_key, group_id);
-      self->options.super.config = g_list_prepend(self->options.super.config, kp_groupid);
     }
 
   g_free(self->group_id);
@@ -1732,6 +1726,9 @@ _construct_kafka_client(KafkaSourceDriver *self)
   };
   if (!kafka_apply_config_props(conf, self->options.super.config, protected_properties,
                                 G_N_ELEMENTS(protected_properties)))
+    goto err_exit;
+  /* set after the config() properties, so it overrides every group.id there */
+  if (!kafka_conf_set_prop(conf, "group.id", self->group_id))
     goto err_exit;
 
   rd_kafka_conf_set_opaque(conf, self);
