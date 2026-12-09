@@ -191,6 +191,15 @@ _offset_tracker_try_bitmap_shift(OffsetTracker *t)
         break;
       const guint64 idx_byte = idx / 8;
 
+      /* a gap marked by _offset_tracker_track() can be millions of bits long */
+      if (idx % 8 == 0 && idx + 8 <= t->window_size && t->bitmap[idx_byte] == 0xFF)
+        {
+          t->committed += 8;
+          advanced = TRUE;
+          t->bitmap[idx_byte] = 0;
+          continue;
+        }
+
       /* exit at the first not set bit */
       if ((t->bitmap[idx_byte] & (1 << (idx % 8))) == 0)
         break;
@@ -308,8 +317,27 @@ _offset_tracker_resolve_start(OffsetTracker *t, guint64 offset)
   t->last_dispatched = offset;
 }
 
+/* sets the bits of the offsets [from, to) */
+static void
+_offset_tracker_mark_done(OffsetTracker *t, guint64 from, guint64 to)
+{
+  guint64 idx = from - t->window_start;
+  const guint64 end = to - t->window_start;
+
+  for (; idx < end && idx % 8; idx++)
+    t->bitmap[idx / 8] |= (1 << (idx % 8));
+  if (end - idx >= 8)
+    {
+      memset(t->bitmap + idx / 8, 0xFF, (end - idx) / 8);
+      idx += (end - idx) & ~(guint64) 7;
+    }
+  for (; idx < end; idx++)
+    t->bitmap[idx / 8] |= (1 << (idx % 8));
+}
+
 /* The consumer sees every partition in offset order, so a jump means the offsets in between
- * (transaction markers, compacted records) never come as messages; mark them as done. */
+ * (transaction markers, compacted records, data removed by retention) never come as messages;
+ * they count as done. */
 static void
 _offset_tracker_track(OffsetTracker *t, guint64 offset)
 {
@@ -321,14 +349,19 @@ _offset_tracker_track(OffsetTracker *t, guint64 offset)
 
   if (offset > t->last_dispatched + 1)
     {
-      guint64 from = MAX(t->last_dispatched + 1, t->window_start);
-      if (offset - 1 >= from)
+      if (t->committed == t->last_dispatched)
         {
-          _offset_tracker_ensure_window(t, offset - 1 - t->window_start, offset - 1);
-          for (guint64 o = from; o < offset; o++)
+          /* nothing waits for an ack, the bitmap is empty: restart the window at the new offset */
+          t->committed = offset - 1;
+          t->window_start = offset;
+        }
+      else
+        {
+          guint64 from = MAX(t->last_dispatched + 1, t->window_start);
+          if (offset - 1 >= from)
             {
-              guint64 idx = o - t->window_start;
-              t->bitmap[idx / 8] |= (1 << (idx % 8));
+              _offset_tracker_ensure_window(t, offset - 1 - t->window_start, offset - 1);
+              _offset_tracker_mark_done(t, from, offset);
             }
         }
     }
