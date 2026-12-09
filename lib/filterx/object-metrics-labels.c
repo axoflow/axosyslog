@@ -38,8 +38,8 @@
 
 /* The labels borrow their names and values from the string objects in
  * objects[], which hold a reference each.  A label that is removed (unset,
- * dedup) leaves its objects behind, they are released when objects[] fills
- * up, see _release_unused_objects(). */
+ * dedup, an empty value dropped) leaves its objects behind, they are
+ * released when objects[] fills up, see _release_unused_objects(). */
 typedef struct _FilterXMetricsLabelsStorage
 {
   StatsClusterLabel labels[FILTERX_METRICS_LABELS_MAX];
@@ -54,8 +54,10 @@ typedef struct _FilterXObjectMetricsLabels
     FilterXMetricsLabelsStorage *storage;
     guint8 len;
     guint8 objects_len;
-    /* sorted: the labels are sorted and blob holds them packed, with
-     * blob_hash */
+    /* A label with an empty value records that a null or empty value was
+     * set: it masks the earlier values of its name in dedup, and it is
+     * dropped before the labels are used.  sorted: the labels are sorted,
+     * have no empty values and blob holds them packed, with blob_hash */
     gboolean sorted;
     gboolean deduped;
     GString *blob;
@@ -97,7 +99,10 @@ _len(FilterXObject *s, guint64 *len)
 {
   FilterXObjectMetricsLabels *self = (FilterXObjectMetricsLabels *) s;
 
-  *len = self->len;
+  guint64 n = 0;
+  for (guint i = 0; i < self->len; i++)
+    n += self->storage->labels[i].value_len != 0;
+  *len = n;
   return TRUE;
 }
 
@@ -119,7 +124,7 @@ _get_subscript(FilterXObject *s, FilterXObject *key)
     {
       StatsClusterLabel *label = &self->storage->labels[i];
       if (stats_cluster_label_name_equals(label, key_str, key_len))
-        return filterx_string_new(label->value, label->value_len);
+        return label->value_len ? filterx_string_new(label->value, label->value_len) : NULL;
     }
 
   return NULL;
@@ -169,7 +174,7 @@ _claim_object(FilterXObjectMetricsLabels *self, const gchar *str, guint64 *names
           *names_claimed |= bit;
           return TRUE;
         }
-      if (!(*values_claimed & bit) && label->value == str)
+      if (!(*values_claimed & bit) && label->value_len && label->value == str)
         {
           *values_claimed |= bit;
           return TRUE;
@@ -225,22 +230,29 @@ _set_subscript(FilterXObject *s, FilterXObject *key, FilterXObject **new_value)
       return FALSE;
     }
 
-  if (filterx_object_is_type(*new_value, &FILTERX_TYPE_NAME(null)))
-    return TRUE;
-
   ScratchBuffersMarker marker;
   scratch_buffers_mark(&marker);
 
-  const gchar *value_str;
+  /* null and empty values are recorded as a label without a value, see
+   * FilterXObjectMetricsLabels */
+  const gchar *value_str = NULL;
   gsize value_len = 0;
-  FilterXObject *value = _obj_to_string(*new_value, &value_str, &value_len);
-  if (!value)
-    return FALSE;
-
-  if (value_len == 0)
+  FilterXObject *value = NULL;
+  if (!filterx_object_is_type(*new_value, &FILTERX_TYPE_NAME(null)))
     {
-      filterx_object_unref(value);
-      return TRUE;
+      value = _obj_to_string(*new_value, &value_str, &value_len);
+      if (!value)
+        {
+          scratch_buffers_reclaim_marked(marker);
+          return FALSE;
+        }
+
+      if (value_len == 0)
+        {
+          filterx_object_unref(value);
+          value = NULL;
+          value_str = NULL;
+        }
     }
 
   if (self->objects_len + 2 > G_N_ELEMENTS(self->storage->objects))
@@ -251,14 +263,18 @@ _set_subscript(FilterXObject *s, FilterXObject *key, FilterXObject **new_value)
    * for any container (see filterx_object_assert_child_storable() and
    * filterx_object_ref_as_child()) */
   FilterXObject *stored_key = _ref_string_as_child(key, &key_str, &key_len);
-  FilterXObject *stored_value = _ref_string_as_child(value, &value_str, &value_len);
-  filterx_object_unref(value);
   filterx_object_assert_child_storable(s, stored_key);
-  filterx_object_assert_child_storable(s, stored_value);
+  self->storage->objects[self->objects_len++] = stored_key;
+
+  if (value)
+    {
+      FilterXObject *stored_value = _ref_string_as_child(value, &value_str, &value_len);
+      filterx_object_unref(value);
+      filterx_object_assert_child_storable(s, stored_value);
+      self->storage->objects[self->objects_len++] = stored_value;
+    }
 
   self->storage->labels[self->len++] = stats_cluster_label_len(key_str, key_len, value_str, value_len);
-  self->storage->objects[self->objects_len++] = stored_key;
-  self->storage->objects[self->objects_len++] = stored_value;
 
   self->sorted = FALSE;
   self->deduped = FALSE;
@@ -285,7 +301,7 @@ _is_key_set(FilterXObject *s, FilterXObject *key)
     {
       StatsClusterLabel *label = &self->storage->labels[i];
       if (stats_cluster_label_name_equals(label, key_str, key_len))
-        return TRUE;
+        return label->value_len != 0;
     }
 
   return FALSE;
@@ -328,6 +344,8 @@ _iter(FilterXObject *s, FilterXObjectIterFunc func, gpointer user_data)
   for (guint i = 0; i < self->len; i++)
     {
       StatsClusterLabel *label = &self->storage->labels[i];
+      if (!label->value_len)
+        continue;
 
       FILTERX_STRING_DECLARE_ON_STACK(name, label->name, label->name_len);
       FILTERX_STRING_DECLARE_ON_STACK(value, label->value, label->value_len);
@@ -363,14 +381,20 @@ _clone(FilterXObject *s)
       StatsClusterLabel *cloned_label = &cloned->storage->labels[i];
 
       FilterXObject *name = filterx_string_new(label->name, label->name_len);
-      FilterXObject *value = filterx_string_new(label->value, label->value_len);
-      gsize name_len, value_len;
+      gsize name_len;
       const gchar *name_str = filterx_string_get_value_ref(name, &name_len);
-      const gchar *value_str = filterx_string_get_value_ref(value, &value_len);
+      cloned->storage->objects[cloned->objects_len++] = name;
+
+      const gchar *value_str = NULL;
+      gsize value_len = 0;
+      if (label->value_len)
+        {
+          FilterXObject *value = filterx_string_new(label->value, label->value_len);
+          value_str = filterx_string_get_value_ref(value, &value_len);
+          cloned->storage->objects[cloned->objects_len++] = value;
+        }
 
       *cloned_label = stats_cluster_label_len(name_str, name_len, value_str, value_len);
-      cloned->storage->objects[cloned->objects_len++] = name;
-      cloned->storage->objects[cloned->objects_len++] = value;
     }
   cloned->len = self->len;
 
@@ -400,8 +424,23 @@ _update_blob(FilterXObjectMetricsLabels *self)
   self->blob_hash = stats_cluster_labels_blob_hash(self->blob->str, self->blob->len);
 }
 
+static void
+_drop_empty_values(FilterXObjectMetricsLabels *self)
+{
+  StatsClusterLabel *labels = self->storage->labels;
+
+  guint kept = 0;
+  for (guint i = 0; i < self->len; i++)
+    {
+      if (labels[i].value_len)
+        labels[kept++] = labels[i];
+    }
+  self->len = kept;
+}
+
 /* sorts the labels and packs them into the blob, once for any number
- * of lookups (e.g.  update_metric() calls with the same labels) */
+ * of lookups (e.g.  update_metric() calls with the same labels).  Empty
+ * values are dropped here: a dedup after this no longer sees them. */
 static void
 _sort(FilterXObjectMetricsLabels *self)
 {
@@ -409,13 +448,15 @@ _sort(FilterXObjectMetricsLabels *self)
     return;
 
   stats_cluster_labels_sort(self->storage->labels, self->len);
+  _drop_empty_values(self);
   _update_blob(self);
   self->sorted = TRUE;
 }
 
 /* The sort is stable, so of the labels sharing a name, the one set last
- * ends its run: keep that one.  Done in place, the labels only move towards
- * the front, nothing is allocated. */
+ * ends its run: keep that one, unless its value is empty, then the name is
+ * dropped.  Done in place, the labels only move towards the front, nothing
+ * is allocated. */
 static void
 _dedup(FilterXObjectMetricsLabels *self)
 {
@@ -430,7 +471,8 @@ _dedup(FilterXObjectMetricsLabels *self)
     {
       if (i + 1 < len && stats_cluster_label_name_equals(&labels[i], labels[i + 1].name, labels[i + 1].name_len))
         continue;
-      labels[kept++] = labels[i];
+      if (labels[i].value_len)
+        labels[kept++] = labels[i];
     }
 
   if (kept != len || !self->sorted)

@@ -614,6 +614,35 @@ def test_metrics_labels_duplicates(config, syslog_ng):
     assert file_final.read_log() == r"""{"dupes":"metrics_labels('{foo=\"foovalue\",foo=\"foovalue2\"}')","deduped":"metrics_labels('{foo=\"foovalue2\"}')"}"""
 
 
+def test_metrics_labels_dedup_empty_value_drops_label(config, syslog_ng):
+    (file_final,) = create_config(
+        config, r"""
+            $MSG = {};
+
+            labels = metrics_labels();
+            labels["foo"] = "foovalue";
+            labels["foo"] = "";
+            labels["bar"] = "barvalue";
+            labels["bar"] = null;
+            labels["baz"] = "";
+            labels["baz"] = "bazvalue";
+            dedup_metrics_labels(labels);
+            $MSG.deduped = string(labels);
+
+            update_metric("test_dedup_empty", labels=labels);
+    """,
+    )
+    syslog_ng.start(config)
+
+    assert file_final.get_stats()["processed"] == 1
+    assert file_final.read_log() == r"""{"deduped":"metrics_labels('{baz=\"bazvalue\"}')"}"""
+
+    metric_filters = [MetricFilter("syslogng_test_dedup_empty", {"baz": "bazvalue"})]
+    samples = config.prometheus_stats_handler.get_samples(metric_filters)
+    assert len(samples) == 1
+    assert samples[0].labels == {"baz": "bazvalue"}
+
+
 def test_metrics_labels_empty_value_and_null_value(config, syslog_ng):
     (file_final,) = create_config(
         config, r"""
