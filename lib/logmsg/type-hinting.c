@@ -68,12 +68,11 @@ type_cast_drop_helper(gint drop_flags, const gchar *value, gssize value_len,
 gboolean
 type_cast_to_boolean(const gchar *value, gssize value_len, gboolean *out, GError **error)
 {
-  if (value_len == 0)
-    return FALSE;
+  gchar first = value_len != 0 ? value[0] : '\0';
 
-  if (value[0] == 'T' || value[0] == 't' || value[0] == '1')
+  if (first == 'T' || first == 't' || first == '1')
     *out = TRUE;
-  else if (value[0] == 'F' || value[0] == 'f' || value[0] == '0')
+  else if (first == 'F' || first == 'f' || first == '0')
     *out = FALSE;
   else
     {
