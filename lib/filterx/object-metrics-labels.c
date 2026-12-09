@@ -36,13 +36,24 @@
 #define METRICS_LABELS_USAGE "Usage: metrics_labels() or metrics_labels({...}})"
 #define DEDUP_METRICS_LABELS_USAGE "Usage: dedup_metrics_labels(my_metrics_labels)"
 
+/* The labels borrow their names and values from the string objects in
+ * objects[], which hold a reference each.  A label that is removed (unset,
+ * dedup) leaves its objects behind, they are released when objects[] fills
+ * up, see _release_unused_objects(). */
+typedef struct _FilterXMetricsLabelsStorage
+{
+  StatsClusterLabel labels[FILTERX_METRICS_LABELS_MAX];
+  FilterXObject *objects[2 * FILTERX_METRICS_LABELS_MAX];
+} FilterXMetricsLabelsStorage;
+
 typedef struct _FilterXObjectMetricsLabels
 {
   FILTERX_MUTABLE_OBJECT_HEADER
   {
     FilterXMapping super;
-    GArray *labels;
-    GPtrArray *objects;
+    FilterXMetricsLabelsStorage *storage;
+    guint8 len;
+    guint8 objects_len;
     gboolean sorted;
     gboolean deduped;
   }
@@ -62,7 +73,7 @@ _marshal(FilterXObject *s, GString *repr, LogMessageValueType *t)
 {
   FilterXObjectMetricsLabels *self = (FilterXObjectMetricsLabels *) s;
 
-  stats_prometheus_format_labels_append((StatsClusterLabel *) self->labels->data, self->labels->len, repr);
+  stats_prometheus_format_labels_append(self->storage->labels, self->len, repr);
   if (t)
     *t = LM_VT_STRING;
   return TRUE;
@@ -82,7 +93,7 @@ _len(FilterXObject *s, guint64 *len)
 {
   FilterXObjectMetricsLabels *self = (FilterXObjectMetricsLabels *) s;
 
-  *len = self->labels->len;
+  *len = self->len;
   return TRUE;
 }
 
@@ -100,9 +111,9 @@ _get_subscript(FilterXObject *s, FilterXObject *key)
       return NULL;
     }
 
-  for (gssize i = (gssize)(self->labels->len) - 1; i >= 0; i--)
+  for (gssize i = (gssize)(self->len) - 1; i >= 0; i--)
     {
-      StatsClusterLabel *label = &g_array_index(self->labels, StatsClusterLabel, i);
+      StatsClusterLabel *label = &self->storage->labels[i];
       if (stats_cluster_label_name_equals(label, key_str, key_len))
         return filterx_string_new(label->value, label->value_len);
     }
@@ -138,6 +149,56 @@ _ref_string_as_child(FilterXObject *obj, const gchar **str, gsize *len)
   return child;
 }
 
+/* Claims an unclaimed reference of a label to @str: the same object may
+ * back several labels, or a label that was removed, so each label name and
+ * value keeps one slot of objects[] alive */
+static gboolean
+_claim_object(FilterXObjectMetricsLabels *self, const gchar *str, guint64 *names_claimed, guint64 *values_claimed)
+{
+  for (guint i = 0; i < self->len; i++)
+    {
+      StatsClusterLabel *label = &self->storage->labels[i];
+      guint64 bit = G_GUINT64_CONSTANT(1) << i;
+
+      if (!(*names_claimed & bit) && label->name == str)
+        {
+          *names_claimed |= bit;
+          return TRUE;
+        }
+      if (!(*values_claimed & bit) && label->value == str)
+        {
+          *values_claimed |= bit;
+          return TRUE;
+        }
+    }
+  return FALSE;
+}
+
+/* objects[] holds two slots per label, so it only runs out after labels
+ * were removed, whose objects are still kept: release those */
+static void
+_release_unused_objects(FilterXObjectMetricsLabels *self)
+{
+  G_STATIC_ASSERT(FILTERX_METRICS_LABELS_MAX <= 64);
+  guint64 names_claimed = 0, values_claimed = 0;
+
+  guint kept = 0;
+  for (guint i = 0; i < self->objects_len; i++)
+    {
+      FilterXObject *object = self->storage->objects[i];
+      const gchar *str;
+      gsize len;
+      if (!filterx_object_extract_string_ref(object, &str, &len))
+        g_assert_not_reached();
+
+      if (_claim_object(self, str, &names_claimed, &values_claimed))
+        self->storage->objects[kept++] = object;
+      else
+        filterx_object_unref(object);
+    }
+  self->objects_len = kept;
+}
+
 static gboolean
 _set_subscript(FilterXObject *s, FilterXObject *key, FilterXObject **new_value)
 {
@@ -149,6 +210,14 @@ _set_subscript(FilterXObject *s, FilterXObject *key, FilterXObject **new_value)
   if (!filterx_mapping_normalize_key_as_string(key, &key_str, &key_len, &error))
     {
       filterx_eval_push_error(error, key);
+      return FALSE;
+    }
+
+  if (self->len >= FILTERX_METRICS_LABELS_MAX)
+    {
+      filterx_eval_push_error_info_printf("Failed to set metrics label",
+                                          "Too many labels, at most %d are supported",
+                                          FILTERX_METRICS_LABELS_MAX);
       return FALSE;
     }
 
@@ -170,8 +239,11 @@ _set_subscript(FilterXObject *s, FilterXObject *key, FilterXObject **new_value)
       return TRUE;
     }
 
+  if (self->objects_len + 2 > G_N_ELEMENTS(self->storage->objects))
+    _release_unused_objects(self);
+
   /* the label borrows key_str/value_str from the objects kept in
-   * self->objects, so those are children of ours, the same rules apply as
+   * self->storage->objects, so those are children of ours, the same rules apply as
    * for any container (see filterx_object_assert_child_storable() and
    * filterx_object_ref_as_child()) */
   FilterXObject *stored_key = _ref_string_as_child(key, &key_str, &key_len);
@@ -180,12 +252,9 @@ _set_subscript(FilterXObject *s, FilterXObject *key, FilterXObject **new_value)
   filterx_object_assert_child_storable(s, stored_key);
   filterx_object_assert_child_storable(s, stored_value);
 
-  g_array_set_size(self->labels, self->labels->len + 1);
-  StatsClusterLabel *label = &g_array_index(self->labels, StatsClusterLabel, self->labels->len-1);
-  *label = stats_cluster_label_len(key_str, key_len, value_str, value_len);
-
-  g_ptr_array_add(self->objects, stored_key);
-  g_ptr_array_add(self->objects, stored_value);
+  self->storage->labels[self->len++] = stats_cluster_label_len(key_str, key_len, value_str, value_len);
+  self->storage->objects[self->objects_len++] = stored_key;
+  self->storage->objects[self->objects_len++] = stored_value;
 
   self->sorted = FALSE;
   self->deduped = FALSE;
@@ -208,9 +277,9 @@ _is_key_set(FilterXObject *s, FilterXObject *key)
       return FALSE;
     }
 
-  for (gssize i = (gssize)(self->labels->len) - 1; i >= 0; i--)
+  for (gssize i = (gssize)(self->len) - 1; i >= 0; i--)
     {
-      StatsClusterLabel *label = &g_array_index(self->labels, StatsClusterLabel, i);
+      StatsClusterLabel *label = &self->storage->labels[i];
       if (stats_cluster_label_name_equals(label, key_str, key_len))
         return TRUE;
     }
@@ -232,11 +301,15 @@ _unset_key(FilterXObject *s, FilterXObject *key)
       return FALSE;
     }
 
-  for (gssize i = (gssize)(self->labels->len) - 1; i >= 0; i--)
+  for (gssize i = (gssize)(self->len) - 1; i >= 0; i--)
     {
-      StatsClusterLabel *label = &g_array_index(self->labels, StatsClusterLabel, i);
+      StatsClusterLabel *label = &self->storage->labels[i];
       if (stats_cluster_label_name_equals(label, key_str, key_len))
-        g_array_remove_index(self->labels, i);
+        {
+          memmove(&self->storage->labels[i], &self->storage->labels[i + 1],
+                  (self->len - i - 1) * sizeof(StatsClusterLabel));
+          self->len--;
+        }
     }
 
   return TRUE;
@@ -247,9 +320,9 @@ _iter(FilterXObject *s, FilterXObjectIterFunc func, gpointer user_data)
 {
   FilterXObjectMetricsLabels *self = (FilterXObjectMetricsLabels *) s;
 
-  for (guint i = 0; i < self->labels->len; i++)
+  for (guint i = 0; i < self->len; i++)
     {
-      StatsClusterLabel *label = &g_array_index(self->labels, StatsClusterLabel, i);
+      StatsClusterLabel *label = &self->storage->labels[i];
 
       FILTERX_STRING_DECLARE_ON_STACK(name, label->name, label->name_len);
       FILTERX_STRING_DECLARE_ON_STACK(value, label->value, label->value_len);
@@ -267,7 +340,7 @@ _iter(FilterXObject *s, FilterXObjectIterFunc func, gpointer user_data)
 }
 
 /* A real copy.  The labels borrow their bytes from the objects in
- * self->objects, so sharing those (as a shallow copy would) would leave the
+ * self->storage->objects, so sharing those (as a shallow copy would) would leave the
  * clone depending on the original's storage: the allocator, the message,
  * whatever the originals happened to borrow from.  Re-create every name and
  * value as a string of the clone's own instead -- filterx_object_dup() is
@@ -277,15 +350,12 @@ static FilterXObject *
 _clone(FilterXObject *s)
 {
   FilterXObjectMetricsLabels *self = (FilterXObjectMetricsLabels *) s;
+  FilterXObjectMetricsLabels *cloned = (FilterXObjectMetricsLabels *) filterx_object_metrics_labels_new();
 
-  FilterXObjectMetricsLabels *cloned = \
-                                       (FilterXObjectMetricsLabels *) filterx_object_metrics_labels_new(self->labels->len);
-
-  g_array_set_size(cloned->labels, self->labels->len);
-  for (guint i = 0; i < self->labels->len; i++)
+  for (guint i = 0; i < self->len; i++)
     {
-      StatsClusterLabel *label = &g_array_index(self->labels, StatsClusterLabel, i);
-      StatsClusterLabel *cloned_label = &g_array_index(cloned->labels, StatsClusterLabel, i);
+      StatsClusterLabel *label = &self->storage->labels[i];
+      StatsClusterLabel *cloned_label = &cloned->storage->labels[i];
 
       FilterXObject *name = filterx_string_new(label->name, label->name_len);
       FilterXObject *value = filterx_string_new(label->value, label->value_len);
@@ -294,21 +364,22 @@ _clone(FilterXObject *s)
       const gchar *value_str = filterx_string_get_value_ref(value, &value_len);
 
       *cloned_label = stats_cluster_label_len(name_str, name_len, value_str, value_len);
-      g_ptr_array_add(cloned->objects, name);
-      g_ptr_array_add(cloned->objects, value);
+      cloned->storage->objects[cloned->objects_len++] = name;
+      cloned->storage->objects[cloned->objects_len++] = value;
     }
+  cloned->len = self->len;
 
   return &cloned->super.super;
 }
-
 
 static void
 _free(FilterXObject *s)
 {
   FilterXObjectMetricsLabels *self = (FilterXObjectMetricsLabels *) s;
 
-  g_array_free(self->labels, TRUE);
-  g_ptr_array_unref(self->objects);
+  for (guint i = 0; i < self->objects_len; i++)
+    filterx_object_unref(self->storage->objects[i]);
+  g_free(self->storage);
   filterx_object_free_method(s);
 }
 
@@ -318,8 +389,8 @@ _free(FilterXObject *s)
 static void
 _dedup(FilterXObjectMetricsLabels *self)
 {
-  StatsClusterLabel *labels = (StatsClusterLabel *) self->labels->data;
-  guint len = self->labels->len;
+  StatsClusterLabel *labels = self->storage->labels;
+  guint len = self->len;
 
   if (!self->sorted)
     stats_cluster_labels_sort(labels, len);
@@ -332,7 +403,7 @@ _dedup(FilterXObjectMetricsLabels *self)
       labels[kept++] = labels[i];
     }
 
-  g_array_set_size(self->labels, kept);
+  self->len = kept;
 
   self->sorted = TRUE;
   self->deduped = TRUE;
@@ -345,22 +416,21 @@ filterx_object_metrics_labels_get_value_ref(FilterXObject *s, gsize *len)
 
   if (!self->sorted)
     {
-      stats_cluster_labels_sort((StatsClusterLabel *) self->labels->data, self->labels->len);
+      stats_cluster_labels_sort(self->storage->labels, self->len);
       self->sorted = TRUE;
     }
 
-  *len = self->labels->len;
-  return (StatsClusterLabel *) self->labels->data;
+  *len = self->len;
+  return self->storage->labels;
 }
 
 FilterXObject *
-filterx_object_metrics_labels_new(guint reserved_size)
+filterx_object_metrics_labels_new(void)
 {
   FilterXObjectMetricsLabels *self = filterx_new_object(FilterXObjectMetricsLabels);
   filterx_mapping_init_instance(&self->super, &FILTERX_TYPE_NAME(metrics_labels));
 
-  self->labels = g_array_sized_new(FALSE, FALSE, sizeof(StatsClusterLabel), reserved_size);
-  self->objects = g_ptr_array_new_full(2 * reserved_size, (GDestroyNotify) filterx_object_unref);
+  self->storage = g_new(FilterXMetricsLabelsStorage, 1);
 
   return &self->super.super;
 }
@@ -369,7 +439,7 @@ FilterXObject *
 filterx_simple_function_metrics_labels(FilterXExpr *s, FilterXObject *args[], gsize args_len)
 {
   if (!args || !args_len)
-    return filterx_object_metrics_labels_new(16);
+    return filterx_object_metrics_labels_new();
 
   if (args_len != 1)
     {
@@ -391,9 +461,7 @@ filterx_simple_function_metrics_labels(FilterXExpr *s, FilterXObject *args[], gs
       return NULL;
     }
 
-  guint64 len;
-  g_assert(filterx_object_len(typed_obj, &len));
-  FilterXObject *metrics_labels = filterx_object_metrics_labels_new(MIN(len, (guint64) G_MAXUINT));
+  FilterXObject *metrics_labels = filterx_object_metrics_labels_new();
 
   if (!filterx_mapping_merge(metrics_labels, typed_obj))
     {

@@ -29,7 +29,11 @@
 
 FILTERX_DECLARE_TYPE(metrics_labels);
 
-FilterXObject *filterx_object_metrics_labels_new(guint reserved_size);
+/* the most labels a metrics_labels object holds, duplicates included: it
+ * keeps sorting and dedup cheap (see stats_cluster_labels_sort()) */
+#define FILTERX_METRICS_LABELS_MAX 64
+
+FilterXObject *filterx_object_metrics_labels_new(void);
 StatsClusterLabel *filterx_object_metrics_labels_get_value_ref(FilterXObject *s, gsize *len);
 FilterXObject *filterx_simple_function_metrics_labels(FilterXExpr *s, FilterXObject *args[], gsize args_len);
 FilterXObject *filterx_simple_function_dedup_metrics_labels(FilterXExpr *s, FilterXObject *args[], gsize args_len);
