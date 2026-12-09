@@ -200,6 +200,17 @@ Test(template_compile, test_macro_with_at_references_a_single_msg_in_the_context
   assert_template_compile("${MSGHDR}@1");
   assert_compiled_template(text = "", default_value = NULL, macro = M_MSGHDR, type = LTE_MACRO, msg_ref = 2);
 
+  assert_template_compile("${MSGHDR}@12");
+  assert_compiled_template(text = "", default_value = NULL, macro = M_MSGHDR, type = LTE_MACRO, msg_ref = 13);
+}
+
+Test(template_compile, test_macro_with_too_large_msgref_saturates)
+{
+  assert_template_compile("${MSGHDR}@65533");
+  assert_compiled_template(text = "", default_value = NULL, macro = M_MSGHDR, type = LTE_MACRO, msg_ref = 65534);
+
+  assert_template_compile("${MSGHDR}@2357947691234567890");
+  assert_compiled_template(text = "", default_value = NULL, macro = M_MSGHDR, type = LTE_MACRO, msg_ref = 65535);
 }
 
 Test(template_compile, test_macro_with_invalid_msgref_are_recognized_as_the_top_element_in_the_stack)
