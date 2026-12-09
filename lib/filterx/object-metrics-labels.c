@@ -130,12 +130,10 @@ _get_subscript(FilterXObject *s, FilterXObject *key)
   return NULL;
 }
 
+/* a new string object with @obj formatted, for a value that is not a string */
 static FilterXObject *
 _obj_to_string(FilterXObject *obj, const gchar **str, gsize *len)
 {
-  if (filterx_object_extract_string_ref(obj, str, len))
-    return filterx_object_ref(obj);
-
   GString *buf = scratch_buffers_alloc();
   FilterXObject *result = NULL;
   if (filterx_object_str(obj, buf))
@@ -208,11 +206,11 @@ _release_unused_objects(FilterXObjectMetricsLabels *self)
   self->objects_len = kept;
 }
 
+/* Appends a label, the caller marks and reclaims the scratch buffers and
+ * clears sorted/deduped */
 static gboolean
-_set_subscript(FilterXObject *s, FilterXObject *key, FilterXObject **new_value)
+_append_label(FilterXObjectMetricsLabels *self, FilterXObject *key, FilterXObject *new_value)
 {
-  FilterXObjectMetricsLabels *self = (FilterXObjectMetricsLabels *) s;
-
   const gchar *key_str;
   gsize key_len;
   const gchar *error;
@@ -230,57 +228,99 @@ _set_subscript(FilterXObject *s, FilterXObject *key, FilterXObject **new_value)
       return FALSE;
     }
 
-  ScratchBuffersMarker marker;
-  scratch_buffers_mark(&marker);
-
   /* null and empty values are recorded as a label without a value, see
    * FilterXObjectMetricsLabels */
   const gchar *value_str = NULL;
   gsize value_len = 0;
   FilterXObject *value = NULL;
-  if (!filterx_object_is_type(*new_value, &FILTERX_TYPE_NAME(null)))
+  if (filterx_object_extract_string_ref(new_value, &value_str, &value_len))
     {
-      value = _obj_to_string(*new_value, &value_str, &value_len);
+      if (value_len)
+        value = _ref_string_as_child(new_value, &value_str, &value_len);
+    }
+  else if (!filterx_object_is_type(new_value, &FILTERX_TYPE_NAME(null)))
+    {
+      value = _obj_to_string(new_value, &value_str, &value_len);
       if (!value)
-        {
-          scratch_buffers_reclaim_marked(marker);
-          return FALSE;
-        }
-
-      if (value_len == 0)
+        return FALSE;
+      if (!value_len)
         {
           filterx_object_unref(value);
           value = NULL;
-          value_str = NULL;
         }
     }
+  if (!value)
+    value_str = NULL;
 
   if (self->objects_len + 2 > G_N_ELEMENTS(self->storage->objects))
     _release_unused_objects(self);
 
   /* the label borrows key_str/value_str from the objects kept in
-   * self->storage->objects, so those are children of ours, the same rules apply as
-   * for any container (see filterx_object_assert_child_storable() and
-   * filterx_object_ref_as_child()) */
+   * self->storage->objects, so those are children of ours, the same rules
+   * apply as for any container (see filterx_object_assert_child_storable()
+   * and filterx_object_ref_as_child()) */
   FilterXObject *stored_key = _ref_string_as_child(key, &key_str, &key_len);
-  filterx_object_assert_child_storable(s, stored_key);
+  filterx_object_assert_child_storable(&self->super.super, stored_key);
   self->storage->objects[self->objects_len++] = stored_key;
 
   if (value)
     {
-      FilterXObject *stored_value = _ref_string_as_child(value, &value_str, &value_len);
-      filterx_object_unref(value);
-      filterx_object_assert_child_storable(s, stored_value);
-      self->storage->objects[self->objects_len++] = stored_value;
+      filterx_object_assert_child_storable(&self->super.super, value);
+      self->storage->objects[self->objects_len++] = value;
     }
 
   self->storage->labels[self->len++] = stats_cluster_label_len(key_str, key_len, value_str, value_len);
+  return TRUE;
+}
 
+static gboolean
+_set_subscript(FilterXObject *s, FilterXObject *key, FilterXObject **new_value)
+{
+  FilterXObjectMetricsLabels *self = (FilterXObjectMetricsLabels *) s;
+
+  ScratchBuffersMarker marker;
+  scratch_buffers_mark(&marker);
+
+  gboolean success = _append_label(self, key, *new_value);
+  if (success)
+    {
+      self->sorted = FALSE;
+      self->deduped = FALSE;
+    }
+
+  scratch_buffers_reclaim_marked(marker);
+  return success;
+}
+
+static gboolean
+_merge_elem(FilterXObject *key, FilterXObject *value, gpointer user_data)
+{
+  return _append_label((FilterXObjectMetricsLabels *) user_data, key, value);
+}
+
+/* labels += mapping: appends the elements of the mapping as labels, the
+ * same as setting them one by one, but without the generic merge going
+ * through set_subscript() of the container for each of them */
+static FilterXObject *
+_add_inplace(FilterXObject *s, FilterXObject *container, FilterXObject *other)
+{
+  FilterXObjectMetricsLabels *self = (FilterXObjectMetricsLabels *) s;
+  FilterXObject *typed_other = filterx_ref_unwrap_ro(other);
+
+  if (typed_other == s || !filterx_object_is_type(typed_other, &FILTERX_TYPE_NAME(mapping)))
+    return FILTERX_TYPE_NAME(mapping).add_inplace(s, container, other);
+
+  ScratchBuffersMarker marker;
+  scratch_buffers_mark(&marker);
+
+  gboolean success = filterx_object_iter(typed_other, _merge_elem, self);
   self->sorted = FALSE;
   self->deduped = FALSE;
 
   scratch_buffers_reclaim_marked(marker);
-  return TRUE;
+  if (!success)
+    return NULL;
+  return filterx_object_ref(container ? container : s);
 }
 
 static gboolean
@@ -596,13 +636,15 @@ filterx_simple_function_metrics_labels(FilterXExpr *s, FilterXObject *args[], gs
 
   FilterXObject *metrics_labels = filterx_object_metrics_labels_new();
 
-  if (!filterx_mapping_merge(metrics_labels, typed_obj))
+  FilterXObject *merged = _add_inplace(metrics_labels, NULL, typed_obj);
+  if (!merged)
     {
       filterx_object_unref(metrics_labels);
       filterx_simple_function_argument_error(s, "failed to cast dict into metrics_labels. "
                                              METRICS_LABELS_USAGE);
       return NULL;
     }
+  filterx_object_unref(merged);
 
   return metrics_labels;
 }
@@ -654,6 +696,7 @@ FILTERX_DEFINE_TYPE(metrics_labels, FILTERX_TYPE_NAME(mapping),
                     .clone_container = _clone_container,
                     .get_subscript = _get_subscript,
                     .set_subscript = _set_subscript,
+                    .add_inplace = _add_inplace,
                     .is_key_set = _is_key_set,
                     .unset_key = _unset_key,
                     .iter = _iter,

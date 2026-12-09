@@ -29,6 +29,7 @@
 #include "filterx/object-primitive.h"
 #include "filterx/filterx-eval.h"
 #include "filterx/object-null.h"
+#include "filterx/object-dict.h"
 #include "stats/stats-cluster.h"
 
 #include "apphook.h"
@@ -341,5 +342,56 @@ Test(filterx_object_metrics_labels, test_removed_labels_release_their_objects)
     { "zone", "z" },
   }, 2);
 
+  filterx_object_unref(labels);
+}
+
+static void
+_set_dict_elem(FilterXObject *dict, const gchar *name, FilterXObject *value)
+{
+  FilterXObject *key = filterx_string_new(name, -1);
+  cr_assert(filterx_object_set_subscript(dict, key, &value));
+  filterx_object_unref(value);
+  filterx_object_unref(key);
+}
+
+Test(filterx_object_metrics_labels, test_add_inplace_appends_the_elements_of_a_dict)
+{
+  FilterXObject *labels = filterx_object_metrics_labels_new();
+  _set_label(labels, "app", "a");
+  _set_label(labels, "zone", "z");
+
+  FilterXObject *dict = filterx_dict_new();
+  _set_dict_elem(dict, "port", filterx_integer_new(514));
+  _set_dict_elem(dict, "zone", filterx_string_new("", -1));
+  _set_dict_elem(dict, "nothing", filterx_null_new());
+  _set_dict_elem(dict, "host", filterx_string_new("h", -1));
+
+  FilterXObject *result = filterx_object_add_inplace(labels, dict);
+  cr_assert(result == labels);
+  filterx_object_unref(result);
+  filterx_object_unref(dict);
+
+  FilterXObject *args[] = { labels };
+  result = filterx_simple_function_dedup_metrics_labels(NULL, args, 1);
+  filterx_object_unref(result);
+  _assert_labels(labels, (const gchar *[][2])
+  {
+    { "app", "a" },
+    { "host", "h" },
+    { "port", "514" },
+  }, 3);
+
+  filterx_object_unref(labels);
+}
+
+Test(filterx_object_metrics_labels, test_add_inplace_refuses_a_non_mapping)
+{
+  FilterXObject *labels = filterx_object_metrics_labels_new();
+  FilterXObject *other = filterx_string_new("x", -1);
+
+  cr_assert_null(filterx_object_add_inplace(labels, other));
+  filterx_eval_clear_errors();
+
+  filterx_object_unref(other);
   filterx_object_unref(labels);
 }
