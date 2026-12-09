@@ -54,8 +54,12 @@ typedef struct _FilterXObjectMetricsLabels
     FilterXMetricsLabelsStorage *storage;
     guint8 len;
     guint8 objects_len;
+    /* sorted: the labels are sorted and blob holds them packed, with
+     * blob_hash */
     gboolean sorted;
     gboolean deduped;
+    GString *blob;
+    guint blob_hash;
   }
   FILTERX_MUTABLE_OBJECT_TAILER;
 } FilterXObjectMetricsLabels;
@@ -309,6 +313,7 @@ _unset_key(FilterXObject *s, FilterXObject *key)
           memmove(&self->storage->labels[i], &self->storage->labels[i + 1],
                   (self->len - i - 1) * sizeof(StatsClusterLabel));
           self->len--;
+          self->sorted = FALSE;
         }
     }
 
@@ -380,7 +385,32 @@ _free(FilterXObject *s)
   for (guint i = 0; i < self->objects_len; i++)
     filterx_object_unref(self->storage->objects[i]);
   g_free(self->storage);
+  if (self->blob)
+    g_string_free(self->blob, TRUE);
   filterx_object_free_method(s);
+}
+
+static void
+_update_blob(FilterXObjectMetricsLabels *self)
+{
+  if (!self->blob)
+    self->blob = g_string_sized_new(256);
+  g_string_truncate(self->blob, 0);
+  stats_cluster_labels_pack(self->storage->labels, self->len, self->blob);
+  self->blob_hash = stats_cluster_labels_blob_hash(self->blob->str, self->blob->len);
+}
+
+/* sorts the labels and packs them into the blob, once for any number
+ * of lookups (e.g.  update_metric() calls with the same labels) */
+static void
+_sort(FilterXObjectMetricsLabels *self)
+{
+  if (self->sorted)
+    return;
+
+  stats_cluster_labels_sort(self->storage->labels, self->len);
+  _update_blob(self);
+  self->sorted = TRUE;
 }
 
 /* The sort is stable, so of the labels sharing a name, the one set last
@@ -403,7 +433,11 @@ _dedup(FilterXObjectMetricsLabels *self)
       labels[kept++] = labels[i];
     }
 
-  self->len = kept;
+  if (kept != len || !self->sorted)
+    {
+      self->len = kept;
+      _update_blob(self);
+    }
 
   self->sorted = TRUE;
   self->deduped = TRUE;
@@ -414,14 +448,24 @@ filterx_object_metrics_labels_get_value_ref(FilterXObject *s, gsize *len)
 {
   FilterXObjectMetricsLabels *self = (FilterXObjectMetricsLabels *) s;
 
-  if (!self->sorted)
-    {
-      stats_cluster_labels_sort(self->storage->labels, self->len);
-      self->sorted = TRUE;
-    }
+  _sort(self);
 
   *len = self->len;
   return self->storage->labels;
+}
+
+/* the labels of filterx_object_metrics_labels_get_value_ref() as a single
+ * block, valid until the object changes */
+void
+filterx_object_metrics_labels_get_blob(FilterXObject *s, StatsClusterLabelsBlob *blob)
+{
+  FilterXObjectMetricsLabels *self = (FilterXObjectMetricsLabels *) s;
+
+  _sort(self);
+
+  blob->data = self->blob->str;
+  blob->len = self->blob->len;
+  blob->hash = self->blob_hash;
 }
 
 FilterXObject *
