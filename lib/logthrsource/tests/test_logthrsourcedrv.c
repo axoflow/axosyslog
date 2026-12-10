@@ -44,6 +44,8 @@ typedef struct _TestThreadedSourceDriver
   gboolean blocking_post;
   gboolean check_realtime;
   gboolean realtime_advanced;
+  gboolean check_iv_now;
+  gboolean iv_now_advanced;
 
   GList *pending_msgs;
 } TestThreadedSourceDriver;
@@ -55,6 +57,7 @@ static void _worker_request_exit(LogThreadedSourceWorker *s);
 static void _worker_run_simple(LogThreadedSourceWorker *s);
 static void _worker_run_using_blocking_posts(LogThreadedSourceWorker *s);
 static void _worker_run_checking_realtime(LogThreadedSourceWorker *s);
+static void _worker_run_checking_iv_now(LogThreadedSourceWorker *s);
 
 static const gchar *
 _generate_persist_name(const LogPipe *s)
@@ -110,6 +113,8 @@ _construct_worker(LogThreadedSourceDriver *s, gint worker_index)
   worker->request_exit = _worker_request_exit;
   if (self->check_realtime)
     worker->run = _worker_run_checking_realtime;
+  else if (self->check_iv_now)
+    worker->run = _worker_run_checking_iv_now;
   else if (self->blocking_post)
     worker->run = _worker_run_using_blocking_posts;
   else
@@ -239,6 +244,21 @@ _worker_run_checking_realtime(LogThreadedSourceWorker *s)
   driver->realtime_advanced = timespec_diff_nsec(&after, &before) > 0;
 }
 
+/* A worker that blocks without running an event loop: a message posted after
+ * the block must not leave the time ivykis cached before it in place. */
+static void
+_worker_run_checking_iv_now(LogThreadedSourceWorker *s)
+{
+  TestThreadedSourceDriver *driver = (TestThreadedSourceDriver *) s->control;
+
+  iv_validate_now();
+  struct timespec before = iv_now;
+  g_usleep(2000);
+  log_threaded_source_worker_post(s, create_sample_message());
+  iv_validate_now();
+  driver->iv_now_advanced = timespec_diff_nsec(&iv_now, &before) > 0;
+}
+
 static void
 _worker_request_exit(LogThreadedSourceWorker *s)
 {
@@ -290,6 +310,19 @@ Test(logthrsourcedrv, test_threaded_source_worker_sees_the_time_advance_across_a
   request_exit_and_wait_for_stop(s);
 
   cr_assert(s->realtime_advanced, "the realtime cache must be disabled in a worker without an event loop");
+
+  destroy_test_threaded_source(s);
+}
+
+Test(logthrsourcedrv, test_threaded_source_post_refreshes_the_time_cached_by_ivykis)
+{
+  TestThreadedSourceDriver *s = create_threaded_source();
+  s->check_iv_now = TRUE;
+
+  start_test_threaded_source(s);
+  request_exit_and_wait_for_stop(s);
+
+  cr_assert(s->iv_now_advanced, "a post must refresh the time ivykis caches in a worker without an event loop");
 
   destroy_test_threaded_source(s);
 }
