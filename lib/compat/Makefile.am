@@ -41,6 +41,7 @@ compat_sources			= 	\
 	lib/compat/openssl_support.c	\
 	lib/compat/getent-sun.c		\
 	lib/compat/getent-openbsd.c	\
-	lib/compat/getent-generic.c
+	lib/compat/getent-generic.c	\
+	lib/compat/valgrind.c
 
 include lib/compat/tests/Makefile.am

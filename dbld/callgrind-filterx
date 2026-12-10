@@ -1,0 +1,35 @@
+#!/bin/bash
+#
+# Measure the processing of the samples by a filterx pipeline under
+# callgrind.  Instrumentation is on only while a source posts a message, so
+# the profile covers the source's thread from parsing to queueing.
+
+set -e
+
+. /dbld/callgrind-functions.sh
+
+# arguments
+prof="${1:-}"
+config="${2:-/dbld/callgrind-filterx.conf}"
+samples="${3:-/dbld/callgrind-filterx-samples.log}"
+dbld_root="${4:-/}"
+
+callgrind_setup_outdir callgrind-filterx "$prof"
+
+callgrind_start "$config" --collect-jumps=yes
+callgrind_wait_for_startup
+
+nc -q0 localhost 2000 < "$samples"
+
+expected=$(wc -l < "$samples")
+delivered() {
+	[ "$(wc -l < "$outdir/output.txt" 2>/dev/null || echo 0)" -ge "$expected" ]
+}
+callgrind_wait_until 10 delivered || callgrind_abort "Not all of the $expected messages were delivered"
+
+callgrind_stop
+cat "$outdir/syslog-ng.log"
+
+callgrind_annotate_tree
+echo
+callgrind_print_hint "$dbld_root"

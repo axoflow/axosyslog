@@ -37,6 +37,7 @@ set(COMPAT_SOURCES
     compat/getent-sun.c
     compat/getent-openbsd.c
     compat/getent-generic.c
+    compat/valgrind.c
     PARENT_SCOPE)
 
 add_test_subdirectory(tests)
