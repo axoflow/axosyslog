@@ -266,6 +266,8 @@ afsocket_sc_free_method(LogPipe *s)
   AFSocketSourceConnection *self = (AFSocketSourceConnection *) s;
   g_sockaddr_unref(self->peer_addr);
   g_sockaddr_unref(self->local_addr);
+  g_free(self->logproto);
+  g_free(self->transport_name);
   log_pipe_free_method(s);
 }
 
@@ -488,6 +490,8 @@ afsocket_sd_process_connection(AFSocketSourceDriver *self, GSockAddr *client_add
         conn = self->construct_connection(self, client_addr, local_addr, fd);
       else
         conn = afsocket_sc_new(client_addr, local_addr, fd, self->super.super.super.cfg);
+      conn->logproto = g_strdup(self->transport_mapper->logproto);
+      conn->transport_name = g_strdup(self->transport_mapper->transport_name);
       afsocket_sc_set_owner(conn, self);
       if (log_pipe_init(&conn->super))
         {
@@ -1012,22 +1016,31 @@ afsocket_sd_restore_kept_alive_connections(AFSocketSourceDriver *self)
   /* fetch persistent connections first */
   if (self->connections_kept_alive_across_reloads)
     {
-      GList *p = NULL;
+      GList *p = NULL, *next = NULL;
       self->connections = cfg_persist_config_fetch(cfg, afsocket_sd_format_connections_name(self));
 
       _connections_count_set(self, 0);
-      for (p = self->connections; p; p = p->next)
+      for (p = self->connections; p; p = next)
         {
-          afsocket_sc_set_owner((AFSocketSourceConnection *) p->data, self);
+          AFSocketSourceConnection *sc = (AFSocketSourceConnection *)p->data;
+          next = p->next;
+
+          if (g_strcmp0(sc->logproto, self->transport_mapper->logproto) != 0 ||
+              g_strcmp0(sc->transport_name, self->transport_mapper->transport_name) != 0)
+            {
+              self->connections = g_list_delete_link(self->connections, p);
+              afsocket_sd_kill_connection(sc);
+              continue;
+            }
+
+          afsocket_sc_set_owner(sc, self);
           if (log_pipe_init((LogPipe *) p->data))
             {
               _connections_count_inc(self);
             }
           else
             {
-              AFSocketSourceConnection *sc = (AFSocketSourceConnection *)p->data;
-
-              self->connections = g_list_remove(self->connections, sc);
+              self->connections = g_list_delete_link(self->connections, p);
               afsocket_sd_kill_connection((AFSocketSourceConnection *)sc);
             }
         }

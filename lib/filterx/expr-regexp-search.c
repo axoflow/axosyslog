@@ -138,7 +138,7 @@ _store_matches_to_dict(pcre2_code_8 *pattern, const FilterXReMatchState *state)
   /* Rename named matches. */
   for (guint32 i = 0; i < namecount; i++, name_table += name_entry_size)
     {
-      int n = (name_table[0] << 8) | name_table[1];
+      guint32 n = ((guchar) name_table[0] << 8) | (guchar) name_table[1];
       PCRE2_SIZE begin_index = matches[2 * n];
       PCRE2_SIZE end_index = matches[2 * n + 1];
       const gchar *namedgroup_name = name_table + 2;
