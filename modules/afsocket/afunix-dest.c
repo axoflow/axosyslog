@@ -88,11 +88,11 @@ afunix_dd_new_instance(TransportMapper *transport_mapper, gchar *filename, const
 AFUnixDestDriver *
 afunix_dd_new_dgram(gchar *filename, GlobalConfig *cfg)
 {
-  return afunix_dd_new_instance(transport_mapper_unix_dgram_new(), filename, "unix-dgram", cfg);
+  return afunix_dd_new_instance(transport_mapper_unix_dgram_new(AFSOCKET_DIR_SEND), filename, "unix-dgram", cfg);
 }
 
 AFUnixDestDriver *
 afunix_dd_new_stream(gchar *filename, GlobalConfig *cfg)
 {
-  return afunix_dd_new_instance(transport_mapper_unix_stream_new(), filename, "unix-stream", cfg);
+  return afunix_dd_new_instance(transport_mapper_unix_stream_new(AFSOCKET_DIR_SEND), filename, "unix-stream", cfg);
 }

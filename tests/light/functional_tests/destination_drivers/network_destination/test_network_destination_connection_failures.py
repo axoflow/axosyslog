@@ -84,3 +84,18 @@ def test_connection_closed_by_the_peer_is_counted_as_eof(config, syslog_ng, port
         assert wait_until_true(lambda: _get_metric_value(config, "eof") >= 1)
     finally:
         listener.close()
+
+
+def test_address_label_has_the_default_port_of_the_protocol(config, syslog_ng):
+    generator_source = config.create_example_msg_generator_source(num=1, template=config.stringify("message text"))
+    network_destination = config.create_network_destination(ip="127.0.0.1", transport="splunk-s2s", time_reopen=1)
+    config.create_logpath(statements=[generator_source, network_destination])
+
+    syslog_ng.start(config)
+
+    assert wait_until_true(lambda: _get_metric_value(config, "refused") >= 1)
+    assert _get_samples(config, "refused")[0].labels["address"] == "127.0.0.1:9997"
+
+    # the metrics are unregistered with the labels they were registered with
+    syslog_ng.reload(config)
+    syslog_ng.stop()

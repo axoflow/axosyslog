@@ -71,6 +71,9 @@ struct _AFSocketDestDriver
 
   struct
   {
+    /* the counters are unregistered with the keys they were registered with */
+    StatsClusterKey *output_unreachable_key;
+    StatsClusterKey *output_connection_failures_keys[AFSOCKET_DD_CONNECTION_FAILURE_MAX];
     StatsCounterItem *output_unreachable;
     StatsCounterItem *output_connection_failures[AFSOCKET_DD_CONNECTION_FAILURE_MAX];
   } metrics;
