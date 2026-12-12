@@ -477,7 +477,7 @@ source_afsocket_transport
                 if (p->parser)
                   {
                     LogProtoServerFactory *sf = cfg_parse_plugin(configuration, p, &@3, last_proto_server_options);
-                    ((AFSocketSourceDriver *) last_driver)->proto_factory = sf;
+                    transport_mapper_set_server_proto_factory(last_transport_mapper, sf);
                   }
               }
             transport_mapper_set_transport(last_transport_mapper, $3);
@@ -751,7 +751,7 @@ dest_afsocket_transport
                 if (p->parser)
                   {
                     LogProtoClientFactory *cf = cfg_parse_plugin(configuration, p, &@3, last_proto_client_options);
-                    ((AFSocketDestDriver *) last_driver)->proto_factory = cf;
+                    transport_mapper_set_client_proto_factory(last_transport_mapper, cf);
                   }
               }
             transport_mapper_set_transport(last_transport_mapper, $3);
