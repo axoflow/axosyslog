@@ -64,6 +64,28 @@ Test(http_source, transport_name_of_a_tls_connection)
   transport_mapper_free(transport_mapper);
 }
 
+Test(http_source, unknown_transport_is_rejected)
+{
+  TransportMapper *transport_mapper = http_transport_mapper_new();
+
+  transport_mapper_set_transport(transport_mapper, "foo");
+  cr_assert_not(transport_mapper_apply_transport(transport_mapper, configuration));
+
+  transport_mapper_free(transport_mapper);
+}
+
+Test(http_source, no_protocol_is_looked_up)
+{
+  TransportMapper *transport_mapper = http_transport_mapper_new();
+
+  cr_assert(transport_mapper_apply_transport(transport_mapper, configuration));
+  cr_assert_null(transport_mapper_get_logproto(transport_mapper));
+  cr_assert_null(transport_mapper_get_server_proto_factory(transport_mapper));
+  cr_assert(eq(int, transport_mapper_inet_get_server_port(transport_mapper), 80));
+
+  transport_mapper_free(transport_mapper);
+}
+
 static void
 setup(void)
 {
