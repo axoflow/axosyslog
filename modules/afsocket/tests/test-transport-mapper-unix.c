@@ -58,6 +58,7 @@ static void
 setup(void)
 {
   app_startup();
+  configuration = cfg_new_snippet();
   SCS_UNIX_STREAM = stats_register_type("unix-stream");
   SCS_UNIX_DGRAM = stats_register_type("unix-dgram");
 }
@@ -66,6 +67,8 @@ static void
 teardown(void)
 {
   transport_mapper_free(transport_mapper);
+  cfg_free(configuration);
+  configuration = NULL;
   app_shutdown();
 }
 

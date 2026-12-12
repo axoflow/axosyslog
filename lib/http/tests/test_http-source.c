@@ -119,6 +119,7 @@ static void
 teardown(void)
 {
   cfg_free(configuration);
+  configuration = NULL;
   app_shutdown();
 }
 
