@@ -27,7 +27,7 @@
 
 typedef struct _TransportMapperUnix TransportMapperUnix;
 
-TransportMapper *transport_mapper_unix_dgram_new(void);
-TransportMapper *transport_mapper_unix_stream_new(void);
+TransportMapper *transport_mapper_unix_dgram_new(AFSocketDirection direction);
+TransportMapper *transport_mapper_unix_stream_new(AFSocketDirection direction);
 
 #endif

@@ -136,33 +136,33 @@ afinet_sd_new_instance(TransportMapper *transport_mapper, const gchar *driver_na
 AFInetSourceDriver *
 afinet_sd_new_tcp(GlobalConfig *cfg)
 {
-  return afinet_sd_new_instance(transport_mapper_tcp_new(), "tcp", cfg);
+  return afinet_sd_new_instance(transport_mapper_tcp_new(AFSOCKET_DIR_RECV), "tcp", cfg);
 }
 
 AFInetSourceDriver *
 afinet_sd_new_tcp6(GlobalConfig *cfg)
 {
-  return afinet_sd_new_instance(transport_mapper_tcp6_new(), "tcp6", cfg);
+  return afinet_sd_new_instance(transport_mapper_tcp6_new(AFSOCKET_DIR_RECV), "tcp6", cfg);
 }
 
 
 AFInetSourceDriver *
 afinet_sd_new_udp(GlobalConfig *cfg)
 {
-  return afinet_sd_new_instance(transport_mapper_udp_new(), "udp", cfg);
+  return afinet_sd_new_instance(transport_mapper_udp_new(AFSOCKET_DIR_RECV), "udp", cfg);
 }
 
 AFInetSourceDriver *
 afinet_sd_new_udp6(GlobalConfig *cfg)
 {
-  return afinet_sd_new_instance(transport_mapper_udp6_new(), "udp6", cfg);
+  return afinet_sd_new_instance(transport_mapper_udp6_new(AFSOCKET_DIR_RECV), "udp6", cfg);
 }
 
 
 AFInetSourceDriver *
 afinet_sd_new_syslog(GlobalConfig *cfg)
 {
-  AFInetSourceDriver *self = afinet_sd_new_instance(transport_mapper_syslog_new(), "syslog", cfg);
+  AFInetSourceDriver *self = afinet_sd_new_instance(transport_mapper_syslog_new(AFSOCKET_DIR_RECV), "syslog", cfg);
 
   self->super.reader_options.parse_options.flags |= LP_SYSLOG_PROTOCOL;
   return self;
@@ -171,6 +171,6 @@ afinet_sd_new_syslog(GlobalConfig *cfg)
 AFInetSourceDriver *
 afinet_sd_new_network(GlobalConfig *cfg)
 {
-  AFInetSourceDriver *self = afinet_sd_new_instance(transport_mapper_network_new(), "network", cfg);
+  AFInetSourceDriver *self = afinet_sd_new_instance(transport_mapper_network_new(AFSOCKET_DIR_RECV), "network", cfg);
   return self;
 }

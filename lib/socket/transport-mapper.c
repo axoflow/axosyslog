@@ -119,9 +119,10 @@ transport_mapper_free_method(TransportMapper *self)
 }
 
 void
-transport_mapper_init_instance(TransportMapper *self, const gchar *transport)
+transport_mapper_init_instance(TransportMapper *self, const gchar *transport, AFSocketDirection direction)
 {
   self->transport = g_strdup(transport);
+  self->direction = direction;
   self->address_family = -1;
   self->sock_type = -1;
   self->free_fn = transport_mapper_free_method;

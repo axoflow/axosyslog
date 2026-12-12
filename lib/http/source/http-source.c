@@ -88,7 +88,7 @@ http_transport_mapper_apply_transport(TransportMapper *s, GlobalConfig *cfg)
 TransportMapper *
 http_transport_mapper_new(void)
 {
-  TransportMapperInet *self = transport_mapper_inet_new_instance("tcp");
+  TransportMapperInet *self = transport_mapper_inet_new_instance("tcp", AFSOCKET_DIR_RECV);
 
   self->super.apply_transport = http_transport_mapper_apply_transport;
   self->super.stats_source = stats_register_type("network");

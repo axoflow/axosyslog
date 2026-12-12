@@ -95,14 +95,15 @@ transport_mapper_inet_set_tls_verifier(TransportMapperInet *self, TLSVerifier *t
   self->tls_verifier = tls_verifier;
 }
 
-void transport_mapper_inet_init_instance(TransportMapperInet *self, const gchar *transport);
-TransportMapperInet *transport_mapper_inet_new_instance(const gchar *transport);
+void transport_mapper_inet_init_instance(TransportMapperInet *self, const gchar *transport,
+                                         AFSocketDirection direction);
+TransportMapperInet *transport_mapper_inet_new_instance(const gchar *transport, AFSocketDirection direction);
 gboolean transport_mapper_inet_validate_tls_options(TransportMapperInet *self);
-TransportMapper *transport_mapper_tcp_new(void);
-TransportMapper *transport_mapper_tcp6_new(void);
-TransportMapper *transport_mapper_udp_new(void);
-TransportMapper *transport_mapper_udp6_new(void);
-TransportMapper *transport_mapper_network_new(void);
-TransportMapper *transport_mapper_syslog_new(void);
+TransportMapper *transport_mapper_tcp_new(AFSocketDirection direction);
+TransportMapper *transport_mapper_tcp6_new(AFSocketDirection direction);
+TransportMapper *transport_mapper_udp_new(AFSocketDirection direction);
+TransportMapper *transport_mapper_udp6_new(AFSocketDirection direction);
+TransportMapper *transport_mapper_network_new(AFSocketDirection direction);
+TransportMapper *transport_mapper_syslog_new(AFSocketDirection direction);
 
 #endif
