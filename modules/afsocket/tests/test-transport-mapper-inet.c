@@ -357,6 +357,7 @@ static void
 setup(void)
 {
   app_startup();
+  configuration = cfg_new_snippet();
   SCS_TCP = stats_register_type("tcp");
   SCS_TCP6 = stats_register_type("tcp6");
   SCS_UDP = stats_register_type("udp");
@@ -369,6 +370,8 @@ static void
 teardown(void)
 {
   transport_mapper_free(transport_mapper);
+  cfg_free(configuration);
+  configuration = NULL;
   app_shutdown();
 }
 
