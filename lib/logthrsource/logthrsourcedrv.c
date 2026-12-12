@@ -550,6 +550,9 @@ log_threaded_source_worker_post_with_filterx_context(LogThreadedSourceWorker *se
     log_threaded_source_worker_close_batch(self);
 
   invalidate_cached_realtime();
+  /* ivykis refreshes its cached time in its event loop, which most workers do not run */
+  if (!self->runs_event_loop)
+    iv_invalidate_now();
 }
 
 gboolean
