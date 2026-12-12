@@ -58,6 +58,10 @@ static int
 bind_to_client_port(int sock, struct sockaddr *dest_addr, int dest_addr_len, int client_port)
 {
   int bind_result = -1;
+  int on = 1;
+
+  /* a connection of an earlier run on this port may still linger in TIME_WAIT */
+  setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
 
   if (dest_addr->sa_family == AF_INET)
     {
