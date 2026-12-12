@@ -441,7 +441,6 @@ transport_mapper_network_apply_transport(TransportMapper *s, GlobalConfig *cfg)
       self->super.logproto = self->super.transport;
       self->super.sock_type = SOCK_STREAM;
       self->super.sock_proto = IPPROTO_TCP;
-      /* FIXME: look up port/protocol from the logproto */
       self->server_port = TCP_PORT;
       self->allow_tls_configuration = TRUE;
       /* it is up to the transport plugin to start TLS */
@@ -567,7 +566,6 @@ transport_mapper_syslog_apply_transport(TransportMapper *s, GlobalConfig *cfg)
     {
       self->super.logproto = self->super.transport;
       self->super.sock_type = SOCK_STREAM;
-      /* FIXME: look up port/protocol from the logproto */
       self->server_port = 514;
       self->super.sock_proto = IPPROTO_TCP;
       self->allow_tls_configuration = TRUE;

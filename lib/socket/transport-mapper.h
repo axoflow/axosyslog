@@ -81,6 +81,7 @@ gboolean transport_mapper_open_socket(TransportMapper *self,
 gboolean transport_mapper_apply_transport_method(TransportMapper *self, GlobalConfig *cfg);
 
 gboolean transport_mapper_apply_transport(TransportMapper *self, GlobalConfig *cfg);
+gint transport_mapper_get_proto_default_inet_port(const TransportMapper *self);
 
 void transport_mapper_init_instance(TransportMapper *self, const gchar *transport, AFSocketDirection direction);
 void transport_mapper_free(TransportMapper *self);
