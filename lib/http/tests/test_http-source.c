@@ -64,6 +64,41 @@ Test(http_source, transport_name_of_a_tls_connection)
   transport_mapper_free(transport_mapper);
 }
 
+Test(http_source, tls_options_without_transport_mean_https)
+{
+  TransportMapper *transport_mapper = http_transport_mapper_new();
+
+  transport_mapper_inet_set_tls_context((TransportMapperInet *) transport_mapper,
+                                        tls_context_new(TM_SERVER, "dummy-location"));
+  cr_assert(transport_mapper_apply_transport(transport_mapper, configuration));
+  cr_assert(eq(str, transport_mapper_get_transport(transport_mapper), "tls"));
+  cr_assert(eq(int, transport_mapper_inet_get_server_port(transport_mapper), 443));
+
+  transport_mapper_free(transport_mapper);
+}
+
+Test(http_source, no_tls_options_without_transport_mean_http)
+{
+  TransportMapper *transport_mapper = http_transport_mapper_new();
+
+  cr_assert(transport_mapper_apply_transport(transport_mapper, configuration));
+  cr_assert(eq(str, transport_mapper_get_transport(transport_mapper), "tcp"));
+
+  transport_mapper_free(transport_mapper);
+}
+
+Test(http_source, tls_options_with_tcp_transport_are_rejected)
+{
+  TransportMapper *transport_mapper = http_transport_mapper_new();
+
+  transport_mapper_set_transport(transport_mapper, "tcp");
+  transport_mapper_inet_set_tls_context((TransportMapperInet *) transport_mapper,
+                                        tls_context_new(TM_SERVER, "dummy-location"));
+  cr_assert_not(transport_mapper_apply_transport(transport_mapper, configuration));
+
+  transport_mapper_free(transport_mapper);
+}
+
 Test(http_source, unknown_transport_is_rejected)
 {
   TransportMapper *transport_mapper = http_transport_mapper_new();
