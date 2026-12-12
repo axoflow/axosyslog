@@ -48,6 +48,10 @@ http_transport_mapper_apply_transport(TransportMapper *s, GlobalConfig *cfg)
   if (!transport_mapper_apply_transport_method(s, cfg))
     return FALSE;
 
+  /* without transport(), the tls() options alone mean HTTPS */
+  if (!self->super.transport)
+    transport_mapper_set_transport(s, self->tls_context ? "tls" : "tcp");
+
   /* no logproto: the driver constructs the HTTP protocol itself */
   self->super.sock_type = SOCK_STREAM;
   self->super.sock_proto = IPPROTO_TCP;
@@ -82,7 +86,8 @@ http_transport_mapper_apply_transport(TransportMapper *s, GlobalConfig *cfg)
 TransportMapper *
 http_transport_mapper_new(void)
 {
-  TransportMapperInet *self = transport_mapper_inet_new_instance("tcp", AFSOCKET_DIR_RECV);
+  /* the transport is decided when applying it, unless transport() is given */
+  TransportMapperInet *self = transport_mapper_inet_new_instance(NULL, AFSOCKET_DIR_RECV);
 
   self->super.apply_transport = http_transport_mapper_apply_transport;
   self->super.stats_source = stats_register_type("network");
