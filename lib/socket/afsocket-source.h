@@ -43,6 +43,8 @@ typedef struct _AFSocketSourceConnection
   LogPipe super;
   struct _AFSocketSourceDriver *owner;
   LogReader *reader;
+  gchar *logproto;
+  gchar *transport_name;
   int sock;
   GSockAddr *peer_addr;
   GSockAddr *local_addr;

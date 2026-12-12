@@ -130,6 +130,70 @@ Test(systemd_journal, test_journald_helper)
   _deinit_cfg(persist_file);
 }
 
+static struct iv_task append_new_entry_task;
+
+static void
+_append_new_entry(gpointer user_data)
+{
+  MockEntry *entry = mock_entry_new("new");
+  mock_entry_add_data(entry, "MESSAGE=new message");
+  mock_journal_add_entry(entry);
+}
+
+static void
+_test_skip_old_records_init(TestCase *self, TestSource *src, JournalReader *reader,
+                            JournalReaderOptions *options)
+{
+  options->super.read_old_records = FALSE;
+
+  if (GPOINTER_TO_INT(self->user_data))
+    {
+      MockEntry *entry = mock_entry_new("old");
+      mock_entry_add_data(entry, "MESSAGE=old message");
+      mock_journal_add_entry(entry);
+    }
+
+  IV_TASK_INIT(&append_new_entry_task);
+  append_new_entry_task.handler = _append_new_entry;
+  iv_task_register(&append_new_entry_task);
+}
+
+static void
+_test_skip_old_records_test(TestCase *self, TestSource *src, LogMessage *msg)
+{
+  cr_assert(eq(str, log_msg_get_value(msg, LM_V_MESSAGE, NULL), "new message"));
+  test_source_finish_tc(src);
+}
+
+static void
+_assert_reading_starts_at_first_new_record(gboolean with_old_record, const gchar *persist_file)
+{
+  _init_cfg_with_persist_file(persist_file);
+
+  TestSource *src = test_source_new(cfg);
+  TestCase tc_skip_old_records =
+  {
+    _test_skip_old_records_init, _test_skip_old_records_test, NULL, GINT_TO_POINTER(with_old_record)
+  };
+  test_source_add_test_case(src, &tc_skip_old_records);
+
+  test_source_run_tests(src);
+  log_pipe_unref((LogPipe *)src);
+  mock_journal_free();
+
+  _deinit_cfg(persist_file);
+}
+
+Test(systemd_journal, test_skip_old_records_in_nonempty_journal)
+{
+  _assert_reading_starts_at_first_new_record(TRUE, "test_systemd_journal_skip_old_nonempty.persist");
+}
+
+Test(systemd_journal, test_skip_old_records_in_empty_journal)
+{
+  _assert_reading_starts_at_first_new_record(FALSE, "test_systemd_journal_skip_old_empty.persist");
+}
+
 MockEntry *
 __create_real_entry(gchar *cursor_name)
 {

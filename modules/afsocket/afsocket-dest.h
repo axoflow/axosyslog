@@ -77,6 +77,7 @@ struct _AFSocketDestDriver
 
   LogWriter *(*construct_writer)(AFSocketDestDriver *self);
   LogProtoClient *(*construct_proto)(AFSocketDestDriver *self, gint fd);
+  guint32 (*get_construct_writer_flags)(AFSocketDestDriver *self);
   gboolean (*setup_addresses)(AFSocketDestDriver *s);
   const gchar *(*get_dest_name)(const AFSocketDestDriver *s);
 
@@ -117,6 +118,7 @@ afsocket_dd_get_dest_name(const AFSocketDestDriver *s)
 
 LogWriter *afsocket_dd_construct_writer_method(AFSocketDestDriver *self);
 LogProtoClient *afsocket_dd_construct_proto_method(AFSocketDestDriver *self, gint fd);
+guint32 afsocket_dd_get_construct_writer_flags_method(AFSocketDestDriver *self);
 gboolean afsocket_dd_setup_addresses_method(AFSocketDestDriver *self);
 void afsocket_dd_set_keep_alive(LogDriver *self, gint enable);
 void afsocket_dd_init_instance(AFSocketDestDriver *self, SocketOptions *socket_options,

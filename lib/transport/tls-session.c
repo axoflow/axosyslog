@@ -22,6 +22,7 @@
 #include "transport/tls-session.h"
 #include "transport/tls-context.h"
 #include "str-utils.h"
+#include "compat/openssl_support.h"
 
 #include <glib/gstdio.h>
 #include <openssl/x509_vfy.h>
@@ -184,7 +185,7 @@ tls_session_verify_fingerprint(X509_STORE_CTX *ctx)
 }
 
 void
-tls_x509_format_dn(X509_NAME *name, GString *dn)
+tls_x509_format_dn(const X509_NAME *name, GString *dn)
 {
   BIO *bio;
   gchar *buf;
@@ -605,12 +606,12 @@ tls_session_set_verifier(TLSSession *self, TLSVerifier *verifier)
 void
 tls_peer_info_extract_from_x509(TLSPeerInfo *self, X509 *cert)
 {
-  X509_NAME *name = X509_get_subject_name(cert);
+  const X509_NAME *name = X509_get_subject_name(cert);
 
   self->found = 1;
-  X509_NAME_get_text_by_NID(name, NID_commonName, self->cn, X509_MAX_CN_LEN);
-  X509_NAME_get_text_by_NID(name, NID_organizationName, self->o, X509_MAX_O_LEN);
-  X509_NAME_get_text_by_NID(name, NID_organizationalUnitName, self->ou, X509_MAX_OU_LEN);
+  syslog_ng_x509_name_get_text_by_NID(name, NID_commonName, self->cn, X509_MAX_CN_LEN);
+  syslog_ng_x509_name_get_text_by_NID(name, NID_organizationName, self->o, X509_MAX_O_LEN);
+  syslog_ng_x509_name_get_text_by_NID(name, NID_organizationalUnitName, self->ou, X509_MAX_OU_LEN);
 }
 
 gboolean

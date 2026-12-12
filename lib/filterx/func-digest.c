@@ -35,16 +35,24 @@
 #define FILTERX_FUNC_DIGEST_DEFAULT_ALG "sha256"
 #define FILTERX_FUNC_DIGEST_USAGE "Usage: digest(string_or_bytes, alg=\"sha256\")"
 
-static void
+static gboolean
 _compute_digest(const gchar *input, gsize input_len, const EVP_MD *md, guchar hash[EVP_MAX_MD_SIZE], guint *md_len)
 {
+  *md_len = 0;
+
   DECLARE_EVP_MD_CTX(ctx);
   EVP_MD_CTX_init(ctx);
-  EVP_DigestInit_ex(ctx, md, NULL);
-  EVP_DigestUpdate(ctx, input, input_len);
-  EVP_DigestFinal_ex(ctx, hash, md_len);
+  gboolean success = md
+                     && EVP_DigestInit_ex(ctx, md, NULL) == 1
+                     && EVP_DigestUpdate(ctx, input, input_len) == 1
+                     && EVP_DigestFinal_ex(ctx, hash, md_len) == 1;
   EVP_MD_CTX_cleanup(ctx);
   EVP_MD_CTX_destroy(ctx);
+
+  if (!success)
+    filterx_eval_push_error_static_info("Failed to compute digest", "Digest algorithm is not available");
+
+  return success;
 }
 
 static FilterXObject *
@@ -52,7 +60,8 @@ _do_digest_hex(const gchar *input, gsize input_len, const EVP_MD *md)
 {
   guchar hash[EVP_MAX_MD_SIZE];
   guint md_len;
-  _compute_digest(input, input_len, md, hash, &md_len);
+  if (!_compute_digest(input, input_len, md, hash, &md_len))
+    return NULL;
 
   gchar *hex = g_malloc(md_len * 2 + 1);
   format_hex_string(hash, md_len, hex, md_len * 2 + 1);
@@ -64,7 +73,8 @@ _do_digest_bytes(const gchar *input, gsize input_len, const EVP_MD *md)
 {
   guchar hash[EVP_MAX_MD_SIZE];
   guint md_len;
-  _compute_digest(input, input_len, md, hash, &md_len);
+  if (!_compute_digest(input, input_len, md, hash, &md_len))
+    return NULL;
 
   return filterx_bytes_new((gchar *) hash, (gssize) md_len);
 }

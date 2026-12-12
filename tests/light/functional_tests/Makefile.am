@@ -24,6 +24,7 @@ EXTRA_DIST += \
 	tests/light/functional_tests/destination_drivers/network_destination/disk_buffer/test_non_reliable_disk_buffer.py \
 	tests/light/functional_tests/destination_drivers/network_destination/test_altp_destination.py \
 	tests/light/functional_tests/destination_drivers/network_destination/test_kept_alive_tls_connection_doing_handshake_after_reload.py \
+	tests/light/functional_tests/destination_drivers/network_destination/test_destination_reload_protocol_change.py \
 	tests/light/functional_tests/destination_drivers/network_destination/test_network_destination_transport.py \
 	tests/light/functional_tests/destination_drivers/network_destination/test_kept_alive_tls_connection_doing_handshake_after_reload.py \
 	tests/light/functional_tests/destination_drivers/network_destination/test_network_destination_connection_failures.py \
@@ -118,6 +119,7 @@ EXTRA_DIST += \
 	tests/light/functional_tests/source_drivers/network_source/test_network_transports.py \
 	tests/light/functional_tests/source_drivers/network_source/test_static_and_dynamic_window.py \
 	tests/light/functional_tests/source_drivers/network_source/test_splunk_s2s_self_loop.py \
+	tests/light/functional_tests/source_drivers/network_source/test_source_reload_protocol_change.py \
 	tests/light/functional_tests/source_drivers/network_source/test_syslog_parser_timestamp_spinning.py \
 	tests/light/functional_tests/source_drivers/network_source/test_transport_error_metrics.py \
 	tests/light/functional_tests/source_drivers/network_source/text_with_nuls/test_embedded_nul.py \

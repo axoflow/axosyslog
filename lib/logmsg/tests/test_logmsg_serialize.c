@@ -36,10 +36,52 @@
 #include "logmsg/logmsg-serialize.h"
 #include "stats/stats-registry.h"
 #include "stats/stats-cluster-single.h"
+#include "logmsg/nvtable.h"
+#include "logmsg/nvtable-serialize.h"
+#include "logmsg/nvtable-serialize-legacy.h"
+#include "logmsg/tags-serialize.h"
 
 #define RAW_MSG "<132>1 2006-10-29T01:59:59.156+01:00 mymachine evntslog - - [exampleSDID@0 iut=\"3\" eventSource=\"Application\"] An application event log entry..."
 
 #define ERROR_MSG "Failed at %s(%d)", __FILE__, __LINE__
+
+#define TEST_ONE 1
+#define TEST_NO_ENTRIES 0
+#define TEST_NV_TABLE_SIZE (sizeof(NVTable) + sizeof(guint32) + (2 * sizeof(NVEntry)))
+#define TEST_SMALL_NV_TABLE_SIZE 48
+#define TEST_NV_TABLE_USED 8
+#define TEST_INVALID_NV_TABLE_USED (TEST_SMALL_NV_TABLE_SIZE + TEST_ONE)
+#define TEST_INVALID_ENTRY_OFFSET TEST_ONE
+#define TEST_INVALID_NV_TABLE_SIZE (sizeof(NVTable) - TEST_ONE)
+/* v22 sizes are encoded in four-byte units. */
+#define TEST_V22_SIZE 16
+#define TEST_V22_USED 2
+#define TEST_V22_ENTRY_OFFSET 3
+#define TEST_V22_OVERSIZED_USED (TEST_V22_SIZE + TEST_ONE)
+#define TEST_V22_PAYLOAD_SIZE (TEST_V22_USED * sizeof(guint32))
+/* These headers are intentionally truncated malformed records. */
+#define TEST_TRUNCATED_LEGACY_HEADER_SIZE 8
+#define TEST_LEGACY_HEADER_SIZE_WITH_STATIC 10
+#define TEST_LEGACY_HEADER_SIZE_WITH_DYNAMIC (TEST_LEGACY_STATIC_ENTRIES_OFFSET + (2 * sizeof(guint32)))
+#define TEST_LEGACY_PAYLOAD_SIZE TEST_V22_PAYLOAD_SIZE
+#define TEST_LEGACY_TABLE_SIZE (2 * TEST_LEGACY_HEADER_SIZE_WITH_DYNAMIC)
+#define TEST_LEGACY_USED 3
+#define TEST_LEGACY_ENTRY_FLAGS_OFFSET 0
+#define TEST_LEGACY_ENTRY_ALLOC_LEN_OFFSET 2
+#define TEST_LEGACY_ENTRY_VALUE_LEN_OFFSET (TEST_LEGACY_ENTRY_ALLOC_LEN_OFFSET + sizeof(guint16))
+#define TEST_LEGACY_ENTRY_REFERENCE_OFFSET (TEST_LEGACY_ENTRY_VALUE_LEN_OFFSET + sizeof(guint16))
+#define TEST_LEGACY_ENTRY_REFERENCE_LENGTH_OFFSET (TEST_LEGACY_ENTRY_REFERENCE_OFFSET + sizeof(guint16))
+#define TEST_LEGACY_SIZE_OFFSET 0
+#define TEST_LEGACY_USED_OFFSET 2
+#define TEST_LEGACY_DYNAMIC_COUNT_OFFSET 4
+#define TEST_LEGACY_STATIC_COUNT_OFFSET 6
+#define TEST_LEGACY_STATIC_ENTRIES_OFFSET 8
+#define TEST_LEGACY_ENTRY_INDIRECT_FLAG TEST_ONE
+#define TEST_LEGACY_ENTRY_ALLOC_LEN TEST_LEGACY_USED
+#define TEST_LEGACY_HANDLE TEST_ONE
+#define TEST_LEGACY_REFERENCE_OFFSET (TEST_LEGACY_PAYLOAD_SIZE + TEST_V22_USED)
+#define TEST_LEGACY_ENTRY_REFERENCE_LENGTH TEST_LEGACY_REFERENCE_OFFSET
+#define TEST_LEGACY_DYNAMIC_ENTRIES_OFFSET TEST_LEGACY_STATIC_ENTRIES_OFFSET
 
 MsgFormatOptions parse_options;
 
@@ -214,6 +256,383 @@ Test(logmsg_serialize, deserialization_keeps_allocated_bytes_in_step)
   cr_assert(eq(sz, stats_counter_get(allocated_bytes), before),
             "allocated bytes gauge drifted: before=%" G_GSIZE_FORMAT ", after=%" G_GSIZE_FORMAT,
             before, stats_counter_get(allocated_bytes));
+}
+
+static SerializeArchive *
+_create_nvtable_archive(GString **stream)
+{
+  *stream = g_string_new("");
+  return serialize_string_archive_new(*stream);
+}
+
+static void
+_write_nvtable_metadata(SerializeArchive *sa)
+{
+  guint32 magic;
+
+  memcpy(&magic, NV_TABLE_MAGIC_V2, sizeof(magic));
+  serialize_write_uint32(sa, magic);
+  serialize_write_uint8(sa, G_BYTE_ORDER == G_BIG_ENDIAN ? NVT_SF_BE : TEST_NO_ENTRIES);
+}
+
+static void
+_write_current_nvtable_with_entry(SerializeArchive *sa, guint32 ofs, NVEntry *entry)
+{
+  _write_nvtable_metadata(sa);
+  serialize_write_uint32(sa, TEST_NV_TABLE_SIZE);
+  serialize_write_uint32(sa, sizeof(NVEntry));
+  serialize_write_uint16(sa, TEST_NO_ENTRIES);
+  serialize_write_uint8(sa, TEST_ONE);
+  serialize_write_uint32(sa, ofs);
+  serialize_write_blob(sa, entry, sizeof(NVEntry));
+}
+
+static void
+_write_current_nvtable_with_dynamic_entry(SerializeArchive *sa, guint32 ofs, NVEntry *entry)
+{
+  _write_nvtable_metadata(sa);
+  serialize_write_uint32(sa, TEST_NV_TABLE_SIZE);
+  serialize_write_uint32(sa, sizeof(NVEntry));
+  serialize_write_uint16(sa, TEST_ONE);
+  serialize_write_uint8(sa, TEST_NO_ENTRIES);
+  serialize_write_uint32(sa, TEST_ONE);
+  serialize_write_uint32(sa, ofs);
+  serialize_write_blob(sa, entry, sizeof(NVEntry));
+}
+
+Test(logmsg_serialize, reject_malformed_current_nvtable)
+{
+  GString *stream;
+  SerializeArchive *sa = _create_nvtable_archive(&stream);
+  LogMessageSerializationState state = { .sa = sa };
+
+  _write_nvtable_metadata(sa);
+  serialize_write_uint32(sa, TEST_SMALL_NV_TABLE_SIZE);
+  serialize_write_uint32(sa, TEST_NO_ENTRIES);
+  serialize_write_uint16(sa, G_MAXUINT16);
+  serialize_write_uint8(sa, 0);
+  serialize_string_archive_reset(sa);
+
+  cr_assert(zero(ptr, nv_table_deserialize(&state)));
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
+}
+
+Test(logmsg_serialize, reject_current_nvtable_smaller_than_header)
+{
+  GString *stream;
+  SerializeArchive *sa = _create_nvtable_archive(&stream);
+  LogMessageSerializationState state = { .sa = sa };
+
+  _write_nvtable_metadata(sa);
+  serialize_write_uint32(sa, TEST_INVALID_NV_TABLE_SIZE);
+  serialize_string_archive_reset(sa);
+
+  cr_assert(zero(ptr, nv_table_deserialize(&state)));
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
+}
+
+Test(logmsg_serialize, reject_current_nvtable_with_used_outside_allocation)
+{
+  GString *stream;
+  SerializeArchive *sa = _create_nvtable_archive(&stream);
+  LogMessageSerializationState state = { .sa = sa };
+
+  _write_nvtable_metadata(sa);
+  serialize_write_uint32(sa, TEST_SMALL_NV_TABLE_SIZE);
+  serialize_write_uint32(sa, TEST_INVALID_NV_TABLE_USED);
+  serialize_write_uint16(sa, TEST_NO_ENTRIES);
+  serialize_write_uint8(sa, TEST_NO_ENTRIES);
+  serialize_string_archive_reset(sa);
+
+  cr_assert(zero(ptr, nv_table_deserialize(&state)));
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
+}
+
+Test(logmsg_serialize, reject_current_nvtable_entry_offset_outside_payload)
+{
+  GString *stream;
+  SerializeArchive *sa = _create_nvtable_archive(&stream);
+  LogMessageSerializationState state = { .sa = sa };
+  NVEntry entry = { .alloc_len = sizeof(NVEntry) };
+
+  _write_current_nvtable_with_entry(sa, TEST_INVALID_ENTRY_OFFSET, &entry);
+  serialize_string_archive_reset(sa);
+
+  cr_assert(zero(ptr, nv_table_deserialize(&state)));
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
+}
+
+Test(logmsg_serialize, reject_current_nvtable_entry_size_outside_payload)
+{
+  GString *stream;
+  SerializeArchive *sa = _create_nvtable_archive(&stream);
+  LogMessageSerializationState state = { .sa = sa };
+  NVEntry entry = { .alloc_len = sizeof(NVEntry) + TEST_ONE };
+
+  _write_current_nvtable_with_entry(sa, sizeof(NVEntry), &entry);
+  serialize_string_archive_reset(sa);
+
+  cr_assert(zero(ptr, nv_table_deserialize(&state)));
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
+}
+
+Test(logmsg_serialize, reject_current_dynamic_entry_offset_outside_payload)
+{
+  GString *stream;
+  SerializeArchive *sa = _create_nvtable_archive(&stream);
+  LogMessageSerializationState state = { .sa = sa };
+  NVEntry entry = { .alloc_len = sizeof(NVEntry) };
+
+  _write_current_nvtable_with_dynamic_entry(sa, TEST_INVALID_ENTRY_OFFSET, &entry);
+  serialize_string_archive_reset(sa);
+
+  cr_assert(zero(ptr, nv_table_deserialize(&state)));
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
+}
+
+Test(logmsg_serialize, reject_current_nvtable_entry_value_outside_allocation)
+{
+  GString *stream;
+  SerializeArchive *sa = _create_nvtable_archive(&stream);
+  LogMessageSerializationState state = { .sa = sa };
+  NVEntry entry =
+  {
+    .alloc_len = sizeof(NVEntry),
+    .vdirect.value_len = G_MAXUINT32,
+  };
+
+  _write_current_nvtable_with_entry(sa, sizeof(NVEntry), &entry);
+  serialize_string_archive_reset(sa);
+
+  cr_assert(zero(ptr, nv_table_deserialize(&state)));
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
+}
+
+Test(logmsg_serialize, reject_current_indirect_entry_reference_outside_payload)
+{
+  GString *stream;
+  SerializeArchive *sa = _create_nvtable_archive(&stream);
+  LogMessageSerializationState state = { .sa = sa };
+  NVEntry entry =
+  {
+    .indirect = TRUE,
+    .alloc_len = sizeof(NVEntry),
+    .vindirect.ofs = 1,
+    .vindirect.len = G_MAXUINT32,
+  };
+
+  _write_current_nvtable_with_entry(sa, sizeof(NVEntry), &entry);
+  serialize_string_archive_reset(sa);
+
+  cr_assert(zero(ptr, nv_table_deserialize(&state)));
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
+}
+
+Test(logmsg_serialize, accept_valid_current_nvtable_entry)
+{
+  GString *stream;
+  SerializeArchive *sa = _create_nvtable_archive(&stream);
+  LogMessageSerializationState state = { .sa = sa };
+  NVEntry entry = { .alloc_len = sizeof(NVEntry) };
+
+  _write_current_nvtable_with_entry(sa, sizeof(NVEntry), &entry);
+  serialize_string_archive_reset(sa);
+
+  NVTable *table = nv_table_deserialize(&state);
+  cr_assert(not(zero(ptr, table)));
+  g_free(table);
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
+}
+
+Test(logmsg_serialize, reject_malformed_v22_nvtable)
+{
+  GString *stream;
+  SerializeArchive *sa = _create_nvtable_archive(&stream);
+
+  _write_nvtable_metadata(sa);
+  serialize_write_uint16(sa, TEST_V22_SIZE);
+  serialize_write_uint16(sa, TEST_NO_ENTRIES);
+  serialize_write_uint16(sa, G_MAXUINT16);
+  serialize_write_uint8(sa, 0);
+  serialize_string_archive_reset(sa);
+
+  cr_assert(zero(ptr, nv_table_deserialize_22(sa)));
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
+}
+
+Test(logmsg_serialize, reject_v22_nvtable_with_used_outside_allocation)
+{
+  GString *stream;
+  SerializeArchive *sa = _create_nvtable_archive(&stream);
+  gchar payload[TEST_V22_OVERSIZED_USED << 2] = { 0 };
+
+  _write_nvtable_metadata(sa);
+  serialize_write_uint16(sa, TEST_V22_SIZE);
+  serialize_write_uint16(sa, TEST_V22_OVERSIZED_USED);
+  serialize_write_uint16(sa, TEST_NO_ENTRIES);
+  serialize_write_uint8(sa, TEST_NO_ENTRIES);
+  serialize_write_blob(sa, payload, sizeof(payload));
+  serialize_string_archive_reset(sa);
+
+  cr_assert(zero(ptr, nv_table_deserialize_22(sa)));
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
+}
+
+Test(logmsg_serialize, reject_v22_nvtable_smaller_than_header)
+{
+  GString *stream;
+  SerializeArchive *sa = _create_nvtable_archive(&stream);
+
+  _write_nvtable_metadata(sa);
+  serialize_write_uint16(sa, TEST_NO_ENTRIES);
+  serialize_write_uint16(sa, TEST_NO_ENTRIES);
+  serialize_write_uint16(sa, TEST_NO_ENTRIES);
+  serialize_write_uint8(sa, TEST_NO_ENTRIES);
+  serialize_string_archive_reset(sa);
+
+  cr_assert(zero(ptr, nv_table_deserialize_22(sa)));
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
+}
+
+Test(logmsg_serialize, reject_v22_nvtable_entry_offset_outside_payload)
+{
+  GString *stream;
+  SerializeArchive *sa = _create_nvtable_archive(&stream);
+
+  _write_nvtable_metadata(sa);
+  serialize_write_uint16(sa, TEST_V22_SIZE);
+  serialize_write_uint16(sa, TEST_V22_USED);
+  serialize_write_uint16(sa, TEST_NO_ENTRIES);
+  serialize_write_uint8(sa, TEST_ONE);
+  serialize_write_uint16(sa, TEST_V22_ENTRY_OFFSET);
+  serialize_write_blob(sa, "\0\0\0\0\0\0\0\0", TEST_V22_PAYLOAD_SIZE);
+  serialize_string_archive_reset(sa);
+
+  cr_assert(zero(ptr, nv_table_deserialize_22(sa)));
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
+}
+
+Test(logmsg_serialize, reject_malformed_legacy_nvtable_header)
+{
+  GString *stream;
+  SerializeArchive *sa = _create_nvtable_archive(&stream);
+
+  serialize_write_uint32(sa, TEST_TRUNCATED_LEGACY_HEADER_SIZE);
+  serialize_write_blob(sa, "\0\0\0\0\0\0\0\0", TEST_TRUNCATED_LEGACY_HEADER_SIZE);
+  serialize_write_uint32(sa, TEST_LEGACY_USED + TEST_ONE);
+  serialize_string_archive_reset(sa);
+
+  cr_assert(zero(ptr, nv_table_deserialize_legacy(sa)));
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
+}
+
+Test(logmsg_serialize, reject_legacy_nvtable_entry_offset_outside_payload)
+{
+  GString *stream;
+  SerializeArchive *sa = _create_nvtable_archive(&stream);
+  guint8 header[TEST_LEGACY_HEADER_SIZE_WITH_STATIC] = { 0 };
+  guint16 value;
+
+  value = TEST_V22_SIZE;
+  memcpy(&header[TEST_LEGACY_SIZE_OFFSET], &value, sizeof(value));
+  value = TEST_V22_USED;
+  memcpy(&header[TEST_LEGACY_USED_OFFSET], &value, sizeof(value));
+  header[TEST_LEGACY_STATIC_COUNT_OFFSET] = TEST_ONE;
+  value = TEST_V22_ENTRY_OFFSET;
+  memcpy(&header[TEST_LEGACY_STATIC_ENTRIES_OFFSET], &value, sizeof(value));
+
+  serialize_write_uint32(sa, sizeof(header));
+  serialize_write_blob(sa, header, sizeof(header));
+  serialize_write_uint32(sa, TEST_LEGACY_PAYLOAD_SIZE);
+  serialize_write_blob(sa, "\0\0\0\0\0\0\0\0", TEST_LEGACY_PAYLOAD_SIZE);
+  serialize_string_archive_reset(sa);
+
+  cr_assert(zero(ptr, nv_table_deserialize_legacy(sa)));
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
+}
+
+Test(logmsg_serialize, reject_legacy_nvtable_entry_length_outside_allocation)
+{
+  GString *stream;
+  SerializeArchive *sa = _create_nvtable_archive(&stream);
+  guint8 header[TEST_LEGACY_HEADER_SIZE_WITH_STATIC] = { 0 };
+  guint8 payload[TEST_LEGACY_PAYLOAD_SIZE] = { 0 };
+  guint16 value;
+
+  value = TEST_V22_SIZE;
+  memcpy(&header[TEST_LEGACY_SIZE_OFFSET], &value, sizeof(value));
+  value = TEST_V22_USED;
+  memcpy(&header[TEST_LEGACY_USED_OFFSET], &value, sizeof(value));
+  header[TEST_LEGACY_STATIC_COUNT_OFFSET] = TEST_ONE;
+  value = TEST_V22_USED;
+  memcpy(&header[TEST_LEGACY_STATIC_ENTRIES_OFFSET], &value, sizeof(value));
+
+  value = TEST_V22_USED;
+  memcpy(&payload[TEST_LEGACY_ENTRY_ALLOC_LEN_OFFSET], &value, sizeof(value));
+  value = G_MAXUINT16;
+  memcpy(&payload[TEST_LEGACY_ENTRY_VALUE_LEN_OFFSET], &value, sizeof(value));
+
+  serialize_write_uint32(sa, sizeof(header));
+  serialize_write_blob(sa, header, sizeof(header));
+  serialize_write_uint32(sa, sizeof(payload));
+  serialize_write_blob(sa, payload, sizeof(payload));
+  serialize_string_archive_reset(sa);
+
+  cr_assert(zero(ptr, nv_table_deserialize_legacy(sa)));
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
+}
+
+Test(logmsg_serialize, reject_legacy_indirect_entry_reference_outside_payload)
+{
+  GString *stream;
+  SerializeArchive *sa = _create_nvtable_archive(&stream);
+  guint8 header[TEST_LEGACY_HEADER_SIZE_WITH_DYNAMIC] = { 0 };
+  guint8 payload[TEST_LEGACY_USED * sizeof(guint32)] = { 0 };
+  guint16 value;
+  guint32 dynamic_entry;
+
+  value = TEST_LEGACY_TABLE_SIZE;
+  memcpy(&header[TEST_LEGACY_SIZE_OFFSET], &value, sizeof(value));
+  value = TEST_LEGACY_USED;
+  memcpy(&header[TEST_LEGACY_USED_OFFSET], &value, sizeof(value));
+  value = TEST_ONE;
+  memcpy(&header[TEST_LEGACY_DYNAMIC_COUNT_OFFSET], &value, sizeof(value));
+  dynamic_entry = ((guint32) TEST_LEGACY_HANDLE << 16) | TEST_V22_ENTRY_OFFSET;
+  memcpy(&header[TEST_LEGACY_DYNAMIC_ENTRIES_OFFSET], &dynamic_entry, sizeof(dynamic_entry));
+
+  payload[TEST_LEGACY_ENTRY_FLAGS_OFFSET] = TEST_LEGACY_ENTRY_INDIRECT_FLAG;
+  value = TEST_LEGACY_ENTRY_ALLOC_LEN;
+  memcpy(&payload[TEST_LEGACY_ENTRY_ALLOC_LEN_OFFSET], &value, sizeof(value));
+  value = TEST_LEGACY_REFERENCE_OFFSET;
+  memcpy(&payload[TEST_LEGACY_ENTRY_REFERENCE_OFFSET], &value, sizeof(value));
+  value = TEST_LEGACY_ENTRY_REFERENCE_LENGTH;
+  memcpy(&payload[TEST_LEGACY_ENTRY_REFERENCE_LENGTH_OFFSET], &value, sizeof(value));
+
+  serialize_write_uint32(sa, sizeof(header));
+  serialize_write_blob(sa, header, sizeof(header));
+  serialize_write_uint32(sa, sizeof(payload));
+  serialize_write_blob(sa, payload, sizeof(payload));
+  serialize_string_archive_reset(sa);
+
+  cr_assert(zero(ptr, nv_table_deserialize_legacy(sa)));
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
 }
 
 static LogMessage *
@@ -440,6 +859,134 @@ Test(logmsg_serialize, deserialization_performance)
       log_msg_unref(msg);
     }
   stop_stopwatch_and_display_result(iterations, "deserializing %d times took", iterations);
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
+}
+
+Test(logmsg_serialize, ignore_unresolvable_sdata_handle_during_formatting)
+{
+  GString *stream = g_string_new("");
+  SerializeArchive *sa = serialize_string_archive_new(stream);
+
+  LogMessage *msg = _create_message_to_be_serialized(RAW_MSG, strlen(RAW_MSG));
+  cr_assert(gt(int, msg->num_sdata, 0), ERROR_MSG);
+  /* simulate a tampered on-disk record: a sdata handle with no matching nvtable entry */
+  msg->sdata[0] = 0xFFFFFFFF;
+
+  log_msg_serialize(msg, sa, 0);
+  log_msg_unref(msg);
+
+  _reset_log_msg_registry();
+  LogMessage *msg2 = log_msg_deserialize(sa);
+  cr_assert(not(zero(ptr, msg2)), ERROR_MSG);
+
+  GString *result = g_string_new("");
+  log_msg_append_format_sdata(msg2, result, 0);
+
+  g_string_free(result, TRUE);
+  log_msg_unref(msg2);
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
+}
+
+Test(logmsg_serialize, zero_fill_unresolved_index_slot_after_fixup)
+{
+  GString *stream = g_string_new("");
+  SerializeArchive *sa = serialize_string_archive_new(stream);
+
+  LogMessage *msg = _create_message_to_be_serialized(RAW_MSG, strlen(RAW_MSG));
+
+  /* force a value-alloc failure right after a new dynamic index slot is committed:
+   * nv_table_add_value() leaves a "zombie" ofs=0 slot behind in this case (see its
+   * own comment), which the fixup's foreach walk skips just like an unresolvable
+   * sdata handle -- it must rely on the same zero-fill guard, not stack garbage */
+  NVHandle new_handle = log_msg_get_value_handle("oversized_zombie_field");
+  gsize huge_len = 10 * 1024 * 1024;
+  gchar *huge_value = g_malloc0(huge_len);
+  gboolean new_entry = FALSE;
+  guint32 memory_needed = 0;
+  nv_table_realloc(&msg->payload, sizeof(NVIndexEntry));
+  guint16 index_size_before = msg->payload->index_size;
+  gboolean added = nv_table_add_value(msg->payload, new_handle, "oversized_zombie_field",
+                                      strlen("oversized_zombie_field"), huge_value, huge_len, LM_VT_STRING, &new_entry,
+                                      &memory_needed);
+  g_free(huge_value);
+  cr_assert(not(added), ERROR_MSG);
+  cr_assert(eq(uint, msg->payload->index_size, index_size_before + 1),
+            "a zombie index slot must have been committed despite the failed add");
+
+  log_msg_serialize(msg, sa, 0);
+  log_msg_unref(msg);
+
+  _reset_log_msg_registry();
+  LogMessage *msg2 = log_msg_deserialize(sa);
+  cr_assert(not(zero(ptr, msg2)), ERROR_MSG);
+
+  /* a zero-filled {0,0} entry sorts first (handle 0 is the lowest possible value) */
+  NVIndexEntry *idx = nv_table_get_index(msg2->payload);
+  cr_assert(eq(u32, idx[0].handle, 0),
+            "unresolved index slot must be zero-filled, not left as stack garbage");
+  cr_assert(eq(u32, idx[0].ofs, 0),
+            "unresolved index slot must be zero-filled, not left as stack garbage");
+
+  log_msg_unref(msg2);
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
+}
+
+Test(logmsg_serialize, zero_fill_unresolved_sdata_slot_after_fixup)
+{
+  GString *stream = g_string_new("");
+  SerializeArchive *sa = serialize_string_archive_new(stream);
+
+  LogMessage *msg = _create_message_to_be_serialized(RAW_MSG, strlen(RAW_MSG));
+  cr_assert(gt(int, msg->num_sdata, 0), ERROR_MSG);
+  /* a real, static, non-SDATA handle: _fixup_sdata_handle() is only invoked for
+   * SDATA-flagged entries, so this slot can never be matched during the post-restart
+   * handle remap and must rely on the fixup's zero-fill guard instead of stack garbage */
+  msg->sdata[0] = LM_V_HOST;
+
+  log_msg_serialize(msg, sa, 0);
+  log_msg_unref(msg);
+
+  _reset_log_msg_registry();
+  LogMessage *msg2 = log_msg_deserialize(sa);
+  cr_assert(not(zero(ptr, msg2)), ERROR_MSG);
+
+  cr_assert(eq(u32, msg2->sdata[0], 0),
+            "unresolved sdata slot must be zero-filled (LM_V_NONE), not left as stack garbage");
+
+  log_msg_unref(msg2);
+  serialize_archive_free(sa);
+  g_string_free(stream, TRUE);
+}
+
+Test(logmsg_serialize, reject_tag_name_length_wraparound_and_recover)
+{
+  GString *stream = g_string_new("");
+  SerializeArchive *sa = serialize_string_archive_new(stream);
+
+  /* G_MAXUINT32 + 1 wraps to 0 inside serialize_read_string(), which used to
+   * turn the realloc() into a free() of the cached scratch buffer. */
+  serialize_write_uint32(sa, G_MAXUINT32);
+
+  LogMessage *tagged_msg = log_msg_new_empty();
+  log_msg_set_tag_by_name(tagged_msg, "some-tag");
+  cr_assert(tags_serialize(tagged_msg, sa), ERROR_MSG);
+  log_msg_unref(tagged_msg);
+
+  LogMessage *msg1 = log_msg_new_empty();
+  cr_assert(not(tags_deserialize(msg1, sa)), ERROR_MSG);
+
+  /* the thread-local scratch buffer slot corrupted above must still be usable
+   * for the very next record, exactly as a real disk-buffer replay would
+   * process the next message right after a poisoned one. */
+  LogMessage *msg2 = log_msg_new_empty();
+  cr_assert(tags_deserialize(msg2, sa), ERROR_MSG);
+  cr_assert(log_msg_is_tag_by_name(msg2, "some-tag"), ERROR_MSG);
+
+  log_msg_unref(msg1);
+  log_msg_unref(msg2);
   serialize_archive_free(sa);
   g_string_free(stream, TRUE);
 }

@@ -173,6 +173,36 @@ Test(filterx_expr_regexp_search, named)
   filterx_object_unref(result);
 }
 
+Test(filterx_expr_regexp_search, named_group_numbered_above_127)
+{
+  static const guint group_numbers[] = { 127, 128, 255 };
+
+  for (gsize i = 0; i < G_N_ELEMENTS(group_numbers); i++)
+    {
+      guint target_group = group_numbers[i];
+
+      GString *pattern = g_string_new("^");
+      GString *input = g_string_new(NULL);
+      for (guint g = 1; g < target_group; g++)
+        {
+          g_string_append(pattern, "(.)");
+          g_string_append_c(input, 'a');
+        }
+      g_string_append(pattern, "(?<target>.)");
+      g_string_append_c(input, 'X');
+
+      FilterXObject *result = _search(input->str, pattern->str, 0);
+      cr_assert(filterx_object_is_type_or_ref(result, &FILTERX_TYPE_NAME(mapping)));
+      _assert_len(result, target_group);
+      _assert_dict_elem(result, "1", "a");
+      _assert_dict_elem(result, "target", "X");
+      filterx_object_unref(result);
+
+      g_string_free(pattern, TRUE);
+      g_string_free(input, TRUE);
+    }
+}
+
 Test(filterx_expr_regexp_search, named_grp_zero)
 {
   FilterXObject *result = _search("foobarbaz", "(?<first>foo)(?<second>bar)(?<third>baz)",

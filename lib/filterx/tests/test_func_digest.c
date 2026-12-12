@@ -36,6 +36,12 @@
 #include "apphook.h"
 #include "scratch-buffers.h"
 
+#include <openssl/opensslv.h>
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+#include <openssl/crypto.h>
+#include <openssl/provider.h>
+#endif
+
 static void
 _assert_bytes_result(FilterXObject *res, const gchar *expected, gsize expected_len)
 {
@@ -205,6 +211,56 @@ Test(filterx_func_digest, digest_unknown_alg)
   cr_assert(not(zero(ptr, error)));
   g_error_free(error);
 }
+
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+static OSSL_LIB_CTX *crypto_context;
+static OSSL_LIB_CTX *original_crypto_context;
+static OSSL_PROVIDER *null_provider;
+
+static void
+_setup_without_digests(void)
+{
+  crypto_context = OSSL_LIB_CTX_new();
+  cr_assert(not(zero(ptr, crypto_context)));
+  original_crypto_context = OSSL_LIB_CTX_set0_default(crypto_context);
+  cr_assert(not(zero(ptr, original_crypto_context)));
+  null_provider = OSSL_PROVIDER_load(crypto_context, "null");
+  cr_assert(not(zero(ptr, null_provider)));
+}
+
+static void
+_teardown_without_digests(void)
+{
+  if (original_crypto_context)
+    OSSL_LIB_CTX_set0_default(original_crypto_context);
+  if (null_provider)
+    OSSL_PROVIDER_unload(null_provider);
+  OSSL_LIB_CTX_free(crypto_context);
+}
+
+Test(filterx_func_digest, md5_unavailable_digest_fails,
+     .init = _setup_without_digests, .fini = _teardown_without_digests)
+{
+  FilterXExpr *fn = _create_simple_digest_expr(filterx_string_new("foo", -1),
+                                               filterx_simple_function_md5, "md5");
+  FilterXObject *res = init_and_eval_expr(fn);
+
+  cr_assert(zero(ptr, res));
+
+  filterx_expr_unref(fn);
+}
+
+Test(filterx_func_digest, digest_unavailable_digest_fails,
+     .init = _setup_without_digests, .fini = _teardown_without_digests)
+{
+  FilterXExpr *fn = _create_digest_expr(filterx_string_new("foo", -1), "sha256");
+  FilterXObject *res = init_and_eval_expr(fn);
+
+  cr_assert(zero(ptr, res));
+
+  filterx_expr_unref(fn);
+}
+#endif
 
 static void
 setup(void)

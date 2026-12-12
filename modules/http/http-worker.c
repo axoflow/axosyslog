@@ -558,6 +558,16 @@ _finish_request_body(HTTPDestinationWorker *self)
 }
 
 static void
+_reset_request(HTTPDestinationWorker *self)
+{
+  _reset_request_headers(self);
+  _reset_request_body(self);
+
+  log_msg_unref(self->msg_for_templates);
+  self->msg_for_templates = NULL;
+}
+
+static void
 _debug_response_info(HTTPDestinationWorker *self, const gchar *url, glong http_code)
 {
   HTTPDestinationDriver *owner = (HTTPDestinationDriver *) self->super.owner;
@@ -956,7 +966,10 @@ _flush(LogThreadedDestWorker *s, LogThreadedFlushMode mode)
   if (!_try_format_request_headers(self, &error))
     {
       if (!_format_request_headers_catch_error(&error))
-        return LTR_NOT_CONNECTED;
+        {
+          _reset_request(self);
+          return LTR_NOT_CONNECTED;
+        }
     }
 
   target = http_load_balancer_choose_target(owner->load_balancer, &self->lbc);
@@ -999,11 +1012,7 @@ _flush(LogThreadedDestWorker *s, LogThreadedFlushMode mode)
       url = alt_url;
     }
 
-  _reset_request_headers(self);
-  _reset_request_body(self);
-
-  log_msg_unref(self->msg_for_templates);
-  self->msg_for_templates = NULL;
+  _reset_request(self);
 
   return retval;
 }
