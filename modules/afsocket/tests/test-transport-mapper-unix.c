@@ -30,7 +30,7 @@ guint SCS_UNIX_DGRAM;
 
 Test(transport_mapper_unix, test_transport_mapper_unix_stream_apply_transport_sets_defaults)
 {
-  transport_mapper = transport_mapper_unix_stream_new();
+  transport_mapper = transport_mapper_unix_stream_new(AFSOCKET_DIR_SEND);
   assert_transport_mapper_apply(transport_mapper, NULL);
   assert_transport_mapper_transport(transport_mapper, "unix-stream");
   assert_transport_mapper_address_family(transport_mapper, AF_UNIX);
@@ -43,7 +43,7 @@ Test(transport_mapper_unix, test_transport_mapper_unix_stream_apply_transport_se
 
 Test(transport_mapper_unix, test_transport_mapper_unix_dgram_apply_transport_sets_defaults)
 {
-  transport_mapper = transport_mapper_unix_dgram_new();
+  transport_mapper = transport_mapper_unix_dgram_new(AFSOCKET_DIR_SEND);
   assert_transport_mapper_apply(transport_mapper, NULL);
   assert_transport_mapper_transport(transport_mapper, "unix-dgram");
   assert_transport_mapper_address_family(transport_mapper, AF_UNIX);

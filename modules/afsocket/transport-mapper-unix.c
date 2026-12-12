@@ -49,11 +49,11 @@ _setup_stack(TransportMapper *s, LogTransportStack *stack)
 }
 
 static TransportMapperUnix *
-transport_mapper_unix_new_instance(const gchar *transport, gint sock_type)
+transport_mapper_unix_new_instance(const gchar *transport, gint sock_type, AFSocketDirection direction)
 {
   TransportMapperUnix *self = g_new0(TransportMapperUnix, 1);
 
-  transport_mapper_init_instance(&self->super, transport);
+  transport_mapper_init_instance(&self->super, transport, direction);
   self->super.setup_stack = _setup_stack;
   self->super.address_family = AF_UNIX;
   self->super.sock_type = sock_type;
@@ -61,9 +61,9 @@ transport_mapper_unix_new_instance(const gchar *transport, gint sock_type)
 }
 
 TransportMapper *
-transport_mapper_unix_dgram_new(void)
+transport_mapper_unix_dgram_new(AFSocketDirection direction)
 {
-  TransportMapperUnix *self = transport_mapper_unix_new_instance("unix-dgram", SOCK_DGRAM);
+  TransportMapperUnix *self = transport_mapper_unix_new_instance("unix-dgram", SOCK_DGRAM, direction);
 
   self->super.logproto = "dgram";
   self->super.transport_name = g_strdup("local+unix-dgram");
@@ -73,9 +73,9 @@ transport_mapper_unix_dgram_new(void)
 }
 
 TransportMapper *
-transport_mapper_unix_stream_new(void)
+transport_mapper_unix_stream_new(AFSocketDirection direction)
 {
-  TransportMapperUnix *self = transport_mapper_unix_new_instance("unix-stream", SOCK_STREAM);
+  TransportMapperUnix *self = transport_mapper_unix_new_instance("unix-stream", SOCK_STREAM, direction);
 
   self->super.logproto = "text";
   self->super.transport_name = g_strdup("local+unix-stream");
