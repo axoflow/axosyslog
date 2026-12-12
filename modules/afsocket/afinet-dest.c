@@ -349,9 +349,6 @@ afinet_dd_setup_addresses(AFSocketDestDriver *s)
   if (!afsocket_dd_setup_addresses_method(s))
     return FALSE;
 
-  if (self->super.proto_factory->default_inet_port)
-    transport_mapper_inet_set_server_port(self->super.transport_mapper, self->super.proto_factory->default_inet_port);
-
   if (!_setup_bind_addr(self))
     return FALSE;
 

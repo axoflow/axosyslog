@@ -148,6 +148,21 @@ _lookup_proto_factory(TransportMapper *self, GlobalConfig *cfg)
     }
 }
 
+/* the default port of the protocol, 0 if it has none or it is not known */
+gint
+transport_mapper_get_proto_default_inet_port(const TransportMapper *self)
+{
+  switch (self->direction)
+    {
+    case AFSOCKET_DIR_SEND:
+      return self->client_proto_factory ? self->client_proto_factory->default_inet_port : 0;
+    case AFSOCKET_DIR_RECV:
+      return self->server_proto_factory ? self->server_proto_factory->default_inet_port : 0;
+    default:
+      return 0;
+    }
+}
+
 gboolean
 transport_mapper_apply_transport(TransportMapper *self, GlobalConfig *cfg)
 {

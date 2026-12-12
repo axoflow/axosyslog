@@ -265,6 +265,40 @@ Test(transport_mapper_inet, test_network_transport_foo_apply_transport_sets_defa
   assert_transport_mapper_transport_name(transport_mapper, "bsdsyslog+foo");
 }
 
+Test(transport_mapper_inet, test_network_transport_foo_uses_the_default_port_of_the_client_proto)
+{
+  static LogProtoClientFactory foo_client_factory = { .default_inet_port = 9997 };
+
+  transport_mapper = transport_mapper_network_new(AFSOCKET_DIR_SEND);
+  transport_mapper_set_client_proto_factory(transport_mapper, &foo_client_factory);
+  assert_transport_mapper_apply(transport_mapper, "foo");
+
+  assert_transport_mapper_inet_server_port(transport_mapper, 9997);
+  cr_assert(transport_mapper_get_client_proto_factory(transport_mapper) == &foo_client_factory);
+}
+
+Test(transport_mapper_inet, test_network_transport_foo_uses_the_default_port_of_the_server_proto)
+{
+  static LogProtoServerFactory foo_server_factory = { .default_inet_port = 9997 };
+
+  transport_mapper = transport_mapper_network_new(AFSOCKET_DIR_RECV);
+  transport_mapper_set_server_proto_factory(transport_mapper, &foo_server_factory);
+  assert_transport_mapper_apply(transport_mapper, "foo");
+
+  assert_transport_mapper_inet_server_port(transport_mapper, 9997);
+}
+
+Test(transport_mapper_inet, test_network_transport_foo_without_default_port_uses_the_fallback)
+{
+  static LogProtoClientFactory foo_client_factory = { 0 };
+
+  transport_mapper = transport_mapper_network_new(AFSOCKET_DIR_SEND);
+  transport_mapper_set_client_proto_factory(transport_mapper, &foo_client_factory);
+  assert_transport_mapper_apply(transport_mapper, "foo");
+
+  assert_transport_mapper_inet_server_port(transport_mapper, 514);
+}
+
 Test(transport_mapper_inet, test_syslog_transport_udp_apply_transport_sets_defaults)
 {
   transport_mapper = transport_mapper_syslog_new(AFSOCKET_DIR_SEND);
@@ -329,6 +363,17 @@ Test(transport_mapper_inet, test_syslog_transport_foo_apply_transport_sets_defau
   assert_transport_mapper_stats_source(transport_mapper, SCS_SYSLOG);
   assert_transport_mapper_inet_server_port(transport_mapper, 514);
   assert_transport_mapper_transport_name(transport_mapper, "rfc5424+foo");
+}
+
+Test(transport_mapper_inet, test_syslog_transport_foo_uses_the_default_port_of_the_proto)
+{
+  static LogProtoClientFactory foo_client_factory = { .default_inet_port = 35514 };
+
+  transport_mapper = transport_mapper_syslog_new(AFSOCKET_DIR_SEND);
+  transport_mapper_set_client_proto_factory(transport_mapper, &foo_client_factory);
+  assert_transport_mapper_apply(transport_mapper, "foo");
+
+  assert_transport_mapper_inet_server_port(transport_mapper, 35514);
 }
 
 Test(transport_mapper_inet, test_open_socket_opens_a_socket_and_applies_socket_options)
