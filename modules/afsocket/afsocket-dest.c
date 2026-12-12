@@ -30,8 +30,8 @@
 #include "timeutils/misc.h"
 #include "hostname.h"
 #include "persist-state.h"
-#include "stats/stats-registry.h"
 #include "stats/stats-cluster-single.h"
+#include "stats/stats-cluster-key-builder.h"
 
 #include <string.h>
 #include <errno.h>
@@ -626,58 +626,72 @@ _init_stats_key_builders(AFSocketDestDriver *self, StatsClusterKeyBuilder **writ
 }
 
 static void
-afsocket_dd_register_stats(AFSocketDestDriver *self)
+_free_metrics_keys(AFSocketDestDriver *self)
 {
-  StatsClusterLabel labels[] =
-  {
-    stats_cluster_label("id", self->super.super.id),
-    stats_cluster_label("driver", self->driver_name),
-    stats_cluster_label("transport", self->transport_mapper->transport),
-    stats_cluster_label("address", afsocket_dd_get_dest_name(self)),
-    stats_cluster_label("reason", NULL),
-  };
-  const gsize reason_label = G_N_ELEMENTS(labels) - 1;
+  g_clear_pointer(&self->metrics.output_unreachable_key, stats_cluster_key_free);
+  for (gint i = 0; i < AFSOCKET_DD_CONNECTION_FAILURE_MAX; i++)
+    g_clear_pointer(&self->metrics.output_connection_failures_keys[i], stats_cluster_key_free);
+}
 
-  gint level = log_pipe_is_internal(&self->super.super.super) ? STATS_LEVEL3 : STATS_LEVEL0;
-  StatsClusterKey sc_key;
-  stats_cluster_single_key_set(&sc_key, METRIC(output_unreachable), labels, reason_label);
+/* The keys are kept until the counters are unregistered, so that they are
+ * unregistered with exactly the labels they were registered with. */
+static void
+_build_metrics_keys(AFSocketDestDriver *self)
+{
+  _free_metrics_keys(self);
 
-  stats_lock();
-  stats_register_counter(level, &sc_key, SC_TYPE_SINGLE_VALUE, &self->metrics.output_unreachable);
+  StatsClusterKeyBuilder *kb = stats_cluster_key_builder_new();
+  stats_cluster_key_builder_add_label(kb, stats_cluster_label("id", self->super.super.id));
+  stats_cluster_key_builder_add_label(kb, stats_cluster_label("driver", self->driver_name));
+  stats_cluster_key_builder_add_label(kb, stats_cluster_label("transport", self->transport_mapper->transport));
+  stats_cluster_key_builder_add_label(kb, stats_cluster_label("address", afsocket_dd_get_dest_name(self)));
+
+  stats_cluster_key_builder_set_name(kb, METRIC(output_unreachable));
+  self->metrics.output_unreachable_key = stats_cluster_key_builder_build_single(kb);
+
+  stats_cluster_key_builder_set_name(kb, METRIC(output_connection_failures_total));
   for (gint i = 0; i < AFSOCKET_DD_CONNECTION_FAILURE_MAX; i++)
     {
-      labels[reason_label] = stats_cluster_label("reason", connection_failure_reasons[i]);
-      stats_cluster_single_key_set(&sc_key, METRIC(output_connection_failures_total), labels, G_N_ELEMENTS(labels));
-      stats_register_counter(level, &sc_key, SC_TYPE_SINGLE_VALUE, &self->metrics.output_connection_failures[i]);
+      stats_cluster_key_builder_push(kb);
+      stats_cluster_key_builder_add_label(kb, stats_cluster_label("reason", connection_failure_reasons[i]));
+      self->metrics.output_connection_failures_keys[i] = stats_cluster_key_builder_build_single(kb);
+      stats_cluster_key_builder_pop(kb);
     }
+
+  stats_cluster_key_builder_free(kb);
+}
+
+static void
+afsocket_dd_register_stats(AFSocketDestDriver *self)
+{
+  gint level = log_pipe_is_internal(&self->super.super.super) ? STATS_LEVEL3 : STATS_LEVEL0;
+
+  _build_metrics_keys(self);
+
+  stats_lock();
+  stats_register_counter(level, self->metrics.output_unreachable_key, SC_TYPE_SINGLE_VALUE,
+                         &self->metrics.output_unreachable);
+  for (gint i = 0; i < AFSOCKET_DD_CONNECTION_FAILURE_MAX; i++)
+    stats_register_counter(level, self->metrics.output_connection_failures_keys[i], SC_TYPE_SINGLE_VALUE,
+                           &self->metrics.output_connection_failures[i]);
   stats_unlock();
 }
 
 static void
 afsocket_dd_unregister_stats(AFSocketDestDriver *self)
 {
-  StatsClusterLabel labels[] =
-  {
-    stats_cluster_label("id", self->super.super.id),
-    stats_cluster_label("driver", self->driver_name),
-    stats_cluster_label("transport", self->transport_mapper->transport),
-    stats_cluster_label("address", afsocket_dd_get_dest_name(self)),
-    stats_cluster_label("reason", NULL),
-  };
-  const gsize reason_label = G_N_ELEMENTS(labels) - 1;
-
-  StatsClusterKey sc_key;
-  stats_cluster_single_key_set(&sc_key, METRIC(output_unreachable), labels, reason_label);
+  if (!self->metrics.output_unreachable_key)
+    return;
 
   stats_lock();
-  stats_unregister_counter(&sc_key, SC_TYPE_SINGLE_VALUE, &self->metrics.output_unreachable);
+  stats_unregister_counter(self->metrics.output_unreachable_key, SC_TYPE_SINGLE_VALUE,
+                           &self->metrics.output_unreachable);
   for (gint i = 0; i < AFSOCKET_DD_CONNECTION_FAILURE_MAX; i++)
-    {
-      labels[reason_label] = stats_cluster_label("reason", connection_failure_reasons[i]);
-      stats_cluster_single_key_set(&sc_key, METRIC(output_connection_failures_total), labels, G_N_ELEMENTS(labels));
-      stats_unregister_counter(&sc_key, SC_TYPE_SINGLE_VALUE, &self->metrics.output_connection_failures[i]);
-    }
+    stats_unregister_counter(self->metrics.output_connection_failures_keys[i], SC_TYPE_SINGLE_VALUE,
+                             &self->metrics.output_connection_failures[i]);
   stats_unlock();
+
+  _free_metrics_keys(self);
 }
 
 static gboolean
@@ -893,6 +907,7 @@ afsocket_dd_free(LogPipe *s)
   AFSocketDestDriver *self = (AFSocketDestDriver *) s;
 
   g_free(self->driver_name);
+  _free_metrics_keys(self);
   log_writer_options_destroy(&self->writer_options);
   g_sockaddr_unref(self->bind_addr);
   g_sockaddr_unref(self->dest_addr);
