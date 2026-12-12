@@ -24,7 +24,10 @@
 #                                  default: address (dbld: none; alpine: fixed
 #                                  production build, rejects the flag)
 #            --clean               fresh out-of-tree build dir + lib/ivykis recovery;
-#                                  also the supported way to switch modes in a tree
+#                                  also the supported way to switch modes in a tree.
+#                                  A tree configured with other flavors gets it
+#                                  implicitly, so a flavor switch never reuses the
+#                                  old configure result.
 #            --monolithic          link modules into the core lib (autotools/dbld only;
 #                                  --with-linking-mode=monolithic). Default: dynamic.
 #            -j N | --jobs N       build parallelism, cmake/autotools/dbld only
@@ -53,7 +56,7 @@
 #                                  (cmake only; lld is on by default)
 #            --image=NAME          dbld only: build in the axosyslog-dbld-NAME container
 #                                  (e.g. almalinux-8) instead of dbld's DEFAULT_IMAGE.
-#                                  A tree bootstrapped in another image needs --clean.
+#                                  Switching images rebuilds the tree from scratch.
 #            --fuzz                build the libFuzzer harnesses under
 #                                  lib/filterx/tests/fuzz/ (cmake/autotools only;
 #                                  needs clang and a sanitizer)
@@ -372,6 +375,46 @@ fi
 
 require_tools
 
+# --- a flavor switch rebuilds the tree from scratch ------------------------
+# Every flavor ends up in the configure (or cmake) arguments, which are only
+# used when the tree is configured, so the flavors a tree was configured with
+# are recorded next to its configure result.  Reconfiguring in place is not
+# enough: make does not rebuild objects when only CFLAGS change, and a
+# linking-mode switch must not inherit the old install prefix.
+flavor_signature() {
+  local sig="sanitizer=$SANITIZER optimize=$OPTIMIZE no_jit=$NO_JIT no_cpp=$NO_CPP fuzz=$FUZZ"
+  case "$MODE" in
+    autotools) sig="$sig monolithic=$MONOLITHIC llvm_static=$LLVM_STATIC cc=$CC cxx=$CXX" ;;
+    cmake)     sig="$sig no_lld=$NO_LLD cc=$CC cxx=$CXX" ;;
+    dbld)      sig="$sig monolithic=$MONOLITHIC llvm_static=$LLVM_STATIC image=${DBLD_IMAGE:-default}" ;;
+  esac
+  printf '%s\n' "$sig"
+}
+
+case "$MODE" in
+  autotools) CONFIGURED="$BUILD/config.status" ;;
+  cmake)     CONFIGURED="$BUILD/CMakeCache.txt" ;;
+  dbld)      CONFIGURED="$ROOT/dbld/build/config.status" ;;
+esac
+FLAVORS_FILE="$(dirname "$CONFIGURED")/.axosyslog-build-flavors"
+FLAVORS="$(flavor_signature)"
+
+if [ "$CLEAN" -eq 0 ] && [ -f "$CONFIGURED" ]; then
+  if [ ! -f "$FLAVORS_FILE" ]; then
+    say "flavors of the existing tree are unknown, rebuilding it with: $FLAVORS"
+    CLEAN=1
+  elif [ "$(cat "$FLAVORS_FILE")" != "$FLAVORS" ]; then
+    say "flavors changed, rebuilding the tree"
+    say "  was: $(cat "$FLAVORS_FILE")"
+    say "  now: $FLAVORS"
+    CLEAN=1
+  fi
+fi
+
+record_flavors() {
+  printf '%s\n' "$FLAVORS" > "$FLAVORS_FILE"
+}
+
 # clangd finds the pointer file by walking up from the source file, so it sits at
 # the checkout root -- and it names one build dir. The default build/ owns it; a
 # --build-dir tree leaves the editor pointed at build/ rather than hijacking it.
@@ -425,8 +468,7 @@ build_autotools() {
         "$debug" --enable-extra-warnings --enable-all-modules \
         --disable-java --disable-java-modules --enable-stackdump \
         --prefix="$prefix" )
-  else
-    warn "reusing existing build/config.status (run --clean to change flavors)"
+    record_flavors
   fi
 
   if [ "$DO_CLANGD" -eq 1 ]; then
@@ -480,8 +522,7 @@ build_cmake() {
       -DENABLE_JAVA=OFF -DENABLE_JAVA_MODULES=OFF -DENABLE_LIBUNWIND=ON \
       -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
       -DCMAKE_INSTALL_PREFIX="$prefix"
-  else
-    warn "reusing existing build/CMakeCache.txt (run --clean to change flavors)"
+    record_flavors
   fi
 
   say "cmake --build -j$JOBS"
@@ -533,6 +574,7 @@ build_dbld() {
   if [ "$CLEAN" -eq 1 ] || [ ! -f "$ROOT/dbld/build/config.status" ]; then
     say "dbld bootstrap${extra:+ (CONFIGURE_ADD=$extra)}"
     ( cd "$ROOT" && ./dbld/rules bootstrap "${img[@]}" CONFIGURE_ADD="$extra" )
+    record_flavors
   fi
   say "dbld make-install (-j$JOBS)"
   ( cd "$ROOT" && ./dbld/rules make-install "${img[@]}" MAKE_ARGS="-j$JOBS" )
