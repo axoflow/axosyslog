@@ -136,8 +136,7 @@ struct _KafkaSourceDriver
   const gchar *stat_persist_name;
   GHashTable *stats_topics;
   GHashTable *stats_workers;
-  StatsAggregator *max_message_size;
-  StatsAggregator *average_messages_size;
+  StatsAggregator *event_size;
   StatsAggregator *CPS;
 
 };
