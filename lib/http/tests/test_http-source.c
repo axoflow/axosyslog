@@ -25,6 +25,7 @@
 #include <criterion/new/assert.h>
 
 #include "apphook.h"
+#include "cfg.h"
 #include "http/source/http-source.h"
 #include "socket/transport-mapper-inet.h"
 
@@ -67,11 +68,14 @@ static void
 setup(void)
 {
   app_startup();
+  configuration = cfg_new_snippet();
 }
 
 static void
 teardown(void)
 {
+  cfg_free(configuration);
+  configuration = NULL;
   app_shutdown();
 }
 

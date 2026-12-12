@@ -59,12 +59,15 @@ setup(void)
 {
   transport_mapper = transport_mapper_dummy_new();
   app_startup();
+  configuration = cfg_new_snippet();
 }
 
 static void
 teardown(void)
 {
   transport_mapper_free(transport_mapper);
+  cfg_free(configuration);
+  configuration = NULL;
   app_shutdown();
 }
 
