@@ -28,8 +28,10 @@
 #include "messages.h"
 #include "fdhelpers.h"
 #include "transport/transport-socket.h"
+#include "cfg.h"
 
 #include <errno.h>
+#include <string.h>
 #include <unistd.h>
 
 static gboolean
@@ -109,6 +111,54 @@ void
 transport_mapper_set_address_family(TransportMapper *self, gint address_family)
 {
   self->address_family = address_family;
+}
+
+void
+transport_mapper_set_client_proto_factory(TransportMapper *self, LogProtoClientFactory *proto_factory)
+{
+  self->client_proto_factory = proto_factory;
+}
+
+void
+transport_mapper_set_server_proto_factory(TransportMapper *self, LogProtoServerFactory *proto_factory)
+{
+  self->server_proto_factory = proto_factory;
+}
+
+/* looks up the factory of logproto in the direction of the mapper, unless
+ * it is already known */
+static void
+_lookup_proto_factory(TransportMapper *self, GlobalConfig *cfg)
+{
+  if (!self->logproto)
+    return;
+
+  switch (self->direction)
+    {
+    case AFSOCKET_DIR_SEND:
+      if (!self->client_proto_factory)
+        self->client_proto_factory = log_proto_client_get_factory(&cfg->plugin_context, self->logproto);
+      break;
+    case AFSOCKET_DIR_RECV:
+      if (!self->server_proto_factory)
+        self->server_proto_factory = log_proto_server_get_factory(&cfg->plugin_context, self->logproto);
+      break;
+    default:
+      g_assert_not_reached();
+    }
+}
+
+gboolean
+transport_mapper_apply_transport(TransportMapper *self, GlobalConfig *cfg)
+{
+  if (!self->apply_transport(self, cfg))
+    return FALSE;
+
+  /* not finding the protocol is not an error here: not every user of the
+   * mapper needs a factory (e.g. those constructing the protocol themselves) */
+  _lookup_proto_factory(self, cfg);
+  self->transport_name_len = self->transport_name ? strlen(self->transport_name) : 0;
+  return TRUE;
 }
 
 void
