@@ -43,6 +43,10 @@ struct _TransportMapper
   /* protocol parameter for the socket() call, 0 for default or IPPROTO_XXX for specific transports */
   gint sock_proto;
 
+  /* AFSOCKET_DIR_SEND if the mapper is used by a destination,
+   * AFSOCKET_DIR_RECV if by a source, set at construction */
+  AFSocketDirection direction;
+
   const gchar *logproto;
   /* the user visible summary of the transport, to be put into $TRANSPORT */
   gchar *transport_name;
@@ -68,7 +72,7 @@ gboolean transport_mapper_open_socket(TransportMapper *self,
 
 gboolean transport_mapper_apply_transport_method(TransportMapper *self, GlobalConfig *cfg);
 
-void transport_mapper_init_instance(TransportMapper *self, const gchar *transport);
+void transport_mapper_init_instance(TransportMapper *self, const gchar *transport, AFSocketDirection direction);
 void transport_mapper_free(TransportMapper *self);
 void transport_mapper_free_method(TransportMapper *self);
 

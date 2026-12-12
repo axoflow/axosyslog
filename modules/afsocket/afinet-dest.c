@@ -578,25 +578,25 @@ afinet_dd_new_instance(TransportMapper *transport_mapper, gchar *hostname, const
 AFInetDestDriver *
 afinet_dd_new_tcp(gchar *host, GlobalConfig *cfg)
 {
-  return afinet_dd_new_instance(transport_mapper_tcp_new(), host, "tcp", cfg);
+  return afinet_dd_new_instance(transport_mapper_tcp_new(AFSOCKET_DIR_SEND), host, "tcp", cfg);
 }
 
 AFInetDestDriver *
 afinet_dd_new_tcp6(gchar *host, GlobalConfig *cfg)
 {
-  return afinet_dd_new_instance(transport_mapper_tcp6_new(), host, "tcp6", cfg);
+  return afinet_dd_new_instance(transport_mapper_tcp6_new(AFSOCKET_DIR_SEND), host, "tcp6", cfg);
 }
 
 AFInetDestDriver *
 afinet_dd_new_udp(gchar *host, GlobalConfig *cfg)
 {
-  return afinet_dd_new_instance(transport_mapper_udp_new(), host, "udp", cfg);
+  return afinet_dd_new_instance(transport_mapper_udp_new(AFSOCKET_DIR_SEND), host, "udp", cfg);
 }
 
 AFInetDestDriver *
 afinet_dd_new_udp6(gchar *host, GlobalConfig *cfg)
 {
-  return afinet_dd_new_instance(transport_mapper_udp6_new(), host, "udp6", cfg);
+  return afinet_dd_new_instance(transport_mapper_udp6_new(AFSOCKET_DIR_SEND), host, "udp6", cfg);
 }
 
 static guint32
@@ -609,7 +609,7 @@ afinet_dd_get_syslog_writer_flags(AFSocketDestDriver *s)
 AFInetDestDriver *
 afinet_dd_new_syslog(gchar *host, GlobalConfig *cfg)
 {
-  AFInetDestDriver *self = afinet_dd_new_instance(transport_mapper_syslog_new(), host, "syslog", cfg);
+  AFInetDestDriver *self = afinet_dd_new_instance(transport_mapper_syslog_new(AFSOCKET_DIR_SEND), host, "syslog", cfg);
 
   self->super.get_construct_writer_flags = afinet_dd_get_syslog_writer_flags;
   return self;
@@ -618,5 +618,5 @@ afinet_dd_new_syslog(gchar *host, GlobalConfig *cfg)
 AFInetDestDriver *
 afinet_dd_new_network(gchar *host, GlobalConfig *cfg)
 {
-  return afinet_dd_new_instance(transport_mapper_network_new(), host, "network", cfg);
+  return afinet_dd_new_instance(transport_mapper_network_new(AFSOCKET_DIR_SEND), host, "network", cfg);
 }
