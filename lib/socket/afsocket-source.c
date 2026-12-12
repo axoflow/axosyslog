@@ -962,9 +962,7 @@ afsocket_sd_setup_transport(AFSocketSourceDriver *self)
 
   if (!self->construct_proto)
     {
-      if (!self->proto_factory)
-        self->proto_factory = log_proto_server_get_factory(&cfg->plugin_context, self->transport_mapper->logproto);
-
+      self->proto_factory = transport_mapper_get_server_proto_factory(self->transport_mapper);
       if (!self->proto_factory)
         {
           msg_error("Unknown value specified in the transport() option, no such LogProto plugin found",
