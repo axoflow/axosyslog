@@ -48,32 +48,26 @@ http_transport_mapper_apply_transport(TransportMapper *s, GlobalConfig *cfg)
   if (!transport_mapper_apply_transport_method(s, cfg))
     return FALSE;
 
+  /* no logproto: the driver constructs the HTTP protocol itself */
+  self->super.sock_type = SOCK_STREAM;
+  self->super.sock_proto = IPPROTO_TCP;
+
   transport = self->super.transport;
   if (strcasecmp(transport, "tls") == 0)
     {
       self->server_port = HTTPS_PORT;
-      self->super.logproto = "text";
-      self->super.sock_type = SOCK_STREAM;
-      self->super.sock_proto = IPPROTO_TCP;
       self->require_tls_configuration = TRUE;
     }
   else if (strcasecmp(transport, "tcp") == 0)
     {
       self->server_port = HTTP_PORT;
-      self->super.logproto = "text";
-      self->super.sock_type = SOCK_STREAM;
-      self->super.sock_proto = IPPROTO_TCP;
     }
   else
     {
-      self->super.logproto = self->super.transport;
-      self->super.sock_type = SOCK_STREAM;
-      self->super.sock_proto = IPPROTO_TCP;
-      self->server_port = HTTP_PORT;
-      self->allow_tls_configuration = TRUE;
+      msg_error("Unsupported transport() for an HTTP source, use \"tcp\" or \"tls\"",
+                evt_tag_str("transport", transport));
+      return FALSE;
     }
-
-  g_assert(self->server_port != 0);
 
   if (!transport_mapper_inet_validate_tls_options(self))
     return FALSE;
