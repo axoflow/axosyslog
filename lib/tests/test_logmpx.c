@@ -908,8 +908,9 @@ Test(logmpx, filterx_fork_stays_for_the_next_branch_if_a_final_branch_fails_befo
 
   _fork_test_graph_run(&graph, &mpx->super);
 
+  /* the fork is there while the failing branch runs; the other one is the last branch, it runs without it */
   assert_fork_points(failing, TRUE);
-  assert_fork_points(other, TRUE);
+  assert_fork_points(other, FALSE);
   assert_fork_points(after, FALSE);
   cr_assert_not(filterx_scope_is_fork_point(graph.scope));
   _fork_test_graph_free(&graph);
@@ -947,9 +948,48 @@ Test(logmpx, filterx_fork_of_branches_that_are_not_final_lasts_until_every_branc
 
   _fork_test_graph_run(&graph, &mpx->super);
 
+  /* the last branch runs without the fork: no other branch needs the state after it */
+  assert_fork_points(first, TRUE);
+  assert_fork_points(second, FALSE);
+  assert_fork_points(after, TRUE, FALSE);
+  cr_assert_not(filterx_scope_is_fork_point(graph.scope));
+  _fork_test_graph_free(&graph);
+}
+
+Test(logmpx, filterx_fork_of_branches_ends_before_the_last_branch_of_a_source)
+{
+  /* the log paths of a source: no junction end, the last one runs unforked */
+  ForkTestGraph graph;
+  _fork_test_graph_init(&graph);
+
+  ForkProbePipe *first = _add_probe(&graph, 0, FALSE, NULL);
+  ForkProbePipe *second = _add_probe(&graph, 0, FALSE, NULL);
+  LogMultiplexer *mpx = _add_mpx(&graph, &first->super, &second->super);
+
+  _fork_test_graph_run(&graph, &mpx->super);
+
+  assert_fork_points(first, TRUE);
+  assert_fork_points(second, FALSE);
+  cr_assert_not(filterx_scope_is_fork_point(graph.scope));
+  _fork_test_graph_free(&graph);
+}
+
+Test(logmpx, filterx_fork_stays_for_the_last_branch_if_a_fallback_may_follow_it)
+{
+  ForkTestGraph graph;
+  _fork_test_graph_init(&graph);
+
+  ForkProbePipe *first = _add_probe(&graph, 0, TRUE, NULL);
+  ForkProbePipe *second = _add_probe(&graph, 0, TRUE, NULL);
+  ForkProbePipe *fallback = _add_probe(&graph, PIF_BRANCH_FALLBACK, FALSE, NULL);
+  LogMultiplexer *mpx = _add_mpx(&graph, &first->super, &second->super);
+  log_multiplexer_add_next_hop(mpx, &fallback->super);
+
+  _fork_test_graph_run(&graph, &mpx->super);
+
   assert_fork_points(first, TRUE);
   assert_fork_points(second, TRUE);
-  assert_fork_points(after, TRUE, TRUE);
+  assert_fork_points(fallback, TRUE);
   cr_assert_not(filterx_scope_is_fork_point(graph.scope));
   _fork_test_graph_free(&graph);
 }
@@ -976,9 +1016,11 @@ Test(logmpx, filterx_fork_of_an_inner_junction_on_the_same_scope_outlives_the_en
 
   _fork_test_graph_run(&graph, &outer->super);
 
+  /* the second inner branch is the last one of the inner junction, and the
+   * first one already ended the outer fork: it runs without a fork */
   assert_fork_points(first, TRUE);
-  assert_fork_points(second, TRUE);
-  assert_fork_points(after, TRUE, TRUE);
+  assert_fork_points(second, FALSE);
+  assert_fork_points(after, TRUE, FALSE);
   assert_fork_points(other);
   cr_assert_not(filterx_scope_is_fork_point(graph.scope));
   _fork_test_graph_free(&graph);
