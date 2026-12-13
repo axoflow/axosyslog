@@ -138,6 +138,39 @@ Test(filterx_eval, test_filterx_eval_error_stack_overflow)
   log_msg_unref(msg);
 }
 
+static void
+_assert_message_of_the_next_scope(FilterXEvalContext *prev_eval_context, LogMessage *msg, gboolean owns_msg)
+{
+  FilterXEvalContext eval_context;
+
+  FILTERX_EVAL_BEGIN_CONTEXT(eval_context, prev_eval_context, msg, NULL)
+  {
+    cr_assert(eq(ptr, eval_context.scope->msg, msg));
+    cr_assert(eval_context.scope->owns_msg == owns_msg);
+  }
+  FILTERX_EVAL_END_CONTEXT(eval_context);
+}
+
+/* a reference of its own would cost every filterx block two atomic operations */
+Test(filterx_eval, test_filterx_eval_scope_borrows_the_message_of_the_previous_context)
+{
+  LogMessage *msg = log_msg_new_empty();
+  LogMessage *other_msg = log_msg_new_empty();
+  FilterXEvalContext eval_context, *prev_eval_context = NULL;
+
+  FILTERX_EVAL_BEGIN_CONTEXT(eval_context, prev_eval_context, msg, NULL)
+  {
+    cr_assert(eval_context.scope->owns_msg);
+
+    _assert_message_of_the_next_scope(&eval_context, msg, FALSE);
+    _assert_message_of_the_next_scope(&eval_context, other_msg, TRUE);
+  }
+  FILTERX_EVAL_END_CONTEXT(eval_context);
+
+  log_msg_unref(other_msg);
+  log_msg_unref(msg);
+}
+
 Test(filterx_eval, test_filterx_eval_context_dup_creates_independent_snapshot)
 {
   FilterXVariableHandle handles[] = { filterx_map_varname_to_handle("floatvar", FX_VAR_DECLARED_FLOATING) };

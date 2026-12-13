@@ -246,7 +246,7 @@ _filterx_scope_make_nvtable_backed_variables_direct(FilterXScope *self)
 void
 filterx_scope_sync(FilterXScope *self, LogMessage **pmsg, const LogPathOptions *path_options)
 {
-  filterx_scope_set_message(self, *pmsg);
+  filterx_scope_update_message(self, *pmsg);
   if (!self->dirty)
     {
       msg_trace("Filterx sync: not syncing as scope is not dirty",
@@ -307,7 +307,7 @@ filterx_scope_sync(FilterXScope *self, LogMessage **pmsg, const LogPathOptions *
             {
               if (log_msg_is_value_set(self->msg, filterx_variable_get_nv_handle(v)))
                 {
-                  filterx_scope_set_message(self, log_msg_make_writable(pmsg, path_options));
+                  filterx_scope_update_message(self, log_msg_make_writable(pmsg, path_options));
                   g_assert(v->generation == msg_generation);
 
                   msg_trace("Filterx sync: whiteout variable, unsetting in message",
@@ -325,7 +325,7 @@ filterx_scope_sync(FilterXScope *self, LogMessage **pmsg, const LogPathOptions *
               if (!buffer)
                 buffer = scratch_buffers_alloc();
 
-              filterx_scope_set_message(self, log_msg_make_writable(pmsg, path_options));
+              filterx_scope_update_message(self, log_msg_make_writable(pmsg, path_options));
               g_assert(v->generation == msg_generation);
               msg_trace("Filterx sync: changed variable in scope, overwriting in message",
                         evt_tag_str("variable", log_msg_get_value_name(filterx_variable_get_nv_handle(v), NULL)));
@@ -376,14 +376,14 @@ filterx_scope_init_instance(FilterXScope *storage, gsize storage_size, FilterXSc
       self->generation = parent_scope->generation + 1;
       self->dirty = parent_scope->dirty;
       self->syncable = parent_scope->syncable;
-      self->msg = log_msg_ref(parent_scope->msg);
+      self->msg = parent_scope->msg;
     }
 }
 
 void
 filterx_scope_clear(FilterXScope *self)
 {
-  if (self->msg)
+  if (self->msg && self->owns_msg)
     log_msg_unref(self->msg);
 
   for (guint32 i = 0; i < self->variables_size; i++)

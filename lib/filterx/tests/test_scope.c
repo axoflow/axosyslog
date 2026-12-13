@@ -69,6 +69,40 @@ Test(filterx_scope, test_scope_stacking)
   filterx_scope_variable_layout_free(l);
 }
 
+Test(filterx_scope, test_scope_borrows_the_message_of_its_parent_until_one_is_set)
+{
+  LogMessage *msg = log_msg_new_empty();
+  FilterXScope *parent = filterx_scope_new(NULL, NULL);
+  filterx_scope_set_message(parent, msg);
+  cr_assert(parent->owns_msg);
+
+  FilterXScope *child = filterx_scope_new(parent, NULL);
+  cr_assert(eq(ptr, child->msg, msg));
+  cr_assert_not(child->owns_msg);
+
+  /* the same message: nothing to update */
+  filterx_scope_update_message(child, msg);
+  cr_assert_not(child->owns_msg);
+
+  /* the same message, but set explicitly: a reference of its own */
+  filterx_scope_set_message(child, msg);
+  cr_assert(eq(ptr, child->msg, msg));
+  cr_assert(child->owns_msg);
+
+  FilterXScope *other_child = filterx_scope_new(parent, NULL);
+  LogMessage *other_msg = log_msg_new_empty();
+  filterx_scope_update_message(other_child, other_msg);
+  cr_assert(eq(ptr, other_child->msg, other_msg));
+  cr_assert(other_child->owns_msg);
+  log_msg_unref(other_msg);
+
+  /* the parent first: only a reference keeps the message of a child alive then */
+  filterx_scope_free(parent);
+  log_msg_unref(msg);
+  filterx_scope_free(other_child);
+  filterx_scope_free(child);
+}
+
 Test(filterx_scope, test_scope_sync)
 {
   LogPathOptions path_options = LOG_PATH_OPTIONS_INIT;
@@ -404,6 +438,10 @@ Test(filterx_scope, test_scope_dup_splits_into_own_and_flattened_ancestor_scopes
 
   /* the inherited variables live in a separate ancestor scope */
   cr_assert_not_null(dup->parent_scope);
+  /* the same message, each with a reference of its own */
+  cr_assert(eq(ptr, dup->msg, dup->parent_scope->msg));
+  cr_assert(dup->owns_msg);
+  cr_assert(dup->parent_scope->owns_msg);
 
   AncestorDupCheckState state =
   {
