@@ -514,15 +514,132 @@ filterx_eval_end_context(FilterXEvalContext *context)
   filterx_eval_set_context(context->previous_context);
 }
 
+/*
+ * The first direct change of the message in an atomic frame: the frame
+ * keeps the message as it is and the change goes to a clone, even if the
+ * message is writable, so the frame can be discarded.
+ *
+ * The clone takes over the ack the path owes for the message when it is
+ * acked (log_msg_clone_ack()), which happens on a discard too.  So the
+ * message gets an ack of its own here, released when the frame closes:
+ * by acking the clone on a discard, by acking the message on a commit.
+ */
+static void
+_atomic_frame_clone_message(FilterXEvalContext *context, FilterXAtomicFrame *frame)
+{
+  g_assert(context->path_options);
+
+  LogMessage *msg = context->msg;
+
+  log_msg_add_ack(msg, context->path_options);
+  frame->saved_msg = msg;
+  context->msg = log_msg_clone_cow(msg, context->path_options);
+  filterx_scope_set_message(context->scope, context->msg);
+}
+
 LogMessage *
 filterx_eval_make_message_writable(FilterXEvalContext *context)
 {
-  if (log_msg_is_write_protected(context->msg))
+  if (G_UNLIKELY(context->atomic_frame && !context->atomic_frame->saved_msg))
+    _atomic_frame_clone_message(context, context->atomic_frame);
+  else if (log_msg_is_write_protected(context->msg))
     {
       g_assert(context->path_options);
       filterx_scope_set_message(context->scope, log_msg_make_writable(&context->msg, context->path_options));
     }
   return context->msg;
+}
+
+gsize
+filterx_eval_get_atomic_frame_size(FilterXEvalContext *context)
+{
+  return filterx_scope_get_frame_alloc_size(context->scope);
+}
+
+void
+filterx_eval_begin_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame,
+                          FilterXScope *scope_storage, gsize scope_storage_size)
+{
+  filterx_scope_begin_frame(scope_storage, scope_storage_size, context->scope);
+
+  frame->outer = context->atomic_frame;
+  frame->scope = context->scope;
+  frame->saved_msg = NULL;
+  frame->error_count = context->error_count;
+
+  context->scope = scope_storage;
+  context->atomic_frame = frame;
+}
+
+static void
+_end_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame)
+{
+  g_assert(context->atomic_frame == frame);
+
+  context->scope = frame->scope;
+  context->atomic_frame = frame->outer;
+}
+
+void
+filterx_eval_commit_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame)
+{
+  FilterXScope *frame_scope = context->scope;
+
+  _end_atomic(context, frame);
+  filterx_scope_commit_frame(frame_scope);
+
+  if (!frame->saved_msg)
+    return;
+
+  /* the outer frame has to be able to restore the message as it was
+   * before the outer frame changed it */
+  FilterXAtomicFrame *outer = frame->outer;
+  if (outer && !outer->saved_msg)
+    outer->saved_msg = frame->saved_msg;
+  else
+    log_msg_drop(frame->saved_msg, context->path_options, AT_PROCESSED);
+  frame->saved_msg = NULL;
+}
+
+static void
+_discard_errors_since(FilterXEvalContext *context, gint error_count)
+{
+  if (context->error_count <= error_count)
+    return;
+
+  if (debug_flag)
+    {
+      gchar buf[FILTERX_EVAL_ERROR_IDX_FMT_SIZE];
+
+      for (gint err_idx = error_count; err_idx < context->error_count; err_idx++)
+        {
+          msg_debug("FILTERX ATOMIC ROLLBACK",
+                    filterx_eval_format_error_index_tag(err_idx, buf),
+                    filterx_eval_format_error_location_tag(err_idx),
+                    filterx_eval_format_error_tag(err_idx));
+        }
+    }
+
+  for (gint i = error_count; i < context->error_count; i++)
+    filterx_error_clear(&context->errors[i]);
+  context->error_count = error_count;
+}
+
+void
+filterx_eval_discard_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame)
+{
+  FilterXScope *frame_scope = context->scope;
+
+  _end_atomic(context, frame);
+  filterx_scope_discard_frame(frame_scope);
+  _discard_errors_since(context, frame->error_count);
+
+  if (!frame->saved_msg)
+    return;
+
+  log_msg_drop(context->msg, context->path_options, AT_PROCESSED);
+  context->msg = frame->saved_msg;
+  frame->saved_msg = NULL;
 }
 
 void

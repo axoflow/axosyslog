@@ -478,6 +478,70 @@ filterx_scope_new(FilterXScope *parent_scope, FilterXScopeVariableLayout *layout
   return self;
 }
 
+gsize
+filterx_scope_get_frame_alloc_size(FilterXScope *parent_scope)
+{
+  return filterx_scope_get_alloc_size(parent_scope->layout);
+}
+
+void
+filterx_scope_begin_frame(FilterXScope *storage, gsize storage_size, FilterXScope *parent_scope)
+{
+  filterx_scope_init_instance(storage, storage_size, parent_scope, parent_scope->layout);
+  /* the same block: floating variables of @parent_scope are not stale in
+   * the frame, and the ones set in the frame stay valid once committed */
+  storage->generation = parent_scope->generation;
+  filterx_scope_mark_fork_point(parent_scope);
+}
+
+/* @self takes the slot of @handle in @parent: what an assignment in
+ * @parent would do, minus the value, which @self has already */
+static void
+_take_slot_in_parent(FilterXScope *parent, FilterXVariable *parent_slot, FilterXVariable *variable)
+{
+  if (!parent_slot->variable_type &&
+      !filterx_scope_pull_variable_from_parents(parent, variable->handle, parent_slot, TRUE))
+    parent->variables_used++;
+
+  filterx_variable_clear(parent_slot);
+  *parent_slot = *variable;
+
+  variable->variable_type = FX_VAR_NONE;
+  variable->value = NULL;
+}
+
+void
+filterx_scope_commit_frame(FilterXScope *self)
+{
+  FilterXScope *parent = self->parent_scope;
+
+  /* the pulls below are of @parent, past the fork point we made */
+  filterx_scope_unmark_fork_point(parent);
+
+  for (guint32 i = 0; i < self->variables_size; i++)
+    {
+      FilterXVariable *variable = &self->variables[i];
+
+      if (!variable->variable_type || variable->borrowed)
+        continue;
+      _take_slot_in_parent(parent, &parent->variables[i], variable);
+    }
+
+  parent->dirty |= self->dirty;
+  parent->syncable |= self->syncable;
+  if (self->msg != parent->msg)
+    filterx_scope_set_message(parent, self->msg);
+
+  filterx_scope_clear(self);
+}
+
+void
+filterx_scope_discard_frame(FilterXScope *self)
+{
+  filterx_scope_unmark_fork_point(self->parent_scope);
+  filterx_scope_clear(self);
+}
+
 /* the parent scope of a live scope is borrowed, see owns_parent_and_layout
  * for a duplicate */
 void
