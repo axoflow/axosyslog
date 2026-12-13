@@ -125,7 +125,14 @@ _pull_variable_from_parent_scope(FilterXScope *self, FilterXVariablePullMode pul
     {
     case FX_VAR_PULL_COPY:
       if (output->value)
-        output->value = filterx_object_copy(output->value);
+        {
+          output->value = filterx_object_copy(output->value);
+          /* a change made in place and not synced yet is a change of the
+           * copy too: the copy may replace the original, see
+           * filterx_scope_commit_frame() */
+          if (filterx_object_is_dirty(parent_variable->value))
+            filterx_object_set_dirty(output->value, TRUE);
+        }
       break;
     case FX_VAR_PULL_MOVE:
       /* move variable without creating refs/copies from a scope that won't be ever used */
