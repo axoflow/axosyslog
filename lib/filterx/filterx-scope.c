@@ -83,7 +83,15 @@ typedef enum _FilterXVariablePullMode
 static inline FilterXVariable *
 _get_variable_in_use(FilterXScope *self, FilterXVariableHandle handle)
 {
-  gint idx = filterx_scope_variable_layout_get_index(self->layout, handle);
+  /* cheap rejects before the binary search: most ancestors on a long path
+   * hold nothing, or nothing in the handle range of their layout */
+  if (!self->variables_used)
+    return NULL;
+  FilterXScopeVariableLayout *layout = self->layout;
+  if (handle < layout->handles[0] || handle > layout->handles[layout->num_variables - 1])
+    return NULL;
+
+  gint idx = filterx_scope_variable_layout_get_index(layout, handle);
 
   /* a borrowed variable is owned by a parent scope, it is found there */
   if (idx < 0 || !self->variables[idx].variable_type || self->variables[idx].borrowed)
