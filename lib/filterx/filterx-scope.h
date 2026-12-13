@@ -44,8 +44,11 @@ typedef struct _FilterXScope FilterXScope;
 struct _FilterXScope
 {
   /* owns_parent_and_layout: a filterx_scope_dup() result, which owns its
-   * parent scope and its layout, freed along with it */
-  guint16 dirty:1, syncable:1, owns_parent_and_layout:1;
+   * parent scope and its layout, freed along with it
+   *
+   * owns_msg: we hold a reference to @msg; a new scope borrows the message
+   * of its parent, which outlives it and does not change while it exists */
+  guint16 dirty:1, syncable:1, owns_parent_and_layout:1, owns_msg:1;
   /* the number of forks in progress on this scope, see filterx_eval_begin_fork() */
   guint16 forks;
   FilterXGenCounter generation;
@@ -149,9 +152,10 @@ filterx_scope_set_message(FilterXScope *self, LogMessage *msg)
 {
   if (msg == self->msg)
     return;
-  if (self->msg)
+  if (self->msg && self->owns_msg)
     log_msg_unref(self->msg);
   self->msg = log_msg_ref(msg);
+  self->owns_msg = TRUE;
 }
 
 /*
