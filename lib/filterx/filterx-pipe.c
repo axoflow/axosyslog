@@ -27,6 +27,7 @@
 #include "filterx/filterx-scope-var-layout.h"
 #include "filterx/jit/jit.h"
 #include "stats/stats-registry.h"
+#include "filterx/filterx-scope-stats.h"
 
 typedef struct _LogFilterXPipe
 {
@@ -157,6 +158,11 @@ log_filterx_pipe_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_o
   FilterXEvalContext eval_context;
   FilterXEvalContext *previous_context = path_options->filterx_context;
 
+  FXSS_INC(pipes_queued);
+  if (previous_context)
+    FXSS_INC(pipes_with_parent_context);
+  if (s->pipe_next && s->pipe_next->queue == log_filterx_pipe_queue)
+    FXSS_INC(pipes_next_is_filterx);
   LogMessagePin pin = log_msg_pin_payload(msg);
   FILTERX_EVAL_BEGIN_CONTEXT(eval_context, previous_context, msg, self->scope_var_layout)
   {

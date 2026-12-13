@@ -25,6 +25,46 @@
 #include "filterx/object-null.h"
 #include "scratch-buffers.h"
 #include "logpipe.h"
+#include "filterx/filterx-scope-stats.h"
+
+#include <stdio.h>
+
+FilterXScopeStats filterx_scope_stats;
+
+static void
+_filterx_scope_stats_dump(void)
+{
+  FilterXScopeStats *s = &filterx_scope_stats;
+  fprintf(stderr, "FXSS lookups=%" G_GUINT64_FORMAT " lookups_for_overwrite=%" G_GUINT64_FORMAT "\n", s->lookups, s->lookups_for_overwrite);
+  fprintf(stderr, "FXSS pulls=%" G_GUINT64_FORMAT " not_found=%" G_GUINT64_FORMAT " not_found_levels=%" G_GUINT64_FORMAT " stale=%" G_GUINT64_FORMAT "\n",
+          s->pulls, s->pulls_not_found, s->pulls_not_found_levels, s->pulls_stale);
+  fprintf(stderr, "FXSS pull_mode move=%" G_GUINT64_FORMAT " copy=%" G_GUINT64_FORMAT " copy_with_value=%" G_GUINT64_FORMAT " without_value=%" G_GUINT64_FORMAT "\n",
+          s->pulls_move, s->pulls_copy, s->pulls_copy_with_value, s->pulls_without_value);
+  fprintf(stderr, "FXSS pulls_found_by_depth");
+  for (gint i = 1; i < FXSS_DEPTH_BUCKETS; i++)
+    fprintf(stderr, " %d%s=%" G_GUINT64_FORMAT, i, i == FXSS_DEPTH_BUCKETS - 1 ? "+" : "", s->pulls_found[i]);
+  fprintf(stderr, "\n");
+  fprintf(stderr, "FXSS scopes=%" G_GUINT64_FORMAT " layout_slots=%" G_GUINT64_FORMAT " used_slots=%" G_GUINT64_FORMAT "\n",
+          s->scopes, s->scope_layout_slots, s->scope_used_slots);
+  static const gchar *buckets[] = {"0", "1-2", "3-4", "5-8", "9-16", "17-32", "33-64", "65+"};
+  fprintf(stderr, "FXSS layout_size_hist");
+  for (gint i = 0; i < 8; i++)
+    fprintf(stderr, " %s=%" G_GUINT64_FORMAT, buckets[i], s->scope_layout_hist[i]);
+  fprintf(stderr, "\n");
+  fprintf(stderr, "FXSS pipes_queued=%" G_GUINT64_FORMAT " next_is_filterx=%" G_GUINT64_FORMAT " with_parent_context=%" G_GUINT64_FORMAT " forks_begun=%" G_GUINT64_FORMAT "\n",
+          s->pipes_queued, s->pipes_next_is_filterx, s->pipes_with_parent_context, s->forks_begun);
+}
+
+void
+filterx_scope_stats_register_dump(void)
+{
+  static gsize registered;
+  if (g_once_init_enter(&registered))
+    {
+      atexit(_filterx_scope_stats_dump);
+      g_once_init_leave(&registered, 1);
+    }
+}
 
 typedef enum _FilterXVariablePullMode
 {
@@ -67,6 +107,16 @@ _pull_variable_from_parent_scope(FilterXScope *self, FilterXVariablePullMode pul
 {
   *output = *parent_variable;
   self->variables_used++;
+  if (pull_mode == FX_VAR_PULL_MOVE)
+    FXSS_INC(pulls_move);
+  else if (pull_mode == FX_VAR_PULL_COPY)
+    {
+      FXSS_INC(pulls_copy);
+      if (output->value)
+        FXSS_INC(pulls_copy_with_value);
+    }
+  else
+    FXSS_INC(pulls_without_value);
   if (output->value)
     {
       if (pull_mode == FX_VAR_PULL_COPY)
@@ -93,9 +143,12 @@ _search_and_pull_from_parent_scopes(FilterXScope *self, FilterXVariableHandle ha
                                     FilterXVariablePullMode fork_pull_mode)
 {
   gboolean crossed_fork_point = FALSE;
+  G_GNUC_UNUSED gint depth = 0;
 
+  FXSS_INC(pulls);
   for (FilterXScope *scope = self->parent_scope; scope; scope = scope->parent_scope)
     {
+      depth++;
       if (filterx_scope_is_fork_point(scope))
         crossed_fork_point = TRUE;
 
@@ -105,23 +158,30 @@ _search_and_pull_from_parent_scopes(FilterXScope *self, FilterXVariableHandle ha
           /* NOTE: we validate against @self */
           if (_validate_variable(self, v))
             {
+              FXSS_INC(pulls_found[MIN(depth, FXSS_DEPTH_BUCKETS - 1)]);
               FilterXVariablePullMode pull_mode = crossed_fork_point ? fork_pull_mode : FX_VAR_PULL_MOVE;
               return _pull_variable_from_parent_scope(self, pull_mode, v, output);
             }
           else
-            msg_trace("Filterx scope, not pulling stale scope variable",
-                      evt_tag_str("variable", log_msg_get_value_name((filterx_variable_get_nv_handle(v)), NULL)));
+            {
+              FXSS_INC(pulls_stale);
+              msg_trace("Filterx scope, not pulling stale scope variable",
+                        evt_tag_str("variable", log_msg_get_value_name((filterx_variable_get_nv_handle(v)), NULL)));
+            }
 
           return NULL;
         }
     }
 
+  FXSS_INC(pulls_not_found);
+  FXSS_ADD(pulls_not_found_levels, depth);
   return NULL;
 }
 
 FilterXVariable *
 filterx_scope_lookup_variable(FilterXScope *self, FilterXVariableHandle handle, gint scope_var_idx)
 {
+  FXSS_INC(lookups);
   g_assert(scope_var_idx >= 0 && scope_var_idx < self->variables_size);
 
   FilterXVariable *v = &self->variables[scope_var_idx];
@@ -143,6 +203,7 @@ filterx_scope_lookup_variable(FilterXScope *self, FilterXVariableHandle handle, 
 FilterXVariable *
 filterx_scope_lookup_variable_for_overwrite(FilterXScope *self, FilterXVariableHandle handle, gint scope_var_idx)
 {
+  FXSS_INC(lookups_for_overwrite);
   g_assert(scope_var_idx >= 0 && scope_var_idx < self->variables_size);
 
   FilterXVariable *v = &self->variables[scope_var_idx];
@@ -399,6 +460,13 @@ filterx_scope_init_instance(FilterXScope *storage, gsize storage_size, FilterXSc
   g_assert(storage_size >= alloc_size);
 
   FilterXScope *self = storage;
+  FXSS_REGISTER_DUMP();
+  FXSS_INC(scopes);
+#if FILTERX_SCOPE_STATS
+  guint32 n = layout ? layout->num_variables : 0;
+  FXSS_ADD(scope_layout_slots, n);
+  FXSS_INC(scope_layout_hist[n == 0 ? 0 : n <= 2 ? 1 : n <= 4 ? 2 : n <= 8 ? 3 : n <= 16 ? 4 : n <= 32 ? 5 : n <= 64 ? 6 : 7]);
+#endif
   memset(self, 0, alloc_size);
   self->layout = layout;
   self->variables_size = layout ? layout->num_variables : 0;
@@ -416,6 +484,7 @@ filterx_scope_init_instance(FilterXScope *storage, gsize storage_size, FilterXSc
 void
 filterx_scope_clear(FilterXScope *self)
 {
+  FXSS_ADD(scope_used_slots, self->variables_used);
   if (self->msg)
     log_msg_unref(self->msg);
 
