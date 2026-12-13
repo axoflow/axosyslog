@@ -26,6 +26,7 @@
 #include "filterx-variable.h"
 #include "filterx/filterx-scope-var-layout.h"
 #include "logmsg/logmsg.h"
+#include "filterx/filterx-scope-stats.h"
 
 /*
  * FilterXScope represents variables in a filterx scope.
@@ -222,6 +223,7 @@ _filterx_scope_lookup_variable(FilterXScope *self, FilterXVariableHandle handle,
 static inline FilterXVariable *
 filterx_scope_lookup_variable(FilterXScope *self, FilterXVariableHandle handle, gint scope_var_idx)
 {
+  FXSS_INC(lookups);
   return _filterx_scope_lookup_variable(self, handle, scope_var_idx, FALSE);
 }
 
@@ -233,6 +235,7 @@ filterx_scope_lookup_variable(FilterXScope *self, FilterXVariableHandle handle, 
 static inline FilterXVariable *
 filterx_scope_lookup_variable_for_overwrite(FilterXScope *self, FilterXVariableHandle handle, gint scope_var_idx)
 {
+  FXSS_INC(lookups_for_overwrite);
   return _filterx_scope_lookup_variable(self, handle, scope_var_idx, TRUE);
 }
 

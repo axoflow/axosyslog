@@ -22,6 +22,7 @@
  */
 
 #include "logmpx.h"
+#include "filterx/filterx-scope-stats.h"
 
 
 void
@@ -135,6 +136,8 @@ log_multiplexer_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_op
        * data we still need */
 
       filterx_eval_begin_fork(&fork, path_options->filterx_context, &msg, path_options);
+      if (fork.scope)
+        FXSS_INC(forks_begun);
       log_msg_write_protect(msg);
     }
   for (fallback = 0; (fallback == 0) || (fallback == 1 && self->fallback_exists && !delivered); fallback++)
