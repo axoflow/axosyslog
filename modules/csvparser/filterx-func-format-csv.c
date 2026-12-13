@@ -28,13 +28,17 @@
 #include "filterx/filterx-sequence.h"
 #include "filterx/filterx-eval.h"
 
+#include "csvparser.h"
+#include "scanner/csv-scanner/csv-scanner.h"
 #include "str-utils.h"
+#include "swar.h"
 #include "scratch-buffers.h"
 #include "utf8utils.h"
 
 #define FILTERX_FUNC_FORMAT_CSV_USAGE "Usage: format_csv({list or dict}, [" \
   FILTERX_FUNC_FORMAT_CSV_ARG_NAME_COLUMNS"={list}," \
   FILTERX_FUNC_FORMAT_CSV_ARG_NAME_DELIMITER"={string literal}," \
+  FILTERX_FUNC_FORMAT_CSV_ARG_NAME_DIALECT"={string literal}," \
   FILTERX_FUNC_FORMAT_CSV_ARG_NAME_DEFAULT_VALUE"={string literal}])"
 
 typedef struct FilterXFunctionFormatCSV_
@@ -42,9 +46,141 @@ typedef struct FilterXFunctionFormatCSV_
   FilterXFunction super;
   FilterXExpr *input;
   gchar delimiter;
+  /* without a dialect, values are quoted only if they contain the delimiter */
+  gboolean dialect_set;
+  CSVScannerDialect dialect;
+  /* the bytes that make a value quoted, see _init_needs_quoting(): up to four bytes and every byte below a limit, as
+   * swar_broadcast() has them; needs_quoting[] has the same bytes for the tail shorter than a word */
+  guint64 quoted_bytes[4];
+  guint64 quoted_below;
+  guint8 needs_quoting[256];
   FilterXExpr *columns;
   FilterXObject *default_value;
 } FilterXFunctionFormatCSV;
+
+/* the bytes parse_csv() with the same dialect needs a value quoted for to read it back */
+static void
+_init_needs_quoting(FilterXFunctionFormatCSV *self)
+{
+  const gchar *quoted = "";
+  guchar quoted_below = 0;
+
+  if (self->dialect_set)
+    {
+      switch (self->dialect)
+        {
+        case CSV_SCANNER_ESCAPE_DOUBLE_CHAR:
+          quoted = "\"\r\n";
+          break;
+        case CSV_SCANNER_ESCAPE_BACKSLASH:
+          quoted = "\"\\";
+          break;
+        case CSV_SCANNER_ESCAPE_BACKSLASH_WITH_SEQUENCES:
+          quoted = "\"\\";
+          quoted_below = 0x20;
+          break;
+        default:
+          break;
+        }
+    }
+
+  /* the delimiter also fills the slots the dialect leaves unused */
+  guchar bytes[G_N_ELEMENTS(self->quoted_bytes)];
+  g_assert(strlen(quoted) < G_N_ELEMENTS(bytes));
+  memset(bytes, self->delimiter, sizeof(bytes));
+  memcpy(bytes + 1, quoted, strlen(quoted));
+
+  for (gsize i = 0; i < G_N_ELEMENTS(bytes); i++)
+    {
+      self->quoted_bytes[i] = swar_broadcast(bytes[i]);
+      self->needs_quoting[bytes[i]] = TRUE;
+    }
+  self->quoted_below = swar_broadcast(quoted_below);
+  for (gint c = 0; c < quoted_below; c++)
+    self->needs_quoting[c] = TRUE;
+}
+
+static gboolean
+_needs_quoting(FilterXFunctionFormatCSV *self, const gchar *value, gsize value_len)
+{
+  if (!self->dialect_set)
+    return memchr(value, self->delimiter, value_len) != NULL;
+
+  /* parse_csv() takes a leading apostrophe as an opening quote, as its default quote_pairs are "" and '' */
+  if (value_len > 0 && value[0] == '\'')
+    return TRUE;
+
+  /* in locals, as gcc would load them from self for every word */
+  const guint64 quoted0 = self->quoted_bytes[0], quoted1 = self->quoted_bytes[1];
+  const guint64 quoted2 = self->quoted_bytes[2], quoted3 = self->quoted_bytes[3];
+  const guint64 quoted_below = self->quoted_below;
+
+  gsize i = 0;
+  for (; i + sizeof(guint64) <= value_len; i += sizeof(guint64))
+    {
+      guint64 word = swar_load(value + i);
+
+      if (swar_equal_bytes(word, quoted0) | swar_equal_bytes(word, quoted1) |
+          swar_equal_bytes(word, quoted2) | swar_equal_bytes(word, quoted3) |
+          swar_less_bytes(word, quoted_below))
+        return TRUE;
+    }
+  for (; i < value_len; i++)
+    {
+      if (self->needs_quoting[(guchar) value[i]])
+        return TRUE;
+    }
+  return FALSE;
+}
+
+/* writes every byte of value that is a quote (or a backslash) as escape_char followed by the byte */
+static void
+_append_with_escape_char(GString *buffer, const gchar *value, gsize value_len, gchar escape_char,
+                         gboolean escape_backslash)
+{
+  const gchar *end = value + value_len;
+
+  while (value < end)
+    {
+      const gchar *special = value;
+      while (special < end && *special != '"' && !(escape_backslash && *special == '\\'))
+        special++;
+
+      g_string_append_len(buffer, value, special - value);
+      if (special == end)
+        break;
+      g_string_append_c(buffer, escape_char);
+      g_string_append_c(buffer, *special);
+      value = special + 1;
+    }
+}
+
+static void
+_append_escaped(FilterXFunctionFormatCSV *self, GString *buffer, const gchar *value, gsize value_len)
+{
+  if (!self->dialect_set)
+    {
+      append_unsafe_utf8_as_escaped_binary(buffer, value, value_len, AUTF8_UNSAFE_QUOTE);
+      return;
+    }
+
+  switch (self->dialect)
+    {
+    case CSV_SCANNER_ESCAPE_DOUBLE_CHAR:
+      _append_with_escape_char(buffer, value, value_len, '"', FALSE);
+      break;
+    case CSV_SCANNER_ESCAPE_BACKSLASH:
+      _append_with_escape_char(buffer, value, value_len, '\\', TRUE);
+      break;
+    case CSV_SCANNER_ESCAPE_BACKSLASH_WITH_SEQUENCES:
+      append_unsafe_utf8_as_escaped_binary(buffer, value, value_len, AUTF8_UNSAFE_QUOTE);
+      break;
+    default:
+      /* escape-none: a quote in the value can not be represented */
+      g_string_append_len(buffer, value, value_len);
+      break;
+    }
+}
 
 static gboolean
 _append_to_buffer(FilterXObject *key, FilterXObject *value, gpointer user_data)
@@ -66,8 +202,7 @@ _append_to_buffer(FilterXObject *key, FilterXObject *value, gpointer user_data)
       return FALSE;
     }
 
-  /* TODO: make the characters here configurable. */
-  if (memchr(buffer->str + len_before_value, self->delimiter, buffer->len - len_before_value) != NULL)
+  if (_needs_quoting(self, buffer->str + len_before_value, buffer->len - len_before_value))
     {
       ScratchBuffersMarker marker;
       GString *value_buffer = scratch_buffers_alloc_and_mark(&marker);
@@ -75,7 +210,7 @@ _append_to_buffer(FilterXObject *key, FilterXObject *value, gpointer user_data)
       g_string_assign_len(value_buffer, buffer->str + len_before_value, buffer->len - len_before_value);
       g_string_truncate(buffer, len_before_value);
       g_string_append_c(buffer, '"');
-      append_unsafe_utf8_as_escaped_binary(buffer, value_buffer->str, value_buffer->len, AUTF8_UNSAFE_QUOTE);
+      _append_escaped(self, buffer, value_buffer->str, value_buffer->len);
       g_string_append_c(buffer, '"');
 
       scratch_buffers_reclaim_marked(marker);
@@ -216,6 +351,31 @@ _extract_delimiter_arg(FilterXFunctionFormatCSV *self, FilterXFunctionArgs *args
 }
 
 static gboolean
+_extract_dialect_arg(FilterXFunctionFormatCSV *self, FilterXFunctionArgs *args, GError **error)
+{
+  gboolean exists;
+  gsize dialect_len;
+  const gchar *dialect = filterx_function_args_get_named_literal_string(args,
+                         FILTERX_FUNC_FORMAT_CSV_ARG_NAME_DIALECT,
+                         &dialect_len, &exists);
+  if (!exists)
+    return TRUE;
+
+  gint value = dialect ? csv_parser_lookup_dialect(dialect) : -1;
+  if (value < 0)
+    {
+      g_set_error(error, FILTERX_FUNCTION_ERROR, FILTERX_FUNCTION_ERROR_CTOR_FAIL,
+                  "dialect must be one of: [escape-none, escape-backslash, escape-backslash-with-sequences, "
+                  "escape-double-char]. " FILTERX_FUNC_FORMAT_CSV_USAGE);
+      return FALSE;
+    }
+
+  self->dialect = value;
+  self->dialect_set = TRUE;
+  return TRUE;
+}
+
+static gboolean
 _extract_default_value_arg(FilterXFunctionFormatCSV *self, FilterXFunctionArgs *args, GError **error)
 {
   gboolean exists;
@@ -261,6 +421,9 @@ _extract_arguments(FilterXFunctionFormatCSV *self, FilterXFunctionArgs *args, GE
   if (!_extract_delimiter_arg(self, args, error))
     return FALSE;
 
+  if (!_extract_dialect_arg(self, args, error))
+    return FALSE;
+
   if (!_extract_default_value_arg(self, args, error))
     return FALSE;
 
@@ -301,6 +464,7 @@ filterx_function_format_csv_new(FilterXFunctionArgs *args, GError **error)
   if (!_extract_arguments(self, args, error) ||
       !filterx_function_args_check(args, error))
     goto error;
+  _init_needs_quoting(self);
 
   filterx_function_args_free(args);
   return &self->super.super;
