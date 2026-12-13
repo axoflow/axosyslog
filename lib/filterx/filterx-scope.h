@@ -52,6 +52,8 @@ struct _FilterXScope
   FilterXScope *parent_scope;
 
   FilterXScopeVariableLayout *layout;
+  /* TEMPORARY: the multiplexer that marked us as a fork point last */
+  gpointer fork_owner;
   guint32 variables_used;
   guint32 variables_size;
   FilterXVariable variables[0];

@@ -87,6 +87,7 @@ _initialize_block(LogFilterXPipe *self, FilterXEvalContext *compile_context)
 
   _infer_block_types(self);
   self->scope_var_layout = filterx_scope_variable_layout_new(self->block);
+  self->scope_var_layout->read_only = !filterx_expr_has_effect(self->block, FXE_WRITE);
   _compile_block(self, cfg);
   return TRUE;
 }

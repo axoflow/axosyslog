@@ -641,6 +641,100 @@ Test(filterx_scope, test_lookup_for_overwrite_does_not_copy_the_value_across_a_f
   filterx_scope_variable_layout_free(l);
 }
 
+static FilterXScopeVariableLayout *
+_new_read_only_layout(FilterXVariableHandle *handles, gsize n)
+{
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(handles, n);
+  l->read_only = TRUE;
+  return l;
+}
+
+Test(filterx_scope, test_read_only_scope_borrows_the_variable_of_its_parent_even_across_a_fork_point)
+{
+  FilterXVariableHandle handle = filterx_map_varname_to_handle("declaredvar", FX_VAR_DECLARED_FLOATING);
+  FilterXVariableHandle handles[] = { handle };
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+  FilterXScopeVariableLayout *rol = _new_read_only_layout(handles, G_N_ELEMENTS(handles));
+
+  FilterXScope *parent = _new_scope_with_declared_variable(l, handle, 1);
+  filterx_scope_mark_fork_point(parent);
+  FilterXObject *value = filterx_variable_borrow_value(filterx_scope_lookup_own_variable(parent, 0));
+  guint32 ref_cnt = value->ref_cnt;
+
+  FilterXScope *child = filterx_scope_new(parent, rol);
+  FilterXVariable *v = filterx_scope_lookup_variable(child, handle, 0);
+
+  /* neither copied nor moved, and no reference of its own */
+  cr_assert(eq(ptr, filterx_variable_borrow_value(v), value));
+  cr_assert(eq(u32, value->ref_cnt, ref_cnt));
+  cr_assert(eq(ptr, filterx_variable_borrow_value(filterx_scope_lookup_own_variable(parent, 0)), value));
+  cr_assert(eq(ptr, filterx_variable_borrow_value(filterx_scope_lookup_variable(child, handle, 0)), value));
+
+  filterx_scope_free(child);
+  cr_assert(eq(u32, value->ref_cnt, ref_cnt));
+  _assert_variable_value(filterx_scope_lookup_own_variable(parent, 0), 1);
+
+  filterx_scope_unmark_fork_point(parent);
+  filterx_scope_free(parent);
+  filterx_scope_variable_layout_free(rol);
+  filterx_scope_variable_layout_free(l);
+}
+
+Test(filterx_scope, test_scopes_below_a_read_only_scope_take_the_variable_from_its_owner)
+{
+  FilterXVariableHandle handle = filterx_map_varname_to_handle("declaredvar", FX_VAR_DECLARED_FLOATING);
+  FilterXVariableHandle handles[] = { handle };
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+  FilterXScopeVariableLayout *rol = _new_read_only_layout(handles, G_N_ELEMENTS(handles));
+
+  FilterXScope *parent = _new_scope_with_declared_variable(l, handle, 1);
+  FilterXObject *value = filterx_variable_borrow_value(filterx_scope_lookup_own_variable(parent, 0));
+  FilterXScope *child = filterx_scope_new(parent, rol);
+  cr_assert_not_null(filterx_scope_lookup_variable(child, handle, 0));
+
+  FilterXScope *grandchild = filterx_scope_new(child, l);
+  FilterXVariable *v = filterx_scope_lookup_variable(grandchild, handle, 0);
+
+  /* moved from the owner, the borrowed slot in between is skipped */
+  cr_assert(eq(ptr, filterx_variable_borrow_value(v), value));
+  cr_assert_null(filterx_scope_lookup_own_variable(parent, 0));
+  _assert_variable_value(v, 1);
+
+  filterx_scope_free(grandchild);
+  filterx_scope_free(child);
+  filterx_scope_free(parent);
+  filterx_scope_variable_layout_free(rol);
+  filterx_scope_variable_layout_free(l);
+}
+
+Test(filterx_scope, test_setting_a_borrowed_variable_takes_it_over_and_leaves_the_parent_alone)
+{
+  FilterXVariableHandle handle = filterx_map_varname_to_handle("declaredvar", FX_VAR_DECLARED_FLOATING);
+  FilterXVariableHandle handles[] = { handle };
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+  FilterXScopeVariableLayout *rol = _new_read_only_layout(handles, G_N_ELEMENTS(handles));
+
+  FilterXScope *parent = _new_scope_with_declared_variable(l, handle, 1);
+  FilterXObject *value = filterx_variable_borrow_value(filterx_scope_lookup_own_variable(parent, 0));
+  guint32 ref_cnt = value->ref_cnt;
+  FilterXScope *child = filterx_scope_new(parent, rol);
+  FilterXVariable *v = filterx_scope_lookup_variable(child, handle, 0);
+
+  FilterXObject *o = filterx_integer_new(2);
+  filterx_scope_set_variable(child, v, &o, FALSE);
+  filterx_object_unref(o);
+
+  _assert_variable_value(filterx_scope_lookup_variable(child, handle, 0), 2);
+  _assert_variable_value(filterx_scope_lookup_own_variable(parent, 0), 1);
+  cr_assert(eq(u32, value->ref_cnt, ref_cnt));
+
+  filterx_scope_free(child);
+  cr_assert(eq(u32, value->ref_cnt, ref_cnt));
+  filterx_scope_free(parent);
+  filterx_scope_variable_layout_free(rol);
+  filterx_scope_variable_layout_free(l);
+}
+
 Test(filterx_scope, test_plain_assignment_of_an_undeclared_variable_registers_a_floating_one)
 {
   GlobalConfig *cfg = cfg_new_snippet();
