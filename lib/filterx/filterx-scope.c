@@ -399,6 +399,80 @@ filterx_scope_new(FilterXScope *parent_scope, FilterXScopeVariableLayout *layout
   return self;
 }
 
+gsize
+filterx_scope_get_frame_alloc_size(FilterXScope *parent_scope)
+{
+  return filterx_scope_get_alloc_size(parent_scope->layout);
+}
+
+void
+filterx_scope_begin_frame(FilterXScope *storage, gsize storage_size, FilterXScope *parent_scope)
+{
+  /* first, so that the new scope is created below a fork point */
+  filterx_scope_mark_fork_point(parent_scope);
+
+  filterx_scope_init_instance(storage, storage_size, parent_scope, parent_scope->layout);
+  storage->is_frame = TRUE;
+  /* the same block: floating variables of @parent_scope are not stale in
+   * the frame, and the ones set in the frame stay valid once committed */
+  storage->generation = parent_scope->generation;
+}
+
+/* @variable of a frame takes the slot @parent_idx of @parent: what an
+ * assignment in @parent would do */
+static void
+_take_slot_in_parent(FilterXScope *parent, gint parent_idx, FilterXVariable *variable)
+{
+  FilterXVariable *parent_slot = &parent->variables[parent_idx];
+
+  /* An ancestor of @parent may have the same variable, shadowed by @variable
+   * from now on.  A message-tied one has to be taken over from there, as
+   * filterx_scope_sync() would write it to the message, too.  A floating one
+   * is not synced, it stays where it is. */
+  if (!parent_slot->variable_type && filterx_variable_is_message_tied(variable))
+    filterx_scope_lookup_variable(parent, variable->handle, parent_idx);
+
+  if (!parent_slot->variable_type)
+    parent->variables_used++;
+
+  filterx_variable_clear(parent_slot);
+  *parent_slot = *variable;
+
+  variable->variable_type = FX_VAR_NONE;
+  variable->value = NULL;
+}
+
+void
+filterx_scope_commit_frame(FilterXScope *self)
+{
+  FilterXScope *parent = self->parent_scope;
+
+  /* the lookups below are those of @parent, past the fork point we made */
+  filterx_scope_unmark_fork_point(parent);
+
+  for (guint32 i = 0; i < self->variables_size; i++)
+    {
+      FilterXVariable *variable = &self->variables[i];
+
+      if (variable->variable_type)
+        _take_slot_in_parent(parent, i, variable);
+    }
+
+  parent->dirty |= self->dirty;
+  parent->syncable |= self->syncable;
+  if (self->msg != parent->msg)
+    filterx_scope_set_message(parent, self->msg);
+
+  filterx_scope_clear(self);
+}
+
+void
+filterx_scope_discard_frame(FilterXScope *self)
+{
+  filterx_scope_unmark_fork_point(self->parent_scope);
+  filterx_scope_clear(self);
+}
+
 /* the parent scope of a live scope is borrowed, see owns_parent_and_layout
  * for a duplicate */
 void
