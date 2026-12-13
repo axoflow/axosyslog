@@ -74,6 +74,21 @@ _rest_of_path_is_empty(LogMultiplexer *self)
   return TRUE;
 }
 
+/* The last branch we deliver to, if nothing runs after it that needs the
+ * filterx state of our fork: no fallback branch may follow it, it does not
+ * fail over to anything and the rest of the path is empty.  That branch
+ * does not have to keep the state, so the fork ends right before it, and
+ * the branch moves the variables instead of copying them. */
+static gint
+_find_last_arc(LogMultiplexer *self)
+{
+  if (self->fallback_exists || (self->super.flags & PIF_DESTINATION_FAILOVER))
+    return -1;
+  if (self->super.pipe_next && !self->rest_of_path_is_empty)
+    return -1;
+  return (gint) self->next_hops->len - 1;
+}
+
 static gboolean
 log_multiplexer_init(LogPipe *s)
 {
@@ -97,6 +112,7 @@ log_multiplexer_init(LogPipe *s)
     }
   self->failover_fallback = _find_failover_fallback(self);
   self->rest_of_path_is_empty = _rest_of_path_is_empty(self);
+  self->last_arc = _find_last_arc(self);
   return TRUE;
 }
 
@@ -175,6 +191,10 @@ log_multiplexer_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_op
 
           /* a final branch reaching the end of the junction ends the fork */
           local_path_options.filterx_fork = (next_hop->flags & PIF_BRANCH_FINAL) ? &fork : NULL;
+
+          /* nothing needs the state of the fork after the last branch */
+          if (i == self->last_arc)
+            filterx_eval_end_fork(&fork);
 
           matched = TRUE;
           log_msg_add_ack(msg, &local_path_options);
