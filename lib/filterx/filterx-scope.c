@@ -508,7 +508,7 @@ filterx_scope_init_instance(FilterXScope *storage, gsize storage_size, FilterXSc
       self->generation = parent_scope->generation + 1;
       self->dirty = parent_scope->dirty;
       self->syncable = parent_scope->syncable;
-      self->msg = log_msg_ref(parent_scope->msg);
+      self->msg = parent_scope->msg;
     }
 }
 
@@ -516,7 +516,7 @@ void
 filterx_scope_clear(FilterXScope *self)
 {
   FXSS_ADD(scope_used_slots, self->variables_used);
-  if (self->msg)
+  if (self->msg && self->owns_msg)
     log_msg_unref(self->msg);
 
   for (guint32 i = 0; i < self->variables_size; i++)
@@ -609,7 +609,15 @@ _new_dup_scope(FilterXScope *parent, FilterXScopeVariableLayout *layout, LogMess
 
   new_scope->owns_parent_and_layout = TRUE;
   if (msg)
-    filterx_scope_set_message(new_scope, msg);
+    {
+      filterx_scope_set_message(new_scope, msg);
+      /* the same message as the parent's: borrowed so far, but a dup lives on its own */
+      if (!new_scope->owns_msg)
+        {
+          log_msg_ref(msg);
+          new_scope->owns_msg = TRUE;
+        }
+    }
   return new_scope;
 }
 
