@@ -63,6 +63,22 @@ typedef struct _FilterXFailureInfo
   gint error_count;
 } FilterXFailureInfo;
 
+/*
+ * An atomic frame runs a part of a block as a transaction: its changes
+ * (variables and the message) are either committed together, or discarded,
+ * see filterx_eval_begin_atomic().
+ */
+typedef struct _FilterXAtomicFrame FilterXAtomicFrame;
+struct _FilterXAtomicFrame
+{
+  FilterXAtomicFrame *outer;
+  FilterXScope *scope;
+  /* the message as it was when the frame was opened, if the frame changed
+   * it directly (see filterx_eval_make_message_writable()), NULL otherwise */
+  LogMessage *saved_msg;
+  gint error_count;
+};
+
 typedef struct _FilterXEvalContext FilterXEvalContext;
 struct _FilterXEvalContext
 {
@@ -93,6 +109,8 @@ struct _FilterXEvalContext
   GArray *failure_info;
   gint weak_refs_offset;
   FilterXEnvironment *env;
+  /* the innermost atomic frame open, NULL outside of one */
+  FilterXAtomicFrame *atomic_frame;
 
   /* NOTE: this must be the last member: filterx_eval_begin_context() only
    * zeroes the members before it, a slot is initialized when an error is
@@ -155,6 +173,23 @@ void filterx_eval_begin_context(FilterXEvalContext *context, FilterXEvalContext 
                                 FilterXScope *scope_storage, LogMessage *msg);
 void filterx_eval_end_context(FilterXEvalContext *context);
 LogMessage *filterx_eval_make_message_writable(FilterXEvalContext *context);
+
+/*
+ * filterx_eval_begin_atomic():
+ *
+ * Opens an atomic frame on @context: from here on the evaluation runs in
+ * @scope_storage, a scope of filterx_eval_get_atomic_frame_size() bytes
+ * (usually on the stack) that the frame initializes.  The frame has to be
+ * closed by filterx_eval_commit_atomic(), which makes its changes visible
+ * as if they were made without a frame, or by filterx_eval_discard_atomic(),
+ * which drops its changes, including those made to the message, and the
+ * errors pushed since the frame was opened.  Frames nest.
+ */
+gsize filterx_eval_get_atomic_frame_size(FilterXEvalContext *context);
+void filterx_eval_begin_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame,
+                               FilterXScope *scope_storage, gsize scope_storage_size);
+void filterx_eval_commit_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame);
+void filterx_eval_discard_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame);
 void filterx_eval_begin_restricted_context(FilterXEvalContext *context, FilterXEnvironment *env);
 void filterx_eval_end_restricted_context(FilterXEvalContext *context);
 
