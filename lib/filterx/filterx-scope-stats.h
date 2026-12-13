@@ -19,6 +19,7 @@ typedef struct _FilterXScopeStats
   guint64 pulls_stale;
   guint64 pulls_move, pulls_copy, pulls_without_value;
   guint64 pulls_copy_with_value;
+  guint64 pulls_borrow;
   guint64 scopes;
   guint64 scope_layout_slots;
   guint64 scope_used_slots;
@@ -45,5 +46,8 @@ extern FilterXScopeStats filterx_scope_stats;
 #endif
 
 void filterx_scope_stats_register_dump(void);
+/* per multiplexer: a fork begun by @mpx, and a copying pull caused by it */
+void filterx_scope_stats_fork(gpointer mpx);
+void filterx_scope_stats_fork_copy(gpointer mpx);
 
 #endif
