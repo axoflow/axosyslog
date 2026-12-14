@@ -178,30 +178,43 @@ def syslog_ng(request: pytest.FixtureRequest, testcase_parameters: TestcaseParam
 
 
 class TeardownRegistry:
-    teardown_callbacks = []
-    teardown_process_stop_callbacks = []
+    def __init__(self):
+        self.teardown_callbacks = []
+        self.teardown_process_stop_callbacks = []
 
     def register(self, teardown_callback):
-        TeardownRegistry.teardown_callbacks.append(teardown_callback)
+        self.teardown_callbacks.append(teardown_callback)
 
     def register_process_stop_callback(self, teardown_callback):
-        TeardownRegistry.teardown_process_stop_callbacks.append(teardown_callback)
+        self.teardown_process_stop_callbacks.append(teardown_callback)
 
     def execute_teardown_callbacks(self):
-        for teardown_callback in TeardownRegistry.teardown_callbacks:
-            teardown_callback()
+        self.__execute_all(self.teardown_callbacks)
 
     def execute_teardown_process_stop_callbacks(self):
-        for teardown_callback in TeardownRegistry.teardown_process_stop_callbacks:
-            teardown_callback()
+        self.__execute_all(self.teardown_process_stop_callbacks)
+
+    @staticmethod
+    def __execute_all(teardown_callbacks):
+        first_error = None
+        for teardown_callback in teardown_callbacks:
+            try:
+                teardown_callback()
+            except Exception as error:
+                logger.error("Teardown callback failed: {}".format(error))
+                first_error = first_error or error
+        if first_error is not None:
+            raise first_error
 
 
 @pytest.fixture(scope="function")
 def teardown():
     teardown_registry = TeardownRegistry()
     yield teardown_registry
-    teardown_registry.execute_teardown_callbacks()
-    teardown_registry.execute_teardown_process_stop_callbacks()
+    try:
+        teardown_registry.execute_teardown_callbacks()
+    finally:
+        teardown_registry.execute_teardown_process_stop_callbacks()
 
 
 @pytest.fixture
