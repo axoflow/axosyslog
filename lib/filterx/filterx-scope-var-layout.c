@@ -22,6 +22,7 @@
 
 #include "filterx/filterx-scope-var-layout.h"
 #include "filterx/expr-variable.h"
+#include "filterx/filterx-named-body.h"
 
 typedef struct _LayoutBuilder
 {
@@ -40,14 +41,34 @@ _collect_variable(FilterXExpr *expr, LayoutBuilder *b)
   g_ptr_array_add(b->exprs, expr);
 }
 
+/* a call commits the variables of the body to the scope of the caller, so
+ * they need a slot there, see filterx_scope_commit_frame() */
+static inline void
+_collect_named_body_call(FilterXExpr *expr, LayoutBuilder *b)
+{
+  guint32 num_handles;
+  const FilterXVariableHandle *handles = filterx_named_body_call_get_committed_handles(expr, &num_handles);
+
+  for (guint32 i = 0; i < num_handles; i++)
+    g_hash_table_add(b->handles_seen, GUINT_TO_POINTER((guint) handles[i]));
+}
+
+static inline void
+_collect_expr(FilterXExpr *expr, LayoutBuilder *b)
+{
+  if (filterx_expr_is_variable(expr))
+    _collect_variable(expr, b);
+  else if (filterx_expr_is_named_body_call(expr))
+    _collect_named_body_call(expr, b);
+}
+
 static gboolean
 _collect_variables_in_child_exprs(FilterXExpr *parent, FilterXExpr **child, gpointer user_data)
 {
   LayoutBuilder *b = (LayoutBuilder *) user_data;
   FilterXExpr *expr = *child;
 
-  if (filterx_expr_is_variable(expr))
-    _collect_variable(expr, b);
+  _collect_expr(expr, b);
 
   filterx_expr_walk_children(expr, _collect_variables_in_child_exprs, b);
   return TRUE;
@@ -116,8 +137,7 @@ filterx_scope_variable_layout_new(FilterXExpr *root)
     .exprs = g_ptr_array_new(),
   };
 
-  if (filterx_expr_is_variable(root))
-    _collect_variable(root, &b);
+  _collect_expr(root, &b);
   filterx_expr_walk_children(root, _collect_variables_in_child_exprs, &b);
 
   _build_layout(self, &b);
