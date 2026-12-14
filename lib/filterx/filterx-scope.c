@@ -546,8 +546,15 @@ _take_slot_in_parent(FilterXScope *parent, gint parent_idx, FilterXVariable *var
 {
   FilterXVariable *parent_slot = &parent->variables[parent_idx];
 
+  /* the variable of an ancestor that @variable shadows from now on is taken
+   * over (and the ancestor's slot cleared, if no fork point is in between),
+   * see FX_VAR_PULL_WITHOUT_VALUE: filterx_scope_sync() would write it back
+   * to the message, too.  A shadowed floating variable is not synced and a
+   * lookup finds the nearest one, it stays where it is, like after an
+   * assignment, see _assign_variable_in_scope() in expr-variable.c */
   if (!parent_slot->variable_type &&
-      !filterx_scope_pull_variable_from_parents(parent, variable->handle, parent_slot, TRUE))
+      (filterx_variable_is_floating(variable) ||
+       !filterx_scope_pull_variable_from_parents(parent, variable->handle, parent_slot, TRUE)))
     parent->variables_used++;
   _mark_slot_taken(parent, parent_slot);
 
