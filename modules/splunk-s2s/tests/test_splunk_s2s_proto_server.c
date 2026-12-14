@@ -961,6 +961,44 @@ Test(splunk_s2s_proto_server, reading_pauses_while_acknowledgements_are_unsent)
   log_proto_server_free(proto);
 }
 
+Test(splunk_s2s_proto_server, events_are_delivered_before_the_rest_of_the_read_is_decoded)
+{
+  const gint n_events = 100;
+
+  GString *stream = g_string_new(NULL);
+  _append_signature(stream, SPLUNK_S2S_CAPABILITIES_SIGNATURE);
+  _append_forwarder_info(stream);
+  splunk_s2s_format_open_channel(stream, 1, "/corpus/a.log", "forwarder", "st");
+  for (gint i = 0; i < n_events; i++)
+    _append_event(stream, 1, AGGREGATED_FLAGS, 2 + i, "event");
+  g_string_append_c(stream, '\x42');
+  cr_assert(lt(sz, stream->len, 8192), "the whole stream must arrive in one read");
+
+  LogTransport *transport = log_transport_mock_records_new(stream->str, (gint) stream->len, LTM_EOF);
+  LogProtoServer *proto = _server_new(transport);
+
+  FetchedMessage message;
+  _assert_fetch(proto, &message, "ForwarderInfo build=test version=10.2.2");
+  _fetched_message_clear(&message);
+  _assert_fetch(proto, &message, "event");
+  _fetched_message_clear(&message);
+
+  start_grabbing_messages();
+  LogProtoStatus status;
+  do
+    {
+      status = _fetch(proto, &message);
+      _fetched_message_clear(&message);
+    }
+  while (status == LPS_SUCCESS);
+  stop_grabbing_messages();
+  cr_assert(eq(int, status, LPS_ERROR));
+  assert_grabbed_log_contains("splunk-s2s: unexpected packet");
+
+  g_string_free(stream, TRUE);
+  log_proto_server_free(proto);
+}
+
 static void
 setup(void)
 {

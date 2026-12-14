@@ -43,6 +43,7 @@
 
 #define AUX_DATA_CAPACITY sizeof(((LogTransportAuxData *) NULL)->data)
 #define MAX_UNSENT_OUTPUT (64 * 1024)
+#define MAX_QUEUED_MESSAGES 64
 
 /*
  * When the forwarder requested acknowledgements (useACK), decoded event ids
@@ -117,6 +118,7 @@ typedef struct _LogProtoSplunkS2SServer
   GHashTable *channels;
   GQueue pending_messages;
   SplunkS2SServerMessage *current_message;
+  gboolean decode_pending;
 
   /* run of contiguous event ids waiting to be acknowledged */
   gboolean ack_run_active;
@@ -801,7 +803,8 @@ parse_error:
 static LogProtoStatus
 _decode_available(LogProtoSplunkS2SServer *self)
 {
-  while (TRUE)
+  self->decode_pending = TRUE;
+  while (g_queue_get_length(&self->pending_messages) < MAX_QUEUED_MESSAGES)
     {
       SplunkS2SParseResult result;
 
@@ -823,8 +826,15 @@ _decode_available(LogProtoSplunkS2SServer *self)
       if (result == SPLUNK_S2S_PARSE_ERROR)
         return LPS_ERROR;
       if (result == SPLUNK_S2S_PARSE_MORE)
-        break;
+        {
+          self->decode_pending = FALSE;
+          break;
+        }
     }
+
+  _emit_ack_run(self);
+  if (self->decode_pending)
+    return LPS_SUCCESS;
 
   gsize receive_buffer_limit = MAX((gsize) self->super.options->max_buffer_size + MAX_PACKET_OVERHEAD,
                                    (gsize) RECEIVE_BUFFER_FLOOR);
@@ -843,7 +853,6 @@ _decode_available(LogProtoSplunkS2SServer *self)
       self->in_pos = 0;
     }
 
-  _emit_ack_run(self);
   return LPS_SUCCESS;
 }
 
@@ -976,9 +985,12 @@ log_proto_splunk_s2s_server_fetch(LogProtoServer *s, const guchar **msg, gsize *
   if (_flush_out_buf(self) == LPS_ERROR)
     return _broken(self, LPS_ERROR);
 
-  if (g_queue_is_empty(&self->pending_messages) && !self->eof_seen && *may_read)
+  if (g_queue_is_empty(&self->pending_messages))
     {
-      LogProtoStatus status = _consume_input(self);
+      LogProtoStatus status = _decode_available(self);
+
+      if (status == LPS_SUCCESS && !self->decode_pending && !self->eof_seen && *may_read)
+        status = _consume_input(self);
       if (status != LPS_SUCCESS)
         return _broken(self, status);
 
@@ -1021,7 +1033,7 @@ log_proto_splunk_s2s_server_poll_prepare(LogProtoServer *s, GIOCondition *cond, 
   *cond = 0;
   self->polled_for_output_only = FALSE;
 
-  if (!g_queue_is_empty(&self->pending_messages))
+  if (!g_queue_is_empty(&self->pending_messages) || self->decode_pending)
     return LPPA_FORCE_SCHEDULE_FETCH;
 
   if (log_transport_stack_poll_prepare(&self->super.transport_stack, cond))
