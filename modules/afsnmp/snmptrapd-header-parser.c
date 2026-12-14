@@ -150,7 +150,7 @@ _parse_v1_trap_type_and_subtype(SnmpTrapdHeaderParser *self)
 
   const gchar *subtype_start = type_end + 1;
 
-  if (*(type_end - 1) == ' ')
+  if (type_end > type_start && *(type_end - 1) == ' ')
     --type_end;
 
   snmptrapd_nv_context_add_name_value(self->nv_context, "type", type_start, type_end - type_start);
@@ -209,9 +209,9 @@ _parse_transport_info(SnmpTrapdHeaderParser *self)
 
   while(*transport_info_end != ']')
     {
-      --transport_info_end;
       if(transport_info_end == transport_info_start)
         return FALSE;
+      --transport_info_end;
     }
 
   gsize transport_info_len = transport_info_end - transport_info_start;
