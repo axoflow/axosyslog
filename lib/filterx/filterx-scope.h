@@ -90,15 +90,22 @@ void filterx_scope_clear(FilterXScope *self);
 FilterXScope *filterx_scope_new(FilterXScope *parent_scope, FilterXScopeVariableLayout *layout);
 
 /*
- * A frame is a transaction on @parent_scope: a scope that runs a part of the
- * block of @parent_scope, so it has the same layout (and generation), and
- * whose changes become visible in @parent_scope only if they are committed.
- * The frame copies the variables of its ancestors instead of moving them,
- * as @parent_scope is a fork point while the frame is open.  A frame is
- * either committed or discarded, both release it.
+ * A frame is a transaction on @parent_scope: a scope whose changes become
+ * visible in @parent_scope only if they are committed.  The frame copies
+ * the variables of its ancestors instead of moving them, as @parent_scope
+ * is a fork point while the frame is open.  A frame is either committed or
+ * discarded, both release it.
+ *
+ * With a NULL @layout the frame runs a part of the block of @parent_scope,
+ * so it has the same layout (and generation).  Otherwise it runs another
+ * block (a named body) under its own @layout: the floating variables of the
+ * two are not visible to each other, and those of the frame are dropped on
+ * commit.  The layout of @parent_scope has to include the variables of
+ * @layout.
  */
-gsize filterx_scope_get_frame_alloc_size(FilterXScope *parent_scope);
-void filterx_scope_begin_frame(FilterXScope *storage, gsize storage_size, FilterXScope *parent_scope);
+gsize filterx_scope_get_frame_alloc_size(FilterXScope *parent_scope, FilterXScopeVariableLayout *layout);
+void filterx_scope_begin_frame(FilterXScope *storage, gsize storage_size, FilterXScope *parent_scope,
+                               FilterXScopeVariableLayout *layout);
 void filterx_scope_commit_frame(FilterXScope *self);
 void filterx_scope_discard_frame(FilterXScope *self);
 void filterx_scope_free(FilterXScope *self);

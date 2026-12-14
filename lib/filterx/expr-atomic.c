@@ -38,9 +38,9 @@ _eval_atomic(FilterXExpr *s)
   FilterXEvalContext *context = filterx_eval_get_context();
   FilterXAtomicFrame frame;
 
-  gsize scope_size = filterx_eval_get_atomic_frame_size(context);
+  gsize scope_size = filterx_eval_get_atomic_frame_size(context, NULL);
   FilterXScope *scope = (FilterXScope *) g_alloca(scope_size);
-  filterx_eval_begin_atomic(context, &frame, scope, scope_size);
+  filterx_eval_begin_atomic(context, &frame, NULL, scope, scope_size);
 
   FilterXObject *result = filterx_expr_eval(self->body);
   gboolean success = result && filterx_object_truthy(result);
@@ -54,7 +54,7 @@ _eval_atomic(FilterXExpr *s)
     {
       msg_trace("FILTERX ATOMIC ROLLBACK",
                 filterx_expr_format_location_tag(s));
-      filterx_eval_discard_atomic(context, &frame);
+      filterx_eval_discard_atomic(context, &frame, TRUE);
     }
   return filterx_boolean_new(success);
 }
