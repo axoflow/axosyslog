@@ -373,6 +373,24 @@ Test(snmptrapd_parser, test_v2_varbindlist_starts_with_tab)
   assert_log_message_dropped(input);
 }
 
+Test(snmptrapd_parser, test_transport_info_with_newline_right_after_bracket)
+{
+  const gchar *input =
+    "2017-05-19 13:37:00 localhost [\n"
+    "\tiso.3.6.1.2.1.1.3.0 = INTEGER: 60";
+
+  assert_log_message_dropped(input);
+}
+
+Test(snmptrapd_parser, test_transport_info_with_spaces_then_newline)
+{
+  const gchar *input =
+    "2017-05-19 13:37:00 localhost [   \n"
+    "\tiso.3.6.1.2.1.1.3.0 = INTEGER: 60";
+
+  assert_log_message_dropped(input);
+}
+
 Test(snmptrapd_parser, test_v2_message_with_garbage)
 {
   const gchar *input =

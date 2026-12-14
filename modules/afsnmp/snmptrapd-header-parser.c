@@ -209,9 +209,9 @@ _parse_transport_info(SnmpTrapdHeaderParser *self)
 
   while(*transport_info_end != ']')
     {
-      --transport_info_end;
       if(transport_info_end == transport_info_start)
         return FALSE;
+      --transport_info_end;
     }
 
   gsize transport_info_len = transport_info_end - transport_info_start;
