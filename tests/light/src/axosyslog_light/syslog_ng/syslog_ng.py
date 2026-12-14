@@ -26,7 +26,6 @@ from copy import copy
 from pathlib import Path
 from subprocess import Popen
 
-from axosyslog_light.common.blocking import DEFAULT_TIMEOUT
 from axosyslog_light.common.blocking import wait_until_false
 from axosyslog_light.common.blocking import wait_until_true_custom
 from axosyslog_light.syslog_ng.console_log_reader import ConsoleLogReader
@@ -72,7 +71,7 @@ class SyslogNg(object):
             teardown,
         )
 
-    def start(self, config: SyslogNgConfig, startup_timeout: float = DEFAULT_TIMEOUT) -> Popen:
+    def start(self, config: SyslogNgConfig, startup_timeout: typing.Optional[float] = None) -> Popen:
         if self._process:
             raise Exception("syslog-ng has been already started")
 
@@ -226,7 +225,7 @@ class SyslogNg(object):
         else:
             self.__validate_crash_returncode(returncode)
 
-    def __wait_for_control_socket_alive(self, timeout: float = DEFAULT_TIMEOUT) -> bool:
+    def __wait_for_control_socket_alive(self, timeout: typing.Optional[float] = None) -> bool:
         def is_alive(s: SyslogNg) -> bool:
             if not s.is_process_running():
                 self.__validate_crash_returncode(self._process.returncode)

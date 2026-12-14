@@ -20,31 +20,53 @@
 # COPYING for details.
 #
 #############################################################################
+import os
 import time
 
-DEFAULT_TIMEOUT = 20  # 20 sec
-POLL_FREQ = 0.050     # 50ms
+DEFAULT_TIMEOUT = 20  # seconds, before the factor is applied
+POLL_FREQ = 0.050     # seconds
+
+_timeout_factor = float(os.environ.get("LIGHT_TIMEOUT_FACTOR", 1))
+
+
+def set_timeout_factor(factor):
+    global _timeout_factor
+    _timeout_factor = factor
+
+
+def get_timeout_factor():
+    return _timeout_factor
+
+
+def default_timeout():
+    return DEFAULT_TIMEOUT * _timeout_factor
+
+
+def resolve_timeout(timeout):
+    # A wait that names no time limit asks for it when the wait starts. A default argument
+    # such as timeout=DEFAULT_TIMEOUT would keep the value from import time.
+    return default_timeout() if timeout is None else timeout
 
 
 def wait_until_true(func, *args):
     return wait_until_true_custom(func, args)
 
 
-def wait_until_true_custom(func, args=(), timeout=DEFAULT_TIMEOUT, poll_freq=POLL_FREQ):
-    t_end = time.monotonic() + timeout
-    while time.monotonic() <= t_end:
+def wait_until_true_custom(func, args=(), timeout=None, poll_freq=None):
+    poll_freq = POLL_FREQ if poll_freq is None else poll_freq
+    t_end = time.monotonic() + resolve_timeout(timeout)
+    while True:
         result = func(*args)
-        if result:
+        if result or time.monotonic() > t_end:
             return result
         time.sleep(poll_freq)
-    return result
 
 
 def wait_until_false(func, *args):
     return wait_until_false_custom(func, args)
 
 
-def wait_until_false_custom(func, args=(), timeout=DEFAULT_TIMEOUT):
+def wait_until_false_custom(func, args=(), timeout=None):
     def negate(func, args):
         return not func(*args)
     return wait_until_true_custom(negate, (func, args), timeout=timeout)

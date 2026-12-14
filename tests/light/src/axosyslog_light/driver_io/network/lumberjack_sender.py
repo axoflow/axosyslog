@@ -39,7 +39,7 @@ import struct
 import typing
 import zlib
 
-from axosyslog_light.common.blocking import DEFAULT_TIMEOUT
+from axosyslog_light.common.blocking import resolve_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -59,14 +59,14 @@ class LumberjackError(Exception):
 class LumberjackSender:
     """One Lumberjack connection, driven synchronously."""
 
-    def __init__(self, version: int = 2, timeout: float = DEFAULT_TIMEOUT, compression_level: int = 0) -> None:
+    def __init__(self, version: int = 2, timeout: typing.Optional[float] = None, compression_level: int = 0) -> None:
         """With a @compression_level above 0 every window goes out as one `C` frame, as go-lumber does (spec 9.3)."""
         if version not in (1, 2):
             raise ValueError("Lumberjack version must be 1 or 2")
         if not 0 <= compression_level <= 9:
             raise ValueError("the zlib compression level is 0..9")
         self.version = version
-        self.timeout = timeout
+        self.timeout = resolve_timeout(timeout)
         self.compression_level = compression_level
         self.__socket: typing.Optional[socket.socket] = None
         self.__buffer = bytearray()

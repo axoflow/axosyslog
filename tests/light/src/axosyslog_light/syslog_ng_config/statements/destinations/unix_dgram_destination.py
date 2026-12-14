@@ -23,7 +23,7 @@
 from pathlib import Path
 
 from axosyslog_light.common.asynchronous import BackgroundEventLoop
-from axosyslog_light.common.blocking import DEFAULT_TIMEOUT
+from axosyslog_light.common.blocking import default_timeout
 from axosyslog_light.common.network import UnixDatagramServer
 from axosyslog_light.driver_io import message_readers
 from axosyslog_light.syslog_ng_config.statements.destinations.destination_driver import DestinationDriver
@@ -50,19 +50,19 @@ class UnixDgramDestination(DestinationDriver):
     def start_listener(self):
         self.__server = UnixDatagramServer(self.path)
         self.__message_reader = message_readers.DatagramReader(self.__server)
-        BackgroundEventLoop().wait_async_result(self.__server.start(), timeout=DEFAULT_TIMEOUT)
+        BackgroundEventLoop().wait_async_result(self.__server.start(), timeout=default_timeout())
 
     def stop_listener(self):
         if self.__message_reader is not None:
-            BackgroundEventLoop().wait_async_result(self.__server.stop(), timeout=DEFAULT_TIMEOUT)
+            BackgroundEventLoop().wait_async_result(self.__server.stop(), timeout=default_timeout())
             self.__message_reader = None
             self.__server = None
 
-    def read_log(self, timeout=DEFAULT_TIMEOUT):
+    def read_log(self, timeout=None):
         return self.read_logs(1, timeout)[0]
 
-    def read_logs(self, counter, timeout=DEFAULT_TIMEOUT):
+    def read_logs(self, counter, timeout=None):
         return self.__message_reader.wait_for_number_of_messages(counter, timeout)
 
-    def read_until_logs(self, logs, timeout=DEFAULT_TIMEOUT):
+    def read_until_logs(self, logs, timeout=None):
         return self.__message_reader.wait_for_messages(logs, timeout)

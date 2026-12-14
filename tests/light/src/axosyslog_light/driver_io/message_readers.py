@@ -23,6 +23,7 @@
 import asyncio
 
 from axosyslog_light.common.asynchronous import BackgroundEventLoop
+from axosyslog_light.common.blocking import resolve_timeout
 
 
 class SingleLineStreamReader(object):
@@ -30,10 +31,10 @@ class SingleLineStreamReader(object):
         self._stream = stream
 
     def wait_for_messages(self, lines, timeout):
-        return BackgroundEventLoop().wait_async_result(self._read_until_lines_found(lines, timeout=timeout))
+        return BackgroundEventLoop().wait_async_result(self._read_until_lines_found(lines, timeout=resolve_timeout(timeout)))
 
     def wait_for_number_of_messages(self, number_of_lines, timeout):
-        return BackgroundEventLoop().wait_async_result(self._read_number_of_lines(number_of_lines, timeout=timeout))
+        return BackgroundEventLoop().wait_async_result(self._read_number_of_lines(number_of_lines, timeout=resolve_timeout(timeout)))
 
     async def _read_until_lines_found(self, lines, timeout):
         read_lines = []
@@ -67,10 +68,10 @@ class DatagramReader(object):
         self._datagram_server = datagram_server
 
     def wait_for_messages(self, lines, timeout, maxsize=65536):
-        return BackgroundEventLoop().wait_async_result(self._read_until_dgrams_found(lines, maxsize, timeout=timeout))
+        return BackgroundEventLoop().wait_async_result(self._read_until_dgrams_found(lines, maxsize, timeout=resolve_timeout(timeout)))
 
     def wait_for_number_of_messages(self, number_of_msgs, timeout, maxsize=65536):
-        return BackgroundEventLoop().wait_async_result(self._read_number_of_dgrams(number_of_msgs, maxsize, timeout=timeout))
+        return BackgroundEventLoop().wait_async_result(self._read_number_of_dgrams(number_of_msgs, maxsize, timeout=resolve_timeout(timeout)))
 
     async def _read_until_dgrams_found(self, dgrams, maxsize, timeout):
         read_dgrams = []

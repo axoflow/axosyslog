@@ -65,6 +65,9 @@ from axosyslog_light.testcase_parameters.testcase_parameters import TestcasePara
 
 logger = logging.getLogger(__name__)
 
+VALGRIND_TIMEOUT_FACTOR = 3
+VALGRIND_POLL_FREQ = 0.5  # seconds
+
 
 class InstallDirAction(argparse.Action):
     def __call__(self, parser, namespace, path, option_string=None):
@@ -116,6 +119,12 @@ def pytest_addoption(parser):
     )
 
     parser.addoption("--disable-filterx-jit", action="store_true", help="Disable JIT compilation in filterx expressions.")
+    parser.addoption(
+        "--timeout-factor",
+        type=float,
+        help="Multiply the default time limits of the framework by this number. "
+        "Default: the LIGHT_TIMEOUT_FACTOR environment variable, else {} under valgrind, else 1.".format(VALGRIND_TIMEOUT_FACTOR),
+    )
 
 
 _test_results = []
@@ -126,6 +135,18 @@ def get_current_date():
 
 
 # Pytest Hooks
+def pytest_configure(config):
+    run_under_valgrind = config.getoption("--run-under") == "valgrind"
+
+    timeout_factor = config.getoption("--timeout-factor")
+    if timeout_factor is None:
+        timeout_factor = float(os.environ.get("LIGHT_TIMEOUT_FACTOR", VALGRIND_TIMEOUT_FACTOR if run_under_valgrind else 1))
+    blocking.set_timeout_factor(timeout_factor)
+
+    if run_under_valgrind:
+        blocking.POLL_FREQ = VALGRIND_POLL_FREQ
+
+
 def pytest_collection_modifyitems(config, items):
     if config.getoption("--runslow"):
         return
@@ -413,9 +434,6 @@ def setup(request):
     number_of_open_fds = len(psutil.Process().open_files())
     if request.config.getoption("--run-under") != "valgrind":
         assert _base_number_of_open_fds + 1 == number_of_open_fds, "Previous testcase has unclosed opened fds"
-    else:
-        blocking.DEFAULT_TIMEOUT = 60
-        blocking.POLL_FREQ = 500
     for net_conn in psutil.Process().net_connections(kind="inet"):
         if net_conn.status == "CLOSE_WAIT":
             # This is a workaround for clickhouse-connect not closing connections properly
