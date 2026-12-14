@@ -557,16 +557,16 @@ filterx_eval_make_message_writable(FilterXEvalContext *context)
 }
 
 gsize
-filterx_eval_get_atomic_frame_size(FilterXEvalContext *context)
+filterx_eval_get_atomic_frame_size(FilterXEvalContext *context, FilterXScopeVariableLayout *layout)
 {
-  return filterx_scope_get_frame_alloc_size(context->scope);
+  return filterx_scope_get_frame_alloc_size(context->scope, layout);
 }
 
 void
-filterx_eval_begin_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame,
+filterx_eval_begin_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame, FilterXScopeVariableLayout *layout,
                           FilterXScope *scope_storage, gsize scope_storage_size)
 {
-  filterx_scope_begin_frame(scope_storage, scope_storage_size, context->scope);
+  filterx_scope_begin_frame(scope_storage, scope_storage_size, context->scope, layout);
   frame->error_count = context->error_count;
   context->scope = scope_storage;
 }
@@ -635,7 +635,7 @@ _discard_errors_since(FilterXEvalContext *context, gint error_count)
 }
 
 void
-filterx_eval_discard_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame)
+filterx_eval_discard_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame, gboolean drop_errors)
 {
   FilterXScope *frame_scope = _end_atomic(context);
 
@@ -650,7 +650,8 @@ filterx_eval_discard_atomic(FilterXEvalContext *context, FilterXAtomicFrame *fra
     }
 
   filterx_scope_discard_frame(frame_scope);
-  _discard_errors_since(context, frame->error_count);
+  if (drop_errors)
+    _discard_errors_since(context, frame->error_count);
 }
 
 void
