@@ -20,6 +20,7 @@
 # COPYING for details.
 #
 #############################################################################
+from axosyslog_light.executors.command_executor import CommandTimeoutError
 from axosyslog_light.syslog_ng.syslog_ng_paths import SyslogNgPaths
 from axosyslog_light.syslog_ng_ctl.syslog_ng_ctl_executor import QueryTypes
 from axosyslog_light.syslog_ng_ctl.syslog_ng_ctl_executor import SyslogNgCtlExecutor
@@ -94,4 +95,7 @@ class SyslogNgCtl(object):
         )
 
     def is_control_socket_alive(self):
-        return self.stats(reset=False)["exit_code"] == 0
+        try:
+            return self.stats(reset=False)["exit_code"] == 0
+        except CommandTimeoutError:
+            return False
