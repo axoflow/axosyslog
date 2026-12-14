@@ -79,6 +79,9 @@ class File(object):
     def is_opened(self):
         return self.__opened_file is not None
 
+    def seek(self, offset):
+        self.__opened_file.seek(offset)
+
     def readline(self):
         if not self.is_opened():
             raise Exception("File was not opened before trying to read from it.")

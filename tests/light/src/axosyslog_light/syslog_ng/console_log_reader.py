@@ -40,12 +40,42 @@ class ConsoleLogReader(object):
             "syntax_only_stdout": {"path": instance_paths.get_syntax_only_stdout_path(), "file": File(instance_paths.get_syntax_only_stdout_path())},
         }
         self.__teardown = teardown
+        self.__start_offset = 0
+        self.__start_scan = None
 
     def close_all_fds(self):
         for log_info in self.console_log_files.values():
             file_obj = log_info["file"]
             if hasattr(file_obj, "close") and file_obj.is_opened():
                 file_obj.close()
+
+    def mark_start(self):
+        # The daemon appends to its stderr file. Only the lines after this point belong to the run
+        # that starts now.
+        stderr_path = self.console_log_files["stderr"]["path"]
+        self.__start_offset = stderr_path.stat().st_size if stderr_path.exists() else 0
+
+    def has_start_message_arrived(self):
+        # Reads the complete lines that the new run wrote, and does not wait for more. It uses its
+        # own file handle, so the position of the console log reader does not change.
+        if self.__start_scan is None:
+            stderr_path = self.console_log_files["stderr"]["path"]
+            if not stderr_path.exists():
+                return False
+            self.__start_scan = File(stderr_path)
+            self.__start_scan.open("r")
+            self.__start_scan.seek(self.__start_offset)
+        while True:
+            line = self.__start_scan.read_full_line()
+            if not line:
+                return False
+            if "syslog-ng starting up;" in line:
+                return True
+
+    def close_start_scan(self):
+        if self.__start_scan is not None:
+            self.__start_scan.close()
+            self.__start_scan = None
 
     def wait_for_start_message(self):
         syslog_ng_start_message = ["syslog-ng starting up;"]

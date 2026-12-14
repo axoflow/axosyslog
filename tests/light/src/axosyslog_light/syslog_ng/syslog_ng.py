@@ -238,14 +238,31 @@ class SyslogNg(object):
             return s._syslog_ng_ctl.is_control_socket_alive()
         return wait_until_true_custom(is_alive, (self,), timeout=process_timeout() if timeout is None else timeout)
 
+    def __wait_for_start_message(self, timeout: typing.Optional[float] = None) -> bool:
+        def is_started(s: SyslogNg) -> bool:
+            if not s.is_process_running():
+                self.__validate_crash_returncode(self._process.returncode)
+                self.__error_handling("syslog-ng is not running")
+            return s._console_log_reader.has_start_message_arrived()
+        try:
+            return wait_until_true_custom(is_started, (self,), timeout=process_timeout() if timeout is None else timeout)
+        finally:
+            self._console_log_reader.close_start_scan()
+
     def __wait_for_start(self, startup_timeout: float) -> None:
-        # wait for start and check start result
-        if not self.__wait_for_control_socket_alive(startup_timeout):
-            self.__error_handling("Control socket not alive")
-        if not self._console_log_reader.wait_for_start_message():
+        # The daemon creates the control socket before it prints the start message. The framework
+        # reads its own log file until the message arrives, so a slow start-up costs no syslog-ng-ctl
+        # process. The control socket check after it normally succeeds at the first call.
+        if not self.__wait_for_start_message(startup_timeout):
             self.__error_handling("Start message not arrived")
+        if not self.__wait_for_control_socket_alive():
+            self.__error_handling("Control socket not alive")
+        # Moves the console log reader past the start message, as the tests expect.
+        self._console_log_reader.wait_for_start_message()
 
     def __start_syslog_ng(self, startup_timeout: float) -> None:
+        self._console_log_reader.mark_start()
+
         args = {
             "start_params": self.start_params,
             "stderr_path": self.instance_paths.get_stderr_path(),
