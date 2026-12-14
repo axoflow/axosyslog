@@ -488,12 +488,19 @@ _lookup_channel(LogProtoSplunkS2SServer *self, guint64 channel_id)
 static gboolean
 _flush_chunk_remainder(LogProtoSplunkS2SServer *self, SplunkS2SServerChannel *channel);
 
-static void
+static gboolean
 _set_channel(LogProtoSplunkS2SServer *self, const SplunkS2SParsedChannel *parsed)
 {
   SplunkS2SServerChannel *previous = _lookup_channel(self, parsed->channel_id);
   if (previous)
     _flush_chunk_remainder(self, previous);
+  else if (g_hash_table_size(self->channels) >= SPLUNK_S2S_CHANNEL_LIMIT)
+    {
+      msg_error("splunk-s2s: the forwarder opened more channels than the advertised channel_limit",
+                evt_tag_int("fd", self->super.transport_stack.fd),
+                evt_tag_int("channel_limit", SPLUNK_S2S_CHANNEL_LIMIT));
+      return FALSE;
+    }
 
   SplunkS2SServerChannel *channel = g_new0(SplunkS2SServerChannel, 1);
   channel->chunk_buf = g_string_sized_new(0);
@@ -529,6 +536,7 @@ _set_channel(LogProtoSplunkS2SServer *self, const SplunkS2SParsedChannel *parsed
   guint64 *key = g_new(guint64, 1);
   *key = parsed->channel_id;
   g_hash_table_replace(self->channels, key, channel);
+  return TRUE;
 }
 
 static void
@@ -720,7 +728,8 @@ _decode_v4(LogProtoSplunkS2SServer *self)
         goto parse_error;
       if (result != SPLUNK_S2S_PARSE_OK)
         return result;
-      _set_channel(self, &parsed);
+      if (!_set_channel(self, &parsed))
+        return SPLUNK_S2S_PARSE_ERROR;
       break;
     }
     case SPLUNK_S2S_PKT_CLOSE_CHANNEL:

@@ -824,6 +824,45 @@ Test(splunk_s2s_proto_server, metadata_values_that_do_not_fit_into_a_message_are
   log_proto_server_free(proto);
 }
 
+Test(splunk_s2s_proto_server, channels_beyond_the_advertised_limit_fail_loud)
+{
+  GString *stream = g_string_new(NULL);
+  _append_signature(stream, SPLUNK_S2S_CAPABILITIES_SIGNATURE);
+  _append_forwarder_info(stream);
+  for (guint64 channel_id = 1; channel_id <= SPLUNK_S2S_CHANNEL_LIMIT; channel_id++)
+    splunk_s2s_format_open_channel(stream, channel_id, "/corpus/a.log", "forwarder", "st");
+  splunk_s2s_format_open_channel(stream, 1, "/corpus/b.log", "forwarder", "st");
+  _append_event(stream, 1, AGGREGATED_FLAGS, 2, "on a reopened channel");
+  splunk_s2s_format_close_channel(stream, 2);
+  splunk_s2s_format_open_channel(stream, SPLUNK_S2S_CHANNEL_LIMIT + 1, "/corpus/c.log", "forwarder", "st");
+  _append_event(stream, SPLUNK_S2S_CHANNEL_LIMIT + 1, AGGREGATED_FLAGS, 3, "on a channel replacing a closed one");
+
+  GString *one_too_many = g_string_new(NULL);
+  splunk_s2s_format_open_channel(one_too_many, SPLUNK_S2S_CHANNEL_LIMIT + 2, "/corpus/d.log", "forwarder", "st");
+
+  LogTransport *transport = log_transport_mock_records_new(stream->str, (gint) stream->len,
+                                                           one_too_many->str, (gint) one_too_many->len,
+                                                           LTM_EOF);
+  LogProtoServer *proto = _server_new(transport);
+
+  FetchedMessage message;
+  _assert_fetch(proto, &message, "ForwarderInfo build=test version=10.2.2");
+  _fetched_message_clear(&message);
+  _assert_fetch(proto, &message, "on a reopened channel");
+  cr_assert(eq(str, message.source, "/corpus/b.log"));
+  _fetched_message_clear(&message);
+  _assert_fetch(proto, &message, "on a channel replacing a closed one");
+  cr_assert(eq(str, message.source, "/corpus/c.log"));
+  _fetched_message_clear(&message);
+
+  _assert_fetch_fails(proto);
+  assert_grabbed_log_contains("splunk-s2s: the forwarder opened more channels than the advertised channel_limit");
+
+  g_string_free(one_too_many, TRUE);
+  g_string_free(stream, TRUE);
+  log_proto_server_free(proto);
+}
+
 static void
 setup(void)
 {
