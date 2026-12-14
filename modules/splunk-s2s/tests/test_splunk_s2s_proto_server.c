@@ -913,6 +913,54 @@ Test(splunk_s2s_proto_server, channels_beyond_the_advertised_limit_fail_loud)
   log_proto_server_free(proto);
 }
 
+Test(splunk_s2s_proto_server, reading_pauses_while_acknowledgements_are_unsent)
+{
+  const gsize n_batch_markers = 30000;
+  const guint64 first_id = G_GUINT64_CONSTANT(1) << 56;
+
+  GString *stream = g_string_new(NULL);
+  GString *expected = _expected_hello();
+  _append_signature(stream, SPLUNK_S2S_CAPABILITIES_SIGNATURE_ACK);
+  _append_forwarder_info(stream);
+  splunk_s2s_format_open_channel(stream, 1, "/corpus/a.log", "forwarder", "st");
+  for (gsize i = 0; i < n_batch_markers; i++)
+    {
+      guint64 uncoalescable_id = first_id + 2 * i;
+      _append_event(stream, 1, SPLUNK_S2S_EVENT_FLAGS_SHORT_HEADER, uncoalescable_id, "");
+      splunk_s2s_format_ack(expected, uncoalescable_id, uncoalescable_id);
+    }
+
+  LogTransport *transport = log_transport_mock_records_new(stream->str, (gint) stream->len, LTM_EOF);
+  LogProtoServer *proto = _server_new(transport);
+
+  log_transport_mock_set_write_chunk_limit((LogTransportMock *) transport, 1);
+  for (gint i = 0; i < 1000; i++)
+    cr_assert(eq(int, _fetch_once(proto), LPS_SUCCESS), "the stream was read to its end by fetch %d", i);
+
+  log_transport_mock_set_write_chunk_limit((LogTransportMock *) transport, 0);
+  LogProtoStatus status;
+  do
+    status = _fetch_once(proto);
+  while (status == LPS_SUCCESS);
+  cr_assert(eq(int, status, LPS_EOF));
+
+  GString *written = _written_bytes(transport);
+  cr_assert(eq(sz, written->len, expected->len));
+  cr_assert(eq(mem, ((struct cr_mem)
+  {
+    .data = written->str, .size = expected->len
+  }),
+  ((struct cr_mem)
+  {
+    .data = expected->str, .size = expected->len
+  })));
+
+  g_string_free(written, TRUE);
+  g_string_free(expected, TRUE);
+  g_string_free(stream, TRUE);
+  log_proto_server_free(proto);
+}
+
 static void
 setup(void)
 {

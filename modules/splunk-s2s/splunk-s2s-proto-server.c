@@ -42,6 +42,7 @@
 #define RECEIVE_BUFFER_FLOOR (8 * 1024 * 1024)
 
 #define AUX_DATA_CAPACITY sizeof(((LogTransportAuxData *) NULL)->data)
+#define MAX_UNSENT_OUTPUT (64 * 1024)
 
 /*
  * When the forwarder requested acknowledgements (useACK), decoded event ids
@@ -161,6 +162,12 @@ static gboolean
 _out_buf_pending(LogProtoSplunkS2SServer *self)
 {
   return self->out_pos < self->out_buf->len;
+}
+
+static gboolean
+_out_buf_full(LogProtoSplunkS2SServer *self)
+{
+  return self->out_buf->len - self->out_pos > MAX_UNSENT_OUTPUT;
 }
 
 static LogProtoStatus
@@ -867,7 +874,7 @@ _consume_input(LogProtoSplunkS2SServer *self)
 {
   guchar buf[READ_CHUNK_SIZE];
 
-  for (gint i = 0; i < MAX_READS_PER_POLL; i++)
+  for (gint i = 0; i < MAX_READS_PER_POLL && !_out_buf_full(self); i++)
     {
       gssize rc = log_transport_stack_read(&self->super.transport_stack, buf, sizeof(buf), NULL);
       if (rc < 0)
@@ -1020,7 +1027,7 @@ log_proto_splunk_s2s_server_poll_prepare(LogProtoServer *s, GIOCondition *cond, 
   if (log_transport_stack_poll_prepare(&self->super.transport_stack, cond))
     return LPPA_FORCE_SCHEDULE_FETCH;
 
-  if (*cond == 0)
+  if (*cond == 0 && !_out_buf_full(self))
     *cond = G_IO_IN;
   if (_out_buf_pending(self))
     *cond |= G_IO_OUT;
