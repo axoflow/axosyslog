@@ -45,6 +45,10 @@ logger = logging.getLogger(__name__)
 
 
 class SyslogNg(object):
+    # The output of "syslog-ng --version". A session tests one binary, so each pytest worker
+    # reads it one time and not for each test.
+    _version_output: typing.Optional[str] = None
+
     def __init__(
         self,
         syslog_ng_executor: SyslogNgExecutor,
@@ -165,6 +169,15 @@ class SyslogNg(object):
         self.start(config)
 
     def _get_version_info(self, keyword: str) -> str:
+        if SyslogNg._version_output is None:
+            SyslogNg._version_output = self.__read_version_output()
+
+        for line in SyslogNg._version_output.splitlines():
+            if keyword in line:
+                return line.split(":")[1].lstrip()
+        raise Exception(f"Cannot parse '{keyword}' from 'syslog-ng --version'")
+
+    def __read_version_output(self) -> str:
         stdout_path = Path(f"syslog_ng_{self.instance_paths.get_instance_name()}_version_stdout")
         stderr_path = Path(f"syslog_ng_{self.instance_paths.get_instance_name()}_version_stderr")
 
@@ -178,12 +191,9 @@ class SyslogNg(object):
         )
         returncode = process.wait()
         if returncode != 0:
-            raise Exception(f"Cannot get syslog-ng {keyword.lower()}. Process returned with {returncode}. See {stderr_path.absolute()} for details")
+            raise Exception(f"Cannot get the syslog-ng version. Process returned with {returncode}. See {stderr_path.absolute()} for details")
 
-        for line in stdout_path.read_text().splitlines():
-            if keyword in line:
-                return line.split(":")[1].lstrip()
-        raise Exception(f"Cannot parse '{keyword}' from 'syslog-ng --version'")
+        return stdout_path.read_text()
 
     def get_config_version(self) -> str:
         return self._get_version_info("Config version:")
