@@ -768,6 +768,62 @@ Test(splunk_s2s_proto_server, eof_during_the_handshake)
   log_proto_server_free(proto);
 }
 
+Test(splunk_s2s_proto_server, metadata_values_that_do_not_fit_into_a_message_are_dropped)
+{
+  gchar *long_value = g_strnfill(sizeof(((LogTransportAuxData *) NULL)->data), 'a');
+  gchar *long_host = g_strconcat("host::", long_value, NULL);
+  SplunkS2SEventField fields[] =
+  {
+    {
+      .name = "MetaData:Host", .value_type = SPLUNK_S2S_VALUE_STR,
+      .str_value = long_host, .str_value_len = strlen(long_host)
+    },
+  };
+
+  GString *stream = g_string_new(NULL);
+  _append_signature(stream, SPLUNK_S2S_CAPABILITIES_SIGNATURE);
+  _append_forwarder_info(stream);
+  splunk_s2s_format_open_channel(stream, 1, long_value, "webserver", "st");
+  _append_event(stream, 1, AGGREGATED_FLAGS, 2, "long channel source");
+  splunk_s2s_format_event(stream, 1, AGGREGATED_FLAGS, 1700000000, 3, fields, G_N_ELEMENTS(fields),
+                          "long event host", 15);
+  splunk_s2s_format_event(stream, 1, CHUNK_FLAGS, 1700000000, 4, fields, G_N_ELEMENTS(fields),
+                          "long chunk host\n", 16);
+
+  LogTransport *transport = log_transport_mock_records_new(stream->str, (gint) stream->len, LTM_EOF);
+  LogProtoServer *proto = _server_new(transport);
+
+  FetchedMessage message;
+  start_grabbing_messages();
+  _assert_fetch(proto, &message, "ForwarderInfo build=test version=10.2.2");
+  _fetched_message_clear(&message);
+  _assert_fetch(proto, &message, "long channel source");
+  stop_grabbing_messages();
+  assert_grabbed_log_contains("splunk-s2s: dropping a metadata value that does not fit into a message");
+  cr_assert(zero(ptr, message.source));
+  cr_assert(eq(str, message.host, "webserver"));
+  cr_assert(eq(str, message.sourcetype, "st"));
+  _fetched_message_clear(&message);
+
+  _assert_fetch(proto, &message, "long event host");
+  cr_assert(zero(ptr, message.host));
+  cr_assert(zero(ptr, message.host_macro));
+  cr_assert(eq(str, message.sourcetype, "st"));
+  _fetched_message_clear(&message);
+
+  _assert_fetch(proto, &message, "long chunk host");
+  cr_assert(zero(ptr, message.host));
+  cr_assert(eq(str, message.sourcetype, "st"));
+  _fetched_message_clear(&message);
+
+  _assert_no_more_messages(proto);
+
+  g_free(long_host);
+  g_free(long_value);
+  g_string_free(stream, TRUE);
+  log_proto_server_free(proto);
+}
+
 static void
 setup(void)
 {

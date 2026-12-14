@@ -41,6 +41,8 @@
 #define MAX_PACKET_OVERHEAD (64 * 1024)
 #define RECEIVE_BUFFER_FLOOR (8 * 1024 * 1024)
 
+#define AUX_DATA_CAPACITY sizeof(((LogTransportAuxData *) NULL)->data)
+
 /*
  * When the forwarder requested acknowledgements (useACK), decoded event ids
  * are confirmed on the reverse channel, coalesced into ranges; without
@@ -189,6 +191,22 @@ _flush_out_buf(LogProtoSplunkS2SServer *self)
   return LPS_SUCCESS;
 }
 
+static gchar *
+_dup_metadata_value(const gchar *value, gsize value_len)
+{
+  if (!value_len)
+    return NULL;
+
+  if (value_len >= AUX_DATA_CAPACITY)
+    {
+      msg_warning_once("splunk-s2s: dropping a metadata value that does not fit into a message",
+                       evt_tag_long("value_len", value_len));
+      return NULL;
+    }
+
+  return g_strndup(value, value_len);
+}
+
 static gboolean
 _queue_message(LogProtoSplunkS2SServer *self, const gchar *raw, gsize raw_len, const SplunkS2SEventMeta *meta)
 {
@@ -207,14 +225,10 @@ _queue_message(LogProtoSplunkS2SServer *self, const gchar *raw, gsize raw_len, c
 
   SplunkS2SServerMessage *message = g_new0(SplunkS2SServerMessage, 1);
   message->raw = g_string_new_len(raw, raw_len);
-  if (meta->index_len)
-    message->index = g_strndup(meta->index, meta->index_len);
-  if (meta->source_len)
-    message->source = g_strndup(meta->source, meta->source_len);
-  if (meta->sourcetype_len)
-    message->sourcetype = g_strndup(meta->sourcetype, meta->sourcetype_len);
-  if (meta->host_len)
-    message->host = g_strndup(meta->host, meta->host_len);
+  message->index = _dup_metadata_value(meta->index, meta->index_len);
+  message->source = _dup_metadata_value(meta->source, meta->source_len);
+  message->sourcetype = _dup_metadata_value(meta->sourcetype, meta->sourcetype_len);
+  message->host = _dup_metadata_value(meta->host, meta->host_len);
   message->timestamp = meta->timestamp;
 
   g_queue_push_tail(&self->pending_messages, message);
@@ -498,17 +512,17 @@ _set_channel(LogProtoSplunkS2SServer *self, const SplunkS2SParsedChannel *parsed
       if (prefix_len == strlen("source::") && memcmp(header, "source::", prefix_len) == 0)
         {
           g_free(channel->source);
-          channel->source = g_strndup(value, value_len);
+          channel->source = _dup_metadata_value(value, value_len);
         }
       else if (prefix_len == strlen("host::") && memcmp(header, "host::", prefix_len) == 0)
         {
           g_free(channel->host);
-          channel->host = g_strndup(value, value_len);
+          channel->host = _dup_metadata_value(value, value_len);
         }
       else if (prefix_len == strlen("sourcetype::") && memcmp(header, "sourcetype::", prefix_len) == 0)
         {
           g_free(channel->sourcetype);
-          channel->sourcetype = g_strndup(value, value_len);
+          channel->sourcetype = _dup_metadata_value(value, value_len);
         }
     }
 
@@ -615,7 +629,7 @@ static void
 _update_string(gchar **stored, const gchar *value, gsize value_len)
 {
   g_free(*stored);
-  *stored = value_len ? g_strndup(value, value_len) : NULL;
+  *stored = _dup_metadata_value(value, value_len);
 }
 
 static gboolean
