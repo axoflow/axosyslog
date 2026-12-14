@@ -541,18 +541,28 @@ filterx_scope_new(FilterXScope *parent_scope, FilterXScopeVariableLayout *layout
 }
 
 gsize
-filterx_scope_get_frame_alloc_size(FilterXScope *parent_scope)
+filterx_scope_get_frame_alloc_size(FilterXScope *parent_scope, FilterXScopeVariableLayout *layout)
 {
-  return filterx_scope_get_alloc_size(parent_scope->layout);
+  return filterx_scope_get_alloc_size(layout ? : parent_scope->layout);
 }
 
 void
-filterx_scope_begin_frame(FilterXScope *storage, gsize storage_size, FilterXScope *parent_scope)
+filterx_scope_begin_frame(FilterXScope *storage, gsize storage_size, FilterXScope *parent_scope,
+                          FilterXScopeVariableLayout *layout)
 {
-  filterx_scope_init_instance(storage, storage_size, parent_scope, parent_scope->layout);
-  /* the same block: floating variables of @parent_scope are not stale in
-   * the frame, and the ones set in the frame stay valid once committed */
-  storage->generation = parent_scope->generation;
+  if (layout)
+    {
+      /* another block: a generation of its own, so the floating variables
+       * of @parent_scope and the frame are not visible to each other */
+      filterx_scope_init_instance(storage, storage_size, parent_scope, layout);
+    }
+  else
+    {
+      filterx_scope_init_instance(storage, storage_size, parent_scope, parent_scope->layout);
+      /* the same block: floating variables of @parent_scope are not stale in
+       * the frame, and the ones set in the frame stay valid once committed */
+      storage->generation = parent_scope->generation;
+    }
   storage->is_frame = TRUE;
   filterx_scope_mark_fork_point(parent_scope);
 }
@@ -581,13 +591,30 @@ filterx_scope_commit_frame(FilterXScope *self)
   /* the pulls below are of @parent, past the fork point we made */
   filterx_scope_unmark_fork_point(parent);
 
+  gboolean same_block = self->layout == parent->layout;
+
   for (guint32 i = 0; i < self->variables_size; i++)
     {
       FilterXVariable *variable = &self->variables[i];
 
       if (!variable->variable_type || variable->borrowed)
         continue;
-      _take_slot_in_parent(parent, &parent->variables[i], variable);
+
+      if (same_block)
+        {
+          _take_slot_in_parent(parent, &parent->variables[i], variable);
+          continue;
+        }
+
+      /* the floating variables of another block are local to it */
+      if (filterx_variable_is_floating(variable) && !filterx_variable_is_declared(variable))
+        continue;
+
+      /* the layout of a block includes the variables of the bodies it
+       * calls, see filterx_scope_variable_layout_new() */
+      gint parent_idx = filterx_scope_variable_layout_get_index(parent->layout, variable->handle);
+      g_assert(parent_idx >= 0);
+      _take_slot_in_parent(parent, &parent->variables[parent_idx], variable);
     }
 
   parent->dirty |= self->dirty;
