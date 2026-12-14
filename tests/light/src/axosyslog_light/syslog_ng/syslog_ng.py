@@ -26,7 +26,10 @@ from copy import copy
 from pathlib import Path
 from subprocess import Popen
 
+from axosyslog_light.common.blocking import default_timeout
+from axosyslog_light.common.blocking import process_timeout
 from axosyslog_light.common.blocking import wait_until_false
+from axosyslog_light.common.blocking import wait_until_false_custom
 from axosyslog_light.common.blocking import wait_until_true_custom
 from axosyslog_light.syslog_ng.console_log_reader import ConsoleLogReader
 from axosyslog_light.syslog_ng.syslog_ng_executor import SyslogNgExecutor
@@ -112,7 +115,9 @@ class SyslogNg(object):
 
             # wait for stop and check stop result
             self.__validate_crash_returncode(result["exit_code"])
-            if not wait_until_false(self.is_process_running):
+            # If syslog-ng-ctl could not send the request, the daemon has no reason to stop.
+            stop_timeout = process_timeout() if result["exit_code"] == 0 else default_timeout()
+            if not wait_until_false_custom(self.is_process_running, timeout=stop_timeout):
                 self.__error_handling("syslog-ng did not stop")
             if self.start_params.stderr and self.start_params.debug and self.start_params.verbose:
                 if not self._console_log_reader.wait_for_stop_message():
@@ -231,7 +236,7 @@ class SyslogNg(object):
                 self.__validate_crash_returncode(self._process.returncode)
                 self.__error_handling("syslog-ng is not running")
             return s._syslog_ng_ctl.is_control_socket_alive()
-        return wait_until_true_custom(is_alive, (self,), timeout=timeout)
+        return wait_until_true_custom(is_alive, (self,), timeout=process_timeout() if timeout is None else timeout)
 
     def __wait_for_start(self, startup_timeout: float) -> None:
         # wait for start and check start result

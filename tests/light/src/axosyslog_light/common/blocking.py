@@ -24,6 +24,7 @@ import os
 import time
 
 DEFAULT_TIMEOUT = 20  # seconds, before the factor is applied
+PROCESS_TIMEOUT = 120  # seconds, before the factor is applied
 POLL_FREQ = 0.050     # seconds
 
 _timeout_factor = float(os.environ.get("LIGHT_TIMEOUT_FACTOR", 1))
@@ -40,6 +41,13 @@ def get_timeout_factor():
 
 def default_timeout():
     return DEFAULT_TIMEOUT * _timeout_factor
+
+
+def process_timeout():
+    # The upper limit of an operation on a daemon that is alive: its start, reload and stop, and a
+    # syslog-ng-ctl call. These waits end when the process ends, so the limit is only for a daemon
+    # that hangs. It is generous because a start-up under load can take much longer than usual.
+    return PROCESS_TIMEOUT * _timeout_factor
 
 
 def resolve_timeout(timeout):
