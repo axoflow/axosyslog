@@ -45,6 +45,7 @@ gboolean datetime_format_json(const UnixTime *ut, GString *repr);
 gboolean filterx_datetime_format_isodate(const UnixTime *ut, GString *repr);
 
 FilterXObject *filterx_simple_function_format_isodate(FilterXExpr *s, FilterXObject *args[], gsize args_len);
+FilterXObject *filterx_simple_function_parse_tai64n(FilterXExpr *s, FilterXObject *args[], gsize args_len);
 
 void filterx_datetime_global_init(void);
 void filterx_datetime_global_deinit(void);
