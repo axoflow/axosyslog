@@ -300,12 +300,12 @@ Test(expr_atomic, discarded_direct_write_restores_the_message)
   _begin_direct_write(&f);
   log_msg_set_value_by_name(f.msg, "direct", "before", -1);
 
-  gsize size = filterx_eval_get_atomic_frame_size(context);
+  gsize size = filterx_eval_get_atomic_frame_size(context, NULL);
   FilterXScope *scope = g_alloca(size);
-  filterx_eval_begin_atomic(context, &frame, scope, size);
+  filterx_eval_begin_atomic(context, &frame, NULL, scope, size);
   _write_message_directly("after");
   cr_assert_neq(context->msg, f.msg);
-  filterx_eval_discard_atomic(context, &frame);
+  filterx_eval_discard_atomic(context, &frame, TRUE);
 
   LogMessage *msg = _end_direct_write(&f);
   cr_assert_eq(msg, f.msg);
@@ -322,9 +322,9 @@ Test(expr_atomic, committed_direct_write_keeps_the_clone)
   _begin_direct_write(&f);
   log_msg_set_value_by_name(f.msg, "direct", "before", -1);
 
-  gsize size = filterx_eval_get_atomic_frame_size(context);
+  gsize size = filterx_eval_get_atomic_frame_size(context, NULL);
   FilterXScope *scope = g_alloca(size);
-  filterx_eval_begin_atomic(context, &frame, scope, size);
+  filterx_eval_begin_atomic(context, &frame, NULL, scope, size);
   _write_message_directly("after");
   filterx_eval_commit_atomic(context, &frame);
 
@@ -343,23 +343,23 @@ Test(expr_atomic, nested_direct_writes_roll_back_to_the_outer_frame)
   _begin_direct_write(&f);
   log_msg_set_value_by_name(f.msg, "direct", "before", -1);
 
-  gsize size = filterx_eval_get_atomic_frame_size(context);
+  gsize size = filterx_eval_get_atomic_frame_size(context, NULL);
   FilterXScope *outer_scope = g_alloca(size);
-  filterx_eval_begin_atomic(context, &outer, outer_scope, size);
+  filterx_eval_begin_atomic(context, &outer, NULL, outer_scope, size);
   _write_message_directly("outer");
 
   FilterXScope *inner_scope = g_alloca(size);
-  filterx_eval_begin_atomic(context, &inner, inner_scope, size);
+  filterx_eval_begin_atomic(context, &inner, NULL, inner_scope, size);
   _write_message_directly("inner");
-  filterx_eval_discard_atomic(context, &inner);
+  filterx_eval_discard_atomic(context, &inner, TRUE);
   cr_assert_str_eq(log_msg_get_value_by_name(context->msg, "direct", NULL), "outer");
 
-  filterx_eval_begin_atomic(context, &inner, inner_scope, size);
+  filterx_eval_begin_atomic(context, &inner, NULL, inner_scope, size);
   _write_message_directly("inner");
   filterx_eval_commit_atomic(context, &inner);
   cr_assert_str_eq(log_msg_get_value_by_name(context->msg, "direct", NULL), "inner");
 
-  filterx_eval_discard_atomic(context, &outer);
+  filterx_eval_discard_atomic(context, &outer, TRUE);
 
   LogMessage *msg = _end_direct_write(&f);
   cr_assert_eq(msg, f.msg);
@@ -376,14 +376,14 @@ Test(expr_atomic, inner_commit_hands_the_message_to_the_outer_frame)
   _begin_direct_write(&f);
   log_msg_set_value_by_name(f.msg, "direct", "before", -1);
 
-  gsize size = filterx_eval_get_atomic_frame_size(context);
+  gsize size = filterx_eval_get_atomic_frame_size(context, NULL);
   FilterXScope *outer_scope = g_alloca(size);
-  filterx_eval_begin_atomic(context, &outer, outer_scope, size);
+  filterx_eval_begin_atomic(context, &outer, NULL, outer_scope, size);
   FilterXScope *inner_scope = g_alloca(size);
-  filterx_eval_begin_atomic(context, &inner, inner_scope, size);
+  filterx_eval_begin_atomic(context, &inner, NULL, inner_scope, size);
   _write_message_directly("inner");
   filterx_eval_commit_atomic(context, &inner);
-  filterx_eval_discard_atomic(context, &outer);
+  filterx_eval_discard_atomic(context, &outer, TRUE);
 
   LogMessage *msg = _end_direct_write(&f);
   cr_assert_eq(msg, f.msg);
@@ -400,9 +400,9 @@ Test(expr_atomic, nested_commits_keep_the_inner_clone)
   _begin_direct_write(&f);
   log_msg_set_value_by_name(f.msg, "direct", "before", -1);
 
-  gsize size = filterx_eval_get_atomic_frame_size(context);
+  gsize size = filterx_eval_get_atomic_frame_size(context, NULL);
   FilterXScope *outer_scope = g_alloca(size);
-  filterx_eval_begin_atomic(context, &outer, outer_scope, size);
+  filterx_eval_begin_atomic(context, &outer, NULL, outer_scope, size);
   cr_assert(filterx_scope_is_frame(outer_scope));
   cr_assert_not(filterx_scope_has_message_of_its_own(outer_scope));
   _write_message_directly("outer");
@@ -410,7 +410,7 @@ Test(expr_atomic, nested_commits_keep_the_inner_clone)
   LogMessage *outer_msg = context->msg;
 
   FilterXScope *inner_scope = g_alloca(size);
-  filterx_eval_begin_atomic(context, &inner, inner_scope, size);
+  filterx_eval_begin_atomic(context, &inner, NULL, inner_scope, size);
   cr_assert_eq(inner_scope->msg, outer_msg);
   _write_message_directly("inner");
   cr_assert_neq(context->msg, outer_msg);
@@ -459,9 +459,9 @@ Test(expr_atomic, discarded_frame_leaves_the_variable_of_an_earlier_block_alone)
   FilterXScope *owner, *block;
   _new_scopes_with_declared_variable(&owner, &block);
 
-  gsize size = filterx_scope_get_frame_alloc_size(block);
+  gsize size = filterx_scope_get_frame_alloc_size(block, NULL);
   FilterXScope *frame = g_alloca(size);
-  filterx_scope_begin_frame(frame, size, block);
+  filterx_scope_begin_frame(frame, size, block, NULL);
   cr_assert_not_null(_lookup_first(frame));
   filterx_scope_discard_frame(frame);
 
@@ -478,9 +478,9 @@ Test(expr_atomic, committed_unset_hides_the_variable_of_an_earlier_block)
   FilterXScope *owner, *block;
   _new_scopes_with_declared_variable(&owner, &block);
 
-  gsize size = filterx_scope_get_frame_alloc_size(block);
+  gsize size = filterx_scope_get_frame_alloc_size(block, NULL);
   FilterXScope *frame = g_alloca(size);
-  filterx_scope_begin_frame(frame, size, block);
+  filterx_scope_begin_frame(frame, size, block, NULL);
   filterx_scope_unset_variable(frame, _lookup_first(frame));
   filterx_scope_commit_frame(frame);
 
