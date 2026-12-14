@@ -79,6 +79,37 @@ typedef enum _FilterXVariablePullMode
   FX_VAR_PULL_BORROW,
 } FilterXVariablePullMode;
 
+/*
+ * The bitmap of the slots taken (after the slots, see
+ * filterx_scope_get_alloc_size()): the walks over the variables of a scope
+ * (clear, commit, sync) visit those only.  A scope is laid out for its whole
+ * block (and the bodies it calls), while a message, or an atomic frame,
+ * touches a few of its variables.  A bit is set where a slot is taken, on the
+ * slow paths: the lookups check the (zeroed) slots themselves.  A slot of a
+ * bit set may be unused again, e.g. its variable was moved to a child scope.
+ */
+#define SCOPE_BITMAP_WORDS(n) (((n) + 63) / 64)
+
+static inline guint64 *
+_slot_bitmap(FilterXScope *self)
+{
+  return (guint64 *) &self->variables[self->variables_size];
+}
+
+static inline void
+_mark_slot_taken(FilterXScope *self, FilterXVariable *v)
+{
+  guint32 idx = v - self->variables;
+
+  _slot_bitmap(self)[idx >> 6] |= G_GUINT64_CONSTANT(1) << (idx & 63);
+}
+
+/* the body may use continue, a break in it works like a continue */
+#define foreach_taken_slot(scope, i) \
+  for (guint32 _word = 0, _words = SCOPE_BITMAP_WORDS((scope)->variables_size); _word < _words; _word++) \
+    for (guint64 _bits = _slot_bitmap(scope)[_word]; _bits; _bits &= _bits - 1) \
+      for (guint32 i = _word * 64 + __builtin_ctzll(_bits), _once = 1; _once; _once = 0)
+
 /* the variable of @handle in @self, NULL unless its slot is in use */
 static inline FilterXVariable *
 _get_variable_in_use(FilterXScope *self, FilterXVariableHandle handle)
@@ -121,6 +152,7 @@ _pull_variable_from_parent_scope(FilterXScope *self, FilterXVariablePullMode pul
 {
   *output = *parent_variable;
   self->variables_used++;
+  _mark_slot_taken(self, output);
   if (pull_mode == FX_VAR_PULL_BORROW)
     {
       output->borrowed = TRUE;
@@ -284,6 +316,7 @@ filterx_scope_register_variable(FilterXScope *self, FilterXVariableType variable
   FilterXVariable *v = &self->variables[scope_var_idx];
   filterx_variable_init_instance(v, variable_type, handle);
   self->variables_used++;
+  _mark_slot_taken(self, v);
 
   /* the scope needs to be synced with the message if it holds a
    * message-tied variable (e.g.  $MSG) */
@@ -311,7 +344,7 @@ filterx_scope_foreach_variable_readonly(FilterXScope *self, FilterXScopeForeachF
 
   for (FilterXScope *scope = self; scope; scope = scope->parent_scope)
     {
-      for (guint32 i = 0; i < scope->variables_size; i++)
+      foreach_taken_slot(scope, i)
         {
           FilterXVariable *variable = &scope->variables[i];
 
@@ -359,7 +392,7 @@ _filterx_scope_make_nvtable_backed_variables_direct(FilterXScope *self)
        scope && filterx_scope_is_dirty(scope) && !filterx_scope_is_fork_point(scope);
        scope = scope->parent_scope)
     {
-      for (guint32 i = 0; i < scope->variables_size; i++)
+      foreach_taken_slot(scope, i)
         {
           FilterXVariable *v = &scope->variables[i];
           if (!v->variable_type || v->borrowed)
@@ -408,7 +441,7 @@ filterx_scope_sync(FilterXScope *self, LogMessage **pmsg, const LogPathOptions *
        scope && filterx_scope_is_dirty(scope) && !filterx_scope_is_fork_point(scope);
        scope = scope->parent_scope)
     {
-      for (guint32 i = 0; i < scope->variables_size; i++)
+      foreach_taken_slot(scope, i)
         {
           FilterXVariable *v = &scope->variables[i];
           if (!v->variable_type || v->borrowed)
@@ -487,7 +520,8 @@ gsize
 filterx_scope_get_alloc_size(FilterXScopeVariableLayout *layout)
 {
   guint32 variables_size = layout ? layout->num_variables : 0;
-  return sizeof(FilterXScope) + variables_size * sizeof(FilterXVariable);
+  return sizeof(FilterXScope) + variables_size * sizeof(FilterXVariable) +
+         SCOPE_BITMAP_WORDS(variables_size) * sizeof(guint64);
 }
 
 void
@@ -526,7 +560,7 @@ filterx_scope_clear(FilterXScope *self)
   if (self->msg && self->owns_msg)
     log_msg_unref(self->msg);
 
-  for (guint32 i = 0; i < self->variables_size; i++)
+  foreach_taken_slot(self, i)
     filterx_variable_clear(&self->variables[i]);
 }
 
@@ -569,11 +603,14 @@ filterx_scope_begin_frame(FilterXScope *storage, gsize storage_size, FilterXScop
 /* @self takes the slot of @handle in @parent: what an assignment in
  * @parent would do, minus the value, which @self has already */
 static void
-_take_slot_in_parent(FilterXScope *parent, FilterXVariable *parent_slot, FilterXVariable *variable)
+_take_slot_in_parent(FilterXScope *parent, gint parent_idx, FilterXVariable *variable)
 {
+  FilterXVariable *parent_slot = &parent->variables[parent_idx];
+
   if (!parent_slot->variable_type &&
       !_search_and_pull_from_parent_scopes(parent, variable->handle, parent_slot, FX_VAR_PULL_WITHOUT_VALUE))
     parent->variables_used++;
+  _mark_slot_taken(parent, parent_slot);
 
   filterx_variable_clear(parent_slot);
   *parent_slot = *variable;
@@ -592,7 +629,7 @@ filterx_scope_commit_frame(FilterXScope *self)
 
   gboolean same_block = self->layout == parent->layout;
 
-  for (guint32 i = 0; i < self->variables_size; i++)
+  foreach_taken_slot(self, i)
     {
       FilterXVariable *variable = &self->variables[i];
 
@@ -601,7 +638,7 @@ filterx_scope_commit_frame(FilterXScope *self)
 
       if (same_block)
         {
-          _take_slot_in_parent(parent, &parent->variables[i], variable);
+          _take_slot_in_parent(parent, i, variable);
           continue;
         }
 
@@ -613,7 +650,7 @@ filterx_scope_commit_frame(FilterXScope *self)
        * calls, see filterx_scope_variable_layout_new() */
       gint parent_idx = filterx_scope_variable_layout_get_index(parent->layout, variable->handle);
       g_assert(parent_idx >= 0);
-      _take_slot_in_parent(parent, &parent->variables[parent_idx], variable);
+      _take_slot_in_parent(parent, parent_idx, variable);
     }
 
   parent->dirty |= self->dirty;
@@ -688,12 +725,14 @@ _variable_needs_dup(FilterXScope *self, FilterXVariable *variable)
 }
 
 static void
-_dup_variable(FilterXScope *new_scope, FilterXVariable *target, FilterXVariable *source,
+_dup_variable(FilterXScope *new_scope, gint target_idx, FilterXVariable *source,
               FilterXScopeValueSnapshotFunc snapshot_value)
 {
   g_assert(filterx_variable_is_floating(source));
+  FilterXVariable *target = &new_scope->variables[target_idx];
   filterx_variable_init_instance(target, source->variable_type, source->handle);
   new_scope->variables_used++;
+  _mark_slot_taken(new_scope, target);
 
   FilterXObject *value = snapshot_value(source->value);
   filterx_variable_set_value(target, &value, FALSE, new_scope->generation);
@@ -728,7 +767,7 @@ _dup_ancestors(FilterXScope *self, LogMessage *msg, FilterXScopeValueSnapshotFun
 
   for (FilterXScope *scope = self->parent_scope; scope; scope = scope->parent_scope)
     {
-      for (guint32 i = 0; i < scope->variables_size; i++)
+      foreach_taken_slot(scope, i)
         {
           FilterXVariable *variable = &scope->variables[i];
 
@@ -755,7 +794,7 @@ _dup_ancestors(FilterXScope *self, LogMessage *msg, FilterXScopeValueSnapshotFun
           FilterXVariable *variable = g_ptr_array_index(variables, i);
           gint idx = filterx_scope_variable_layout_get_index(layout, variable->handle);
 
-          _dup_variable(ancestor_scope, &ancestor_scope->variables[idx], variable, snapshot_value);
+          _dup_variable(ancestor_scope, idx, variable, snapshot_value);
         }
     }
 
@@ -782,12 +821,12 @@ filterx_scope_dup(FilterXScope *self, FilterXScopeValueSnapshotFunc snapshot_val
                                                    self->layout ? self->layout->num_variables : 0);
   FilterXScope *new_scope = _new_dup_scope(_dup_ancestors(self, msg, snapshot_value), layout, msg);
 
-  for (guint32 i = 0; i < self->variables_size; i++)
+  foreach_taken_slot(self, i)
     {
       FilterXVariable *variable = &self->variables[i];
 
       if (_variable_needs_dup(self, variable))
-        _dup_variable(new_scope, &new_scope->variables[i], variable, snapshot_value);
+        _dup_variable(new_scope, i, variable, snapshot_value);
     }
 
   if (msg)
