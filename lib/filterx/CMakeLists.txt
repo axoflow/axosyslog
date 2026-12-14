@@ -47,6 +47,7 @@ set(FILTERX_HEADERS
     filterx/filterx-metrics.h
     filterx/filterx-object.h
     filterx/filterx-parser.h
+    filterx/filterx-named-body.h
     filterx/filterx-pipe.h
     filterx/filterx-private.h
     filterx/filterx-ref.h
@@ -147,6 +148,7 @@ set(FILTERX_SOURCES
     filterx/filterx-metrics.c
     filterx/filterx-object.c
     filterx/filterx-parser.c
+    filterx/filterx-named-body.c
     filterx/filterx-pipe.c
     filterx/filterx-private.c
     filterx/filterx-ref.c

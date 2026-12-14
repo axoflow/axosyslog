@@ -567,6 +567,7 @@ stmt
 	| options_stmt
 	| block_stmt
 	| plugin_stmt
+	| filterx_body_stmt
 	;
 
 expr_stmt
@@ -738,6 +739,25 @@ filterx_content
 
             $$ = log_expr_node_new_pipe(log_filterx_pipe_new(filterx_block, configuration), &@$);
 	  } _filterx_context_pop			{ $$ = $2; }
+	;
+
+/* filterx "name" { ... }; a FilterX body, called from FilterX code as name() */
+filterx_body_stmt
+        : KW_FILTERX string _filterx_context_push <ptr>{
+            FilterXExpr *filterx_block = NULL;
+            FilterXEvalContext compile_context;
+
+            filterx_eval_begin_compile(&compile_context, configuration);
+	    gboolean parse_result = cfg_parser_parse(&filterx_parser, lexer, (gpointer *) &filterx_block, NULL);
+            filterx_eval_end_compile(&compile_context);
+	    CHECK_ERROR_WITHOUT_MESSAGE(parse_result, @$);
+
+            GError *error = NULL;
+            gboolean defined = filterx_named_body_define(configuration, $2, filterx_block, &error);
+            CHECK_ERROR_GERROR(defined, @2, error, "error defining FilterX body %s", $2);
+            free($2);
+            $$ = NULL;
+	  } _filterx_context_pop
 	;
 
 parser_content

@@ -21,6 +21,7 @@
  */
 #include "filterx-config.h"
 #include "filterx/filterx-access-path.h"
+#include "filterx/filterx-named-body.h"
 #include "syslog-ng.h"
 #include "messages.h"
 #include "cfg.h"
@@ -33,6 +34,8 @@ filterx_config_free(ModuleConfig *s)
 {
   FilterXConfig *self = (FilterXConfig *) s;
 
+  /* the bodies may hold frozen objects of global_env */
+  g_hash_table_destroy(self->named_bodies);
   filterx_env_unref(self->global_env);
   module_config_free_method(s);
 }
@@ -119,6 +122,8 @@ filterx_config_new(GlobalConfig *cfg)
   self->super.deinit = filterx_config_deinit;
   self->super.free_fn = filterx_config_free;
   self->global_env = filterx_env_new();
+  self->named_bodies = g_hash_table_new_full(g_str_hash, g_str_equal, NULL,
+                                             (GDestroyNotify) filterx_named_body_unref);
   self->enable_jit = -1;
   return self;
 }

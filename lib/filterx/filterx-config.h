@@ -39,6 +39,8 @@ typedef struct _FilterXConfig
   /* config related objects, e.g. frozen string literals, etc: a context
    * snapshot can keep them alive past the configuration */
   FilterXEnvironment *global_env;
+  /* name -> FilterXNamedBody, the filterx "name" { ... }; definitions */
+  GHashTable *named_bodies;
 } FilterXConfig;
 
 FilterXConfig *filterx_config_get(GlobalConfig *cfg);
