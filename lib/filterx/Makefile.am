@@ -52,6 +52,7 @@ filterxinclude_HEADERS = 			\
 	lib/filterx/filterx-type-inference.h \
 	lib/filterx/filterx-type-inference-private.h \
 	lib/filterx/filterx-parser.h \
+	lib/filterx/filterx-named-body.h \
 	lib/filterx/filterx-pipe.h \
 	lib/filterx/filterx-private.h \
 	lib/filterx/filterx-ref.h \
@@ -154,6 +155,7 @@ lib_filterx_libfilterx_la_SOURCES = \
 	lib/filterx/filterx-metrics.c \
 	lib/filterx/filterx-object.c \
 	lib/filterx/filterx-parser.c \
+	lib/filterx/filterx-named-body.c \
 	lib/filterx/filterx-pipe.c \
 	lib/filterx/filterx-plist.c \
 	lib/filterx/filterx-private.c \
