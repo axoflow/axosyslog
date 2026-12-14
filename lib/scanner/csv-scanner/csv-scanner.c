@@ -333,6 +333,12 @@ _parse_characters_with_quotation(CSVScanner *self, const gchar **src, const gcha
             case 'a':
               ch = '\a';
               break;
+            case 'b':
+              ch = '\b';
+              break;
+            case 'f':
+              ch = '\f';
+              break;
             case 'n':
               ch = '\n';
               break;

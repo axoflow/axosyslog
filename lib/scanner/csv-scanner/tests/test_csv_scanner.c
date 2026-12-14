@@ -444,7 +444,7 @@ Test(csv_scanner, escape_backslash_sequences)
   _default_options_with_flags(CSV_SCANNER_STRIP_WHITESPACE);
 
   csv_scanner_options_set_dialect(&options, CSV_SCANNER_ESCAPE_BACKSLASH_WITH_SEQUENCES);
-  csv_scanner_init(&scanner, &options, "foo,\"\\\"\\a\\t\\v\\r\\n\\\"\"", -1);
+  csv_scanner_init(&scanner, &options, "foo,\"\\\"\\a\\b\\f\\t\\v\\r\\n\\\"\"", -1);
   csv_scanner_set_expected_columns(&scanner, 2);
 
   cr_expect(_column_index_equals(0));
@@ -456,7 +456,7 @@ Test(csv_scanner, escape_backslash_sequences)
 
   cr_expect(_scan_next());
   cr_expect(_column_index_equals(1));
-  cr_expect(_column_equals(1, "\"\a\t\v\r\n\""));
+  cr_expect(_column_equals(1, "\"\a\b\f\t\v\r\n\""));
   cr_expect(not(_scan_complete()));
 
   /* go past the last column */
