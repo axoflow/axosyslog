@@ -120,6 +120,10 @@ typedef struct _LogProtoSplunkS2SServer
   SplunkS2SServerMessage *current_message;
   gboolean decode_pending;
 
+  SplunkS2SServerChannel *split_channel;
+  gsize split_pos;
+  gsize split_end;
+
   /* run of contiguous event ids waiting to be acknowledged */
   gboolean ack_run_active;
   guint64 ack_lo;
@@ -600,33 +604,45 @@ _chunk_meta(const SplunkS2SServerChannel *channel, SplunkS2SEventMeta *meta)
 /* split the reassembled chunk on line breaks the way an indexer's line
  * breaker would */
 static gboolean
-_split_chunk_lines(LogProtoSplunkS2SServer *self, SplunkS2SServerChannel *channel)
+_split_next_chunk_line(LogProtoSplunkS2SServer *self)
 {
-  GString *chunk = channel->chunk_buf;
-  SplunkS2SEventMeta meta;
-  gsize start = 0;
+  SplunkS2SServerChannel *channel = self->split_channel;
+  GString *remainder = channel->chunk_buf;
+  const gchar *line = self->in_buf->str + self->split_pos;
+  gsize line_len = self->split_end - self->split_pos;
+  const gchar *line_end = memchr(line, '\n', line_len);
 
-  _chunk_meta(channel, &meta);
-
-  while (start < chunk->len)
+  if (!line_end)
     {
-      const gchar *line_end = memchr(chunk->str + start, '\n', chunk->len - start);
-      if (!line_end)
-        break;
-
-      gsize line_len = line_end - (chunk->str + start);
-      if (line_len && chunk->str[start + line_len - 1] == '\r')
-        line_len--;
-
-      if (line_len && !_queue_message(self, chunk->str + start, line_len, &meta))
-        return FALSE;
-
-      start = (line_end - chunk->str) + 1;
+      g_string_append_len(remainder, line, line_len);
+      self->split_channel = NULL;
+      return TRUE;
     }
 
-  if (start)
-    g_string_erase(chunk, 0, start);
-  return TRUE;
+  line_len = line_end - line;
+  self->split_pos += line_len + 1;
+
+  if (remainder->len)
+    {
+      g_string_append_len(remainder, line, line_len);
+      line = remainder->str;
+      line_len = remainder->len;
+    }
+
+  if (line_len && line[line_len - 1] == '\r')
+    line_len--;
+
+  gboolean result = TRUE;
+  if (line_len)
+    {
+      SplunkS2SEventMeta meta;
+
+      _chunk_meta(channel, &meta);
+      result = _queue_message(self, line, line_len, &meta);
+    }
+
+  g_string_truncate(remainder, 0);
+  return result;
 }
 
 static gboolean
@@ -660,8 +676,10 @@ _process_chunk(LogProtoSplunkS2SServer *self, SplunkS2SServerChannel *channel,
   _update_string(&channel->chunk_host, meta->host, meta->host_len);
   channel->chunk_timestamp = meta->timestamp;
 
-  g_string_append_len(channel->chunk_buf, event->raw, event->raw_len);
-  return _split_chunk_lines(self, channel);
+  self->split_channel = channel;
+  self->split_pos = event->raw - self->in_buf->str;
+  self->split_end = self->split_pos + event->raw_len;
+  return TRUE;
 }
 
 static gboolean
@@ -807,6 +825,13 @@ _decode_available(LogProtoSplunkS2SServer *self)
   while (g_queue_get_length(&self->pending_messages) < MAX_QUEUED_MESSAGES)
     {
       SplunkS2SParseResult result;
+
+      if (self->split_channel)
+        {
+          if (!_split_next_chunk_line(self))
+            return LPS_ERROR;
+          continue;
+        }
 
       switch (self->phase)
         {

@@ -999,6 +999,48 @@ Test(splunk_s2s_proto_server, events_are_delivered_before_the_rest_of_the_read_i
   log_proto_server_free(proto);
 }
 
+Test(splunk_s2s_proto_server, lines_of_a_raw_chunk_precede_the_packets_that_follow_it)
+{
+  const gint n_lines = 500;
+
+  GString *chunk = g_string_new("\n\r\n");
+  for (gint i = 0; i < n_lines; i++)
+    g_string_append_printf(chunk, "line %d\n\n", i);
+  g_string_append(chunk, "tail");
+
+  GString *stream = g_string_new(NULL);
+  _append_signature(stream, SPLUNK_S2S_CAPABILITIES_SIGNATURE);
+  _append_forwarder_info(stream);
+  splunk_s2s_format_open_channel(stream, 1, "/corpus/a.log", "forwarder", "st");
+  _append_event(stream, 1, CHUNK_FLAGS, 2, chunk->str);
+  _append_event(stream, 1, AGGREGATED_FLAGS, 3, "aggregated");
+  splunk_s2s_format_close_channel(stream, 1);
+
+  LogTransport *transport = log_transport_mock_records_new(stream->str, (gint) stream->len, LTM_EOF);
+  LogProtoServer *proto = _server_new(transport);
+
+  FetchedMessage message;
+  _assert_fetch(proto, &message, "ForwarderInfo build=test version=10.2.2");
+  _fetched_message_clear(&message);
+  for (gint i = 0; i < n_lines; i++)
+    {
+      gchar *line = g_strdup_printf("line %d", i);
+      _assert_fetch(proto, &message, line);
+      cr_assert(eq(str, message.source, "/corpus/a.log"));
+      _fetched_message_clear(&message);
+      g_free(line);
+    }
+  _assert_fetch(proto, &message, "aggregated");
+  _fetched_message_clear(&message);
+  _assert_fetch(proto, &message, "tail");
+  _fetched_message_clear(&message);
+  _assert_no_more_messages(proto);
+
+  g_string_free(stream, TRUE);
+  g_string_free(chunk, TRUE);
+  log_proto_server_free(proto);
+}
+
 static void
 setup(void)
 {
