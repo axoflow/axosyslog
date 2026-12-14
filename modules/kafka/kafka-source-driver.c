@@ -1855,6 +1855,7 @@ static gboolean
 kafka_sd_init(LogPipe *s)
 {
   KafkaSourceDriver *self = (KafkaSourceDriver *)s;
+  GlobalConfig *cfg = log_pipe_get_config(s);
 
   if (self->options.requested_topics == NULL)
     {
@@ -1883,6 +1884,9 @@ kafka_sd_init(LogPipe *s)
    */
   _apply_options(self);
   _decide_strategy(self);
+
+  if (self->options.log_msg_size == -1)
+    self->options.log_msg_size = cfg->log_msg_size;
 
   g_mutex_init(&self->partition_assignement_mutex);
   _alloc_msg_queues(self);
@@ -2126,6 +2130,32 @@ void kafka_sd_set_store_kafka_metadata(LogDriver *s, gboolean new_value)
 }
 
 void
+kafka_sd_set_log_msg_size(LogDriver *s, gint log_msg_size)
+{
+  KafkaSourceDriver *self = (KafkaSourceDriver *)s;
+  self->options.log_msg_size = log_msg_size;
+}
+
+/* A Kafka record is a complete message, so there is no framing to resync
+ * after an oversized one, and dropping it would leave a hole in the offsets
+ * the ack and offset trackers wait for: trim it to log-msg-size() instead. */
+LogMessage *
+kafka_sd_parse_payload(KafkaSourceDriver *self, const guchar *payload, gsize length)
+{
+  gsize max_length = (gsize) self->options.log_msg_size;
+
+  if (G_UNLIKELY(length > max_length))
+    {
+      msg_debug("kafka: incoming message larger than log-msg-size(), trimming",
+                evt_tag_int("log_msg_size", self->options.log_msg_size),
+                evt_tag_long("message_size", length),
+                evt_tag_str("driver", self->super.super.super.id));
+      length = max_length;
+    }
+  return msg_format_parse(self->options.format_options, payload, length);
+}
+
+void
 kafka_sd_options_defaults(KafkaSourceOptions *self,
                           LogThreadedSourceWorkerOptions *worker_options)
 {
@@ -2146,6 +2176,7 @@ kafka_sd_options_defaults(KafkaSourceOptions *self,
   self->disable_bookmarks = FALSE;
   self->persist_store = KSPS_LOCAL;
   self->store_kafka_metadata = TRUE;
+  self->log_msg_size = -1;
   self->separated_worker_queues = FALSE;
   self->fetch_queue_full_delay = 1000; /* fetch_queue_full_delay milliseconds = 1 second */
   self->fetch_delay = 0; /* no delay between messages, processors wait on their queue when it is empty */
