@@ -67,6 +67,7 @@ typedef struct _SplunkS2SServerChannel
 
   /* reassembly of raw chunks and the metadata their lines inherit */
   GString *chunk_buf;
+  gboolean chunk_line_trimmed;
   gchar *chunk_index;
   gchar *chunk_source;
   gchar *chunk_sourcetype;
@@ -601,6 +602,37 @@ _chunk_meta(const SplunkS2SServerChannel *channel, SplunkS2SEventMeta *meta)
   meta->timestamp = channel->chunk_timestamp;
 }
 
+static gsize
+_oversized_chunk_line_len(LogProtoSplunkS2SServer *self)
+{
+  gsize max_line_len = (gsize) self->super.options->max_msg_size + strlen("\r");
+
+  return max_line_len + 1;
+}
+
+static void
+_append_chunk_remainder(LogProtoSplunkS2SServer *self, GString *remainder, const gchar *data, gsize data_len)
+{
+  g_string_append_len(remainder, data, MIN(data_len, _oversized_chunk_line_len(self) - remainder->len));
+}
+
+static gboolean
+_buffer_unterminated_chunk_line(LogProtoSplunkS2SServer *self, SplunkS2SServerChannel *channel,
+                                const gchar *line, gsize line_len)
+{
+  GString *remainder = channel->chunk_buf;
+
+  if (channel->chunk_line_trimmed)
+    return TRUE;
+
+  _append_chunk_remainder(self, remainder, line, line_len);
+  if (remainder->len < _oversized_chunk_line_len(self))
+    return TRUE;
+
+  channel->chunk_line_trimmed = TRUE;
+  return _flush_chunk_remainder(self, channel);
+}
+
 /* split the reassembled chunk on line breaks the way an indexer's line
  * breaker would */
 static gboolean
@@ -614,17 +646,22 @@ _split_next_chunk_line(LogProtoSplunkS2SServer *self)
 
   if (!line_end)
     {
-      g_string_append_len(remainder, line, line_len);
       self->split_channel = NULL;
-      return TRUE;
+      return _buffer_unterminated_chunk_line(self, channel, line, line_len);
     }
 
   line_len = line_end - line;
   self->split_pos += line_len + 1;
 
+  if (channel->chunk_line_trimmed)
+    {
+      channel->chunk_line_trimmed = FALSE;
+      return TRUE;
+    }
+
   if (remainder->len)
     {
-      g_string_append_len(remainder, line, line_len);
+      _append_chunk_remainder(self, remainder, line, line_len);
       line = remainder->str;
       line_len = remainder->len;
     }

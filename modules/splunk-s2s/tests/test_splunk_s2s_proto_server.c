@@ -1041,6 +1041,128 @@ Test(splunk_s2s_proto_server, lines_of_a_raw_chunk_precede_the_packets_that_foll
   log_proto_server_free(proto);
 }
 
+#define LINE_OF_LOG_MSG_SIZE "0123456789012345678901234567890123456789012345678901234567890123"
+
+static void
+_append_unterminated_chunk_line_twice_the_log_msg_size(GString *stream)
+{
+  _append_event(stream, 1, CHUNK_FLAGS, 2, LINE_OF_LOG_MSG_SIZE);
+  _append_event(stream, 1, CHUNK_FLAGS, 3, LINE_OF_LOG_MSG_SIZE);
+}
+
+Test(splunk_s2s_proto_server, oversized_chunk_line_fails_loud_before_it_ends)
+{
+  proto_server_options.max_msg_size = strlen(LINE_OF_LOG_MSG_SIZE);
+
+  GString *stream = g_string_new(NULL);
+  _append_signature(stream, SPLUNK_S2S_CAPABILITIES_SIGNATURE);
+  _append_forwarder_info(stream);
+  splunk_s2s_format_open_channel(stream, 1, "/corpus/a.log", "forwarder", "st");
+  GString *events = g_string_new(NULL);
+  _append_unterminated_chunk_line_twice_the_log_msg_size(events);
+  _append_event(events, 1, AGGREGATED_FLAGS, 4, "aggregated");
+
+  LogTransport *transport = log_transport_mock_records_new(stream->str, (gint) stream->len,
+                                                           events->str, (gint) events->len, LTM_EOF);
+  LogProtoServer *proto = _server_new(transport);
+
+  FetchedMessage message;
+  _assert_fetch(proto, &message, "ForwarderInfo build=test version=10.2.2");
+  _fetched_message_clear(&message);
+  _assert_fetch_fails(proto);
+  assert_grabbed_log_contains("splunk-s2s: incoming event larger than log-msg-size()");
+
+  g_string_free(events, TRUE);
+  g_string_free(stream, TRUE);
+  log_proto_server_free(proto);
+}
+
+Test(splunk_s2s_proto_server, oversized_chunk_line_is_trimmed_before_it_ends_when_configured)
+{
+  proto_server_options.max_msg_size = strlen(LINE_OF_LOG_MSG_SIZE);
+  proto_server_options.trim_large_messages = TRUE;
+
+  GString *stream = g_string_new(NULL);
+  _append_signature(stream, SPLUNK_S2S_CAPABILITIES_SIGNATURE);
+  _append_forwarder_info(stream);
+  splunk_s2s_format_open_channel(stream, 1, "/corpus/a.log", "forwarder", "st");
+  _append_unterminated_chunk_line_twice_the_log_msg_size(stream);
+  _append_event(stream, 1, AGGREGATED_FLAGS, 4, "aggregated");
+  _append_event(stream, 1, CHUNK_FLAGS, 5, "still the oversized line");
+  _append_event(stream, 1, CHUNK_FLAGS, 6, "\r\nnext\r\n");
+
+  LogTransport *transport = log_transport_mock_records_new(stream->str, (gint) stream->len, LTM_EOF);
+  LogProtoServer *proto = _server_new(transport);
+
+  FetchedMessage message;
+  _assert_fetch(proto, &message, "ForwarderInfo build=test version=10.2.2");
+  _fetched_message_clear(&message);
+  _assert_fetch(proto, &message, LINE_OF_LOG_MSG_SIZE);
+  _fetched_message_clear(&message);
+  _assert_fetch(proto, &message, "aggregated");
+  _fetched_message_clear(&message);
+  _assert_fetch(proto, &message, "next");
+  _fetched_message_clear(&message);
+  _assert_no_more_messages(proto);
+
+  g_string_free(stream, TRUE);
+  log_proto_server_free(proto);
+}
+
+Test(splunk_s2s_proto_server, trimmed_chunk_line_that_never_ends_is_delivered_once)
+{
+  proto_server_options.max_msg_size = strlen(LINE_OF_LOG_MSG_SIZE);
+  proto_server_options.trim_large_messages = TRUE;
+
+  GString *stream = g_string_new(NULL);
+  _append_signature(stream, SPLUNK_S2S_CAPABILITIES_SIGNATURE);
+  _append_forwarder_info(stream);
+  splunk_s2s_format_open_channel(stream, 1, "/corpus/a.log", "forwarder", "st");
+  _append_unterminated_chunk_line_twice_the_log_msg_size(stream);
+  _append_event(stream, 1, CHUNK_FLAGS, 4, "still the oversized line");
+  splunk_s2s_format_close_channel(stream, 1);
+
+  LogTransport *transport = log_transport_mock_records_new(stream->str, (gint) stream->len, LTM_EOF);
+  LogProtoServer *proto = _server_new(transport);
+
+  FetchedMessage message;
+  _assert_fetch(proto, &message, "ForwarderInfo build=test version=10.2.2");
+  _fetched_message_clear(&message);
+  _assert_fetch(proto, &message, LINE_OF_LOG_MSG_SIZE);
+  _fetched_message_clear(&message);
+  _assert_no_more_messages(proto);
+
+  g_string_free(stream, TRUE);
+  log_proto_server_free(proto);
+}
+
+Test(splunk_s2s_proto_server, chunk_line_of_log_msg_size_may_end_in_a_crlf_split_across_chunks)
+{
+  proto_server_options.max_msg_size = strlen(LINE_OF_LOG_MSG_SIZE);
+
+  GString *stream = g_string_new(NULL);
+  _append_signature(stream, SPLUNK_S2S_CAPABILITIES_SIGNATURE);
+  _append_forwarder_info(stream);
+  splunk_s2s_format_open_channel(stream, 1, "/corpus/a.log", "forwarder", "st");
+  _append_event(stream, 1, CHUNK_FLAGS, 2, LINE_OF_LOG_MSG_SIZE "\r");
+  _append_event(stream, 1, CHUNK_FLAGS, 3, "\nnext\n");
+
+  LogTransport *transport = log_transport_mock_records_new(stream->str, (gint) stream->len, LTM_EOF);
+  LogProtoServer *proto = _server_new(transport);
+
+  FetchedMessage message;
+  _assert_fetch(proto, &message, "ForwarderInfo build=test version=10.2.2");
+  _fetched_message_clear(&message);
+  _assert_fetch(proto, &message, LINE_OF_LOG_MSG_SIZE);
+  _fetched_message_clear(&message);
+  _assert_fetch(proto, &message, "next");
+  _fetched_message_clear(&message);
+  _assert_no_more_messages(proto);
+
+  g_string_free(stream, TRUE);
+  log_proto_server_free(proto);
+}
+
 static void
 setup(void)
 {
