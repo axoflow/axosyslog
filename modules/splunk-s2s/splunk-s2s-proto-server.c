@@ -108,6 +108,7 @@ typedef struct _LogProtoSplunkS2SServer
 
   GString *out_buf;
   gsize out_pos;
+  gboolean polled_for_output_only;
 
   gboolean signature_seen;
   gboolean ack_requested;
@@ -979,6 +980,12 @@ log_proto_splunk_s2s_server_fetch(LogProtoServer *s, const guchar **msg, gsize *
         return _broken(self, LPS_ERROR);
     }
 
+  if (self->polled_for_output_only)
+    {
+      self->polled_for_output_only = FALSE;
+      return LPS_SUCCESS;
+    }
+
   SplunkS2SServerMessage *message = g_queue_pop_head(&self->pending_messages);
   if (message)
     {
@@ -1005,6 +1012,7 @@ log_proto_splunk_s2s_server_poll_prepare(LogProtoServer *s, GIOCondition *cond, 
   LogProtoSplunkS2SServer *self = (LogProtoSplunkS2SServer *) s;
 
   *cond = 0;
+  self->polled_for_output_only = FALSE;
 
   if (!g_queue_is_empty(&self->pending_messages))
     return LPPA_FORCE_SCHEDULE_FETCH;
@@ -1016,6 +1024,9 @@ log_proto_splunk_s2s_server_poll_prepare(LogProtoServer *s, GIOCondition *cond, 
     *cond = G_IO_IN;
   if (_out_buf_pending(self))
     *cond |= G_IO_OUT;
+
+  /* the fetch() after a write-only poll must not return a message */
+  self->polled_for_output_only = *cond == G_IO_OUT;
 
   return LPPA_POLL_IO;
 }

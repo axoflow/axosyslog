@@ -179,6 +179,21 @@ _fetch(LogProtoServer *proto, FetchedMessage *message)
   return status;
 }
 
+static LogProtoStatus
+_fetch_once(LogProtoServer *proto)
+{
+  Bookmark bookmark;
+  LogTransportAuxData aux;
+  gboolean may_read = TRUE;
+  const guchar *msg = NULL;
+  gsize msg_len = 0;
+
+  log_transport_aux_data_init(&aux);
+  LogProtoStatus status = log_proto_server_fetch(proto, &msg, &msg_len, &may_read, &aux, &bookmark);
+  log_transport_aux_data_destroy(&aux);
+  return status;
+}
+
 static void
 _assert_fetch(LogProtoServer *proto, FetchedMessage *message, const gchar *expected_raw)
 {
@@ -765,6 +780,41 @@ Test(splunk_s2s_proto_server, eof_during_the_handshake)
   _assert_no_more_messages(proto);
 
   g_string_free(stream, TRUE);
+  log_proto_server_free(proto);
+}
+
+Test(splunk_s2s_proto_server, fetch_after_a_write_only_poll_returns_no_message)
+{
+  GString *handshake = g_string_new(NULL);
+  _append_signature(handshake, SPLUNK_S2S_CAPABILITIES_SIGNATURE);
+  _append_forwarder_info(handshake);
+  splunk_s2s_format_open_channel(handshake, 1, "/corpus/a.log", "forwarder", "st");
+  GString *event = g_string_new(NULL);
+  _append_event(event, 1, AGGREGATED_FLAGS, 2, "event");
+
+  LogTransport *transport = log_transport_mock_records_new(handshake->str, (gint) handshake->len,
+                                                           event->str, (gint) event->len, LTM_EOF);
+  LogProtoServer *proto = _server_new(transport);
+
+  FetchedMessage message;
+  _assert_fetch(proto, &message, "ForwarderInfo build=test version=10.2.2");
+  _fetched_message_clear(&message);
+
+  /* a TLS write that waits for the socket */
+  transport->cond = LTIO_WRITE_WANTS_WRITE;
+  GIOCondition cond = 0;
+  gint timeout = -1;
+  cr_assert(eq(int, log_proto_server_poll_prepare(proto, &cond, &timeout), LPPA_POLL_IO));
+  cr_assert(eq(int, cond, G_IO_OUT));
+  cr_assert(eq(int, _fetch_once(proto), LPS_SUCCESS));
+  transport->cond = LTIO_NOTHING;
+
+  _assert_fetch(proto, &message, "event");
+  _fetched_message_clear(&message);
+  _assert_no_more_messages(proto);
+
+  g_string_free(event, TRUE);
+  g_string_free(handshake, TRUE);
   log_proto_server_free(proto);
 }
 
