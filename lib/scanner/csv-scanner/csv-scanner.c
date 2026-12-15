@@ -26,6 +26,7 @@
 #include "scratch-buffers.h"
 #include "messages.h"
 #include "compat/string.h"
+#include "swar.h"
 
 /************************************************************************
  * CSVScannerOptions
@@ -284,13 +285,41 @@ _decode_xbyte(gchar xdigit1, gchar xdigit2)
   return (nibble_hi << 4) + nibble_lo;
 }
 
+/*
+ * the first backslash or quote character in src, or the end of the input
+ *
+ * Not inlined: gcc would set up the SWAR constants and registers before the loop over the characters of every
+ * value, quoted or not.
+ */
+static G_GNUC_NO_INLINE const gchar *
+_find_backslash_or_quote(const gchar *src, gsize left, gchar quote_char)
+{
+  const guint64 backslash = swar_broadcast('\\');
+  const guint64 quote = swar_broadcast(quote_char);
+  const gchar *p = src;
+
+  for (; left >= sizeof(guint64); p += sizeof(guint64), left -= sizeof(guint64))
+    {
+      guint64 word = swar_load(p);
+      guint64 hits = swar_equal_bytes(word, backslash) | swar_equal_bytes(word, quote);
+
+      if (hits)
+        return p + swar_first_byte(hits);
+    }
+
+  for (; left > 0; p++, left--)
+    {
+      if (*p == '\\' || *p == quote_char)
+        return p;
+    }
+  return p;
+}
+
 static void
 _parse_characters_with_quotation(CSVScanner *self, const gchar **src, const gchar *end, gboolean *nonliteral_input)
 {
   const gchar *p = *src;
-  const gchar *backslash = _find_char(p, end - p, '\\');
-  const gchar *quote = _find_char(p, end - p, self->current_quote);
-  const gchar *nexthop = MIN(backslash, quote);
+  const gchar *nexthop = _find_backslash_or_quote(p, end - p, self->current_quote);
   gchar ch;
 
   if (nexthop > p)

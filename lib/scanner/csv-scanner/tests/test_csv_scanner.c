@@ -788,6 +788,84 @@ Test(csv_scanner, embedded_nul_ends_the_input)
   csv_scanner_deinit(&scanner);
 }
 
+typedef struct _QuotedEscape
+{
+  CSVScannerDialect dialect;
+  gchar quote;
+  const gchar *escaped;
+  const gchar *unescaped;
+} QuotedEscape;
+
+/* the scan of quoted values looks at 8 bytes at a time: an escape must be found at any offset */
+Test(csv_scanner, quoted_escape_at_every_position)
+{
+  const QuotedEscape cases[] =
+  {
+    { CSV_SCANNER_ESCAPE_BACKSLASH, '"', "\\\"", "\"" },
+    { CSV_SCANNER_ESCAPE_BACKSLASH, '\'', "\\'", "'" },
+    { CSV_SCANNER_ESCAPE_BACKSLASH, '\'', "\"", "\"" },
+    { CSV_SCANNER_ESCAPE_BACKSLASH_WITH_SEQUENCES, '"', "\\n", "\n" },
+    { CSV_SCANNER_ESCAPE_DOUBLE_CHAR, '"', "\"\"", "\"" },
+    { CSV_SCANNER_ESCAPE_DOUBLE_CHAR, '\'', "''", "'" },
+    { CSV_SCANNER_ESCAPE_DOUBLE_CHAR, '"', "\\", "\\" },
+    { CSV_SCANNER_ESCAPE_NONE, '"', "\\", "\\" },
+  };
+  const gchar filler[] = "abcdefghijklmnopqrstuvwx";
+
+  for (gsize i = 0; i < G_N_ELEMENTS(cases); i++)
+    {
+      const QuotedEscape *c = &cases[i];
+
+      for (gsize pos = 0; pos <= sizeof(filler) - 1; pos++)
+        {
+          gchar *input = g_strdup_printf("%c%.*s%s%s%c,tail", c->quote, (gint) pos, filler, c->escaped, filler + pos,
+                                         c->quote);
+          gchar *expected = g_strdup_printf("%.*s%s%s", (gint) pos, filler, c->unescaped, filler + pos);
+
+          _default_options();
+          csv_scanner_options_set_dialect(&options, c->dialect);
+          csv_scanner_init(&scanner, &options, input, -1);
+          csv_scanner_set_expected_columns(&scanner, 2);
+
+          cr_assert(_scan_next(), "case #%" G_GSIZE_FORMAT " at position %" G_GSIZE_FORMAT, i, pos);
+          cr_assert(_column_equals(0, expected), "case #%" G_GSIZE_FORMAT " at position %" G_GSIZE_FORMAT
+                    ", got %s", i, pos, csv_scanner_get_current_value(&scanner));
+          cr_assert(_scan_next());
+          cr_assert(_column_equals(1, "tail"));
+
+          csv_scanner_deinit(&scanner);
+          g_free(expected);
+          g_free(input);
+        }
+    }
+}
+
+Test(csv_scanner, many_quoted_values)
+{
+  GString *input = g_string_new(NULL);
+  const gint columns = 100;
+
+  for (gint i = 0; i < columns; i++)
+    g_string_append_printf(input, "%s\"value with \"\"quotes\"\" number %d\"", i ? "," : "", i);
+
+  csv_scanner_init(&scanner, _default_options(), input->str, input->len);
+  csv_scanner_set_expected_columns(&scanner, columns);
+
+  for (gint i = 0; i < columns; i++)
+    {
+      gchar *expected = g_strdup_printf("value with \"quotes\" number %d", i);
+
+      cr_assert(_scan_next());
+      cr_assert(_column_equals(i, expected), "column %d: %s", i, csv_scanner_get_current_value(&scanner));
+      g_free(expected);
+    }
+  cr_assert(not(_scan_next()));
+  cr_assert(_scan_complete());
+
+  csv_scanner_deinit(&scanner);
+  g_string_free(input, TRUE);
+}
+
 static void
 setup(void)
 {
