@@ -254,8 +254,6 @@ _eval_parse_csv(FilterXExpr *s)
    * we do unconditionally, just below.  This is not a great solution, but I
    * am fixing that another time.  */
 
-  /* make sure input is zero terminated */
-  APPEND_ZERO(input, input, input_len);
   result = _run_parsing(self, input_obj, input, input_len, columns, string_delimiters);
 
 exit:
