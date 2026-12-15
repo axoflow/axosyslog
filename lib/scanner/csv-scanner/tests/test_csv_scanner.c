@@ -672,6 +672,122 @@ Test(csv_scanner, escaped_unquoted_default_comma_backslash_outside_of_the_value)
   csv_scanner_deinit(&scanner);
 }
 
+static gchar *unterminated_input;
+
+/* scans a copy of the first input_len bytes of input, without a NUL after them */
+static void
+_init_unterminated(CSVScannerOptions *o, const gchar *input, gsize input_len)
+{
+  g_free(unterminated_input);
+  unterminated_input = g_malloc(input_len);
+  memcpy(unterminated_input, input, input_len);
+  csv_scanner_init(&scanner, o, unterminated_input, input_len);
+}
+
+Test(csv_scanner, input_length_ends_the_last_value)
+{
+  _init_unterminated(_default_options(), "a,b,cd", 5);
+  csv_scanner_set_expected_columns(&scanner, 3);
+
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(0, "a"));
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(1, "b"));
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(2, "c"));
+  cr_expect(not(_scan_next()));
+  cr_expect(_scan_complete());
+  csv_scanner_deinit(&scanner);
+}
+
+Test(csv_scanner, input_length_ends_the_greedy_column)
+{
+  _init_unterminated(_default_options_with_flags(CSV_SCANNER_GREEDY), "a,bcd", 4);
+  csv_scanner_set_expected_columns(&scanner, 2);
+
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(0, "a"));
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(1, "bc"));
+  csv_scanner_deinit(&scanner);
+}
+
+Test(csv_scanner, input_length_ends_a_quoted_value)
+{
+  _init_unterminated(_default_options(), "\"abc\",x", 3);
+  csv_scanner_set_expected_columns(&scanner, 1);
+
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(0, "ab"));
+  csv_scanner_deinit(&scanner);
+}
+
+Test(csv_scanner, closing_quote_at_the_end_of_the_input)
+{
+  _init_unterminated(_default_options(), "\"ab\"", 4);
+  csv_scanner_set_expected_columns(&scanner, 1);
+
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(0, "ab"));
+  cr_expect(not(_scan_next()));
+  cr_expect(_scan_complete());
+  csv_scanner_deinit(&scanner);
+}
+
+Test(csv_scanner, input_length_ends_an_x_sequence)
+{
+  _default_options();
+  csv_scanner_options_set_dialect(&options, CSV_SCANNER_ESCAPE_BACKSLASH_WITH_SEQUENCES);
+  _init_unterminated(&options, "\"\\x41\"", 4);
+  csv_scanner_set_expected_columns(&scanner, 1);
+
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(0, "x4"));
+  csv_scanner_deinit(&scanner);
+}
+
+Test(csv_scanner, string_delimiter_past_the_input_length_does_not_match)
+{
+  _default_options();
+  csv_scanner_options_set_string_delimiters(&options, g_list_append(NULL, g_strdup("::")));
+  _init_unterminated(&options, "a::b", 2);
+  csv_scanner_set_expected_columns(&scanner, 1);
+
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(0, "a:"));
+  csv_scanner_deinit(&scanner);
+}
+
+Test(csv_scanner, escaped_unquoted_backslash_at_the_end_of_the_input)
+{
+  _default_options_with_flags(0);
+  csv_scanner_options_set_dialect(&options, CSV_SCANNER_ESCAPE_UNQUOTED_DELIMITER);
+  _init_unterminated(&options, "foo,bar\\", 8);
+  csv_scanner_set_expected_columns(&scanner, 2);
+
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(0, "foo"));
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(1, "bar\\"));
+  csv_scanner_deinit(&scanner);
+}
+
+Test(csv_scanner, embedded_nul_ends_the_input)
+{
+  const gchar input[] = "a,b\0c,d";
+
+  csv_scanner_init(&scanner, _default_options(), input, sizeof(input) - 1);
+  csv_scanner_set_expected_columns(&scanner, 4);
+
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(0, "a"));
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(1, "b"));
+  cr_expect(not(_scan_next()));
+  cr_expect(not(_scan_complete()));
+  csv_scanner_deinit(&scanner);
+}
+
 static void
 setup(void)
 {
@@ -681,6 +797,7 @@ setup(void)
 static void
 teardown(void)
 {
+  g_clear_pointer(&unterminated_input, g_free);
   scratch_buffers_explicit_gc();
   app_shutdown();
 }

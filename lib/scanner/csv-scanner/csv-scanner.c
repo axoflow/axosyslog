@@ -158,6 +158,21 @@ _is_whitespace_char(gchar ch)
   return (ch == ' ' || ch == '\t');
 }
 
+/*
+ * The scanning functions below get the current position as a pointer (*src) and the end of the input.  They work
+ * on a local copy of the position and store it back once they consumed input.  Keeping the position out of
+ * CSVScanner lets the compiler keep it in registers instead of reloading it after every call.
+ */
+
+/* the first c in src, or the end of the input */
+static inline const gchar *
+_find_char(const gchar *src, gsize left, gchar c)
+{
+  const gchar *found = memchr(src, c, left);
+
+  return found ? found : src + left;
+}
+
 static gboolean
 _is_delimiter_char(CSVScanner *self, gchar ch)
 {
@@ -166,14 +181,17 @@ _is_delimiter_char(CSVScanner *self, gchar ch)
   return ch == DEFAULT_DELIM_CHAR;
 }
 
-static void
-_skip_whitespace(CSVScanner *self, const gchar **src)
+/* inline, so that the address of the caller's position does not escape */
+static inline void
+_skip_whitespace(CSVScanner *self, const gchar **src, const gchar *end)
 {
+  const gchar *p = *src;
+
   if (self->current_quote)
     {
       /* quoted value, all whitespace is to be removed, even if the delimiter is considered whitespace */
-      while (_is_whitespace_char(**src))
-        (*src)++;
+      while (p < end && _is_whitespace_char(*p))
+        p++;
     }
   else
     {
@@ -181,25 +199,27 @@ _skip_whitespace(CSVScanner *self, const gchar **src)
        * whitespace.  This plays a role in case the delimiter is either a
        * space or a tab.  In those cases, a new delimiter starts the next
        * new value to be extracted.  */
-      while (_is_whitespace_char(**src))
+      while (p < end && _is_whitespace_char(*p))
         {
-          if (_is_delimiter_char(self, **src))
+          if (_is_delimiter_char(self, *p))
             break;
-          (*src)++;
+          p++;
         }
     }
+  *src = p;
 }
 
 static void
-_parse_opening_quote_character_generic(CSVScanner *self)
+_parse_opening_quote_character_generic(CSVScanner *self, const gchar **src, const gchar *end)
 {
-  const gchar *quote = _strchr_optimized_for_single_char_haystack(self->options->quotes_start, *self->src);
+  const gchar *p = *src;
+  const gchar *quote = _strchr_optimized_for_single_char_haystack(self->options->quotes_start, *p);
 
   if (quote != NULL)
     {
       /* ok, quote character found */
-      self->src++;
       self->current_quote = self->options->quotes_end[quote - self->options->quotes_start];
+      *src = p + 1;
     }
   else
     {
@@ -209,18 +229,21 @@ _parse_opening_quote_character_generic(CSVScanner *self)
 }
 
 static void
-_parse_opening_quote_character(CSVScanner *self)
+_parse_opening_quote_character(CSVScanner *self, const gchar **src, const gchar *end)
 {
   if (self->options->quotes_start)
     {
-      _parse_opening_quote_character_generic(self);
+      _parse_opening_quote_character_generic(self, src, end);
       return;
     }
-  if (*self->src == '"' || *self->src == '\'')
+
+  const gchar *p = *src;
+
+  if (*p == '"' || *p == '\'')
     {
       /* ok, quote character found */
-      self->current_quote = *self->src;
-      self->src++;
+      self->current_quote = *p;
+      *src = p + 1;
     }
   else
     {
@@ -229,12 +252,12 @@ _parse_opening_quote_character(CSVScanner *self)
 }
 
 static void
-_parse_left_whitespace(CSVScanner *self)
+_parse_left_whitespace(CSVScanner *self, const gchar **src, const gchar *end)
 {
   if ((self->options->flags & CSV_SCANNER_STRIP_WHITESPACE) == 0)
     return;
 
-  _skip_whitespace(self, &self->src);
+  _skip_whitespace(self, src, end);
 }
 
 static gint
@@ -262,45 +285,46 @@ _decode_xbyte(gchar xdigit1, gchar xdigit2)
 }
 
 static void
-_parse_characters_with_quotation(CSVScanner *self, gboolean *nonliteral_input)
+_parse_characters_with_quotation(CSVScanner *self, const gchar **src, const gchar *end, gboolean *nonliteral_input)
 {
-  gchar ch;
-  const gchar *backslash = strchrnul(self->src, '\\');
-  const gchar *quote = strchrnul(self->src, self->current_quote);
+  const gchar *p = *src;
+  const gchar *backslash = _find_char(p, end - p, '\\');
+  const gchar *quote = _find_char(p, end - p, self->current_quote);
   const gchar *nexthop = MIN(backslash, quote);
+  gchar ch;
 
-  if (nexthop > self->src)
+  if (nexthop > p)
     {
-      gsize len = nexthop - self->src;
-      g_string_append_len(self->current_value, self->src, len);
-      self->src += len;
-      if (*nexthop == 0)
-        return;
+      g_string_append_len(self->current_value, p, nexthop - p);
+      p = nexthop;
+      if (p == end)
+        goto exit;
     }
 
   /* quoted character */
   if (self->options->dialect == CSV_SCANNER_ESCAPE_DOUBLE_CHAR &&
-      *self->src == self->current_quote &&
-      *(self->src+1) == self->current_quote)
+      *p == self->current_quote &&
+      end - p >= 2 &&
+      p[1] == self->current_quote)
     {
-      self->src++;
-      ch = *self->src;
+      p++;
+      ch = *p;
       *nonliteral_input = TRUE;
     }
   else if (self->options->dialect == CSV_SCANNER_ESCAPE_BACKSLASH &&
-           *self->src == '\\' &&
-           *(self->src + 1))
+           *p == '\\' &&
+           end - p >= 2)
     {
-      self->src++;
-      ch = *self->src;
+      p++;
+      ch = *p;
       *nonliteral_input = TRUE;
     }
   else if (self->options->dialect == CSV_SCANNER_ESCAPE_BACKSLASH_WITH_SEQUENCES &&
-           *self->src == '\\' &&
-           *(self->src + 1))
+           *p == '\\' &&
+           end - p >= 2)
     {
-      self->src++;
-      ch = *self->src;
+      p++;
+      ch = *p;
       *nonliteral_input = TRUE;
       if (ch != self->current_quote)
         {
@@ -322,12 +346,12 @@ _parse_characters_with_quotation(CSVScanner *self, gboolean *nonliteral_input)
               ch = '\v';
               break;
             case 'x':
-              if (*(self->src+1) && *(self->src+2))
+              if (end - p >= 3)
                 {
-                  gint decoded = _decode_xbyte(*(self->src+1), *(self->src+2));
+                  gint decoded = _decode_xbyte(p[1], p[2]);
                   if (decoded >= 0)
                     {
-                      self->src += 2;
+                      p += 2;
                       ch = decoded;
                     }
                   else
@@ -339,23 +363,26 @@ _parse_characters_with_quotation(CSVScanner *self, gboolean *nonliteral_input)
             }
         }
     }
-  else if (*self->src == self->current_quote)
+  else if (*p == self->current_quote)
     {
       self->current_quote = 0;
+      p++;
       goto exit;
     }
   else
     {
-      ch = *self->src;
+      ch = *p;
     }
   g_string_append_c(self->current_value, ch);
+  p++;
 exit:
-  self->src++;
+  *src = p;
 }
 
 /* searches for str in list and returns the first occurrence, otherwise NULL */
 static gboolean
-_match_string_delimiters_at_current_position(const char *input, GList *string_delimiters, int *result_length)
+_match_string_delimiters_at_current_position(const char *input, gsize input_len, GList *string_delimiters,
+                                             int *result_length)
 {
   GList *l;
 
@@ -363,7 +390,7 @@ _match_string_delimiters_at_current_position(const char *input, GList *string_de
     {
       gint len = strlen(l->data);
 
-      if (strncmp(input, l->data, len) == 0)
+      if (len <= input_len && memcmp(input, l->data, len) == 0)
         {
           *result_length = len;
           return TRUE;
@@ -373,96 +400,99 @@ _match_string_delimiters_at_current_position(const char *input, GList *string_de
 }
 
 static gboolean
-_parse_string_delimiters_at_current_position(CSVScanner *self)
+_parse_string_delimiters_at_current_position(CSVScanner *self, const gchar **src, const gchar *end)
 {
   gint delim_len;
 
   if (!self->options->string_delimiters)
     return FALSE;
 
-  if (_match_string_delimiters_at_current_position(self->src,
+  if (_match_string_delimiters_at_current_position(*src, end - *src,
                                                    self->options->string_delimiters,
                                                    &delim_len))
     {
-      self->src += delim_len;
+      *src += delim_len;
       return TRUE;
     }
   return FALSE;
 }
 
 static gboolean
-_parse_character_delimiters_at_current_position(CSVScanner *self, gboolean *nonliteral_input)
+_parse_character_delimiters_at_current_position(CSVScanner *self, const gchar **src, const gchar *end,
+                                                gboolean *nonliteral_input)
 {
+  const gchar *p = *src;
   gboolean quoted = FALSE;
+
   if (self->options->dialect == CSV_SCANNER_ESCAPE_UNQUOTED_DELIMITER &&
-      *self->src == '\\' &&
-      *(self->src + 1))
+      *p == '\\' &&
+      end - p >= 2)
     {
-      self->src++;
+      p++;
       *nonliteral_input = quoted = TRUE;
     }
-  if (_is_delimiter_char(self, *self->src))
+  if (_is_delimiter_char(self, *p))
     {
-      if (quoted)
-        return FALSE;
-      self->src++;
-      return TRUE;
+      /* an escaped delimiter is not one, but the backslash is consumed */
+      if (!quoted)
+        p++;
+      *src = p;
+      return !quoted;
     }
-  if (quoted)
-    self->src--;
   return FALSE;
 }
 
 static gboolean
-_parse_delimiter(CSVScanner *self, gboolean *nonliteral_input)
+_parse_delimiter(CSVScanner *self, const gchar **src, const gchar *end, gboolean *nonliteral_input)
 {
-  if (_parse_string_delimiters_at_current_position(self))
+  if (_parse_string_delimiters_at_current_position(self, src, end))
     return TRUE;
 
-  if (_parse_character_delimiters_at_current_position(self, nonliteral_input))
+  if (_parse_character_delimiters_at_current_position(self, src, end, nonliteral_input))
     return TRUE;
 
   return FALSE;
 }
 
 static void
-_parse_unquoted_literal_characters_generic(CSVScanner *self)
+_parse_unquoted_literal_characters_generic(CSVScanner *self, const gchar **src, const gchar *end)
 {
-  g_string_append_c(self->current_value, *self->src);
-  self->src++;
+  g_string_append_c(self->current_value, **src);
+  *src += 1;
 }
 
 static void
-_parse_unquoted_literal_characters(CSVScanner *self, gboolean *nonliteral_input)
+_parse_unquoted_literal_characters(CSVScanner *self, const gchar **src, const gchar *end, gboolean *nonliteral_input)
 {
   if (self->options->string_delimiters || self->options->delimiters)
     {
-      _parse_unquoted_literal_characters_generic(self);
+      _parse_unquoted_literal_characters_generic(self, src, end);
       return;
     }
 
-  const gchar *delim = strchrnul(self->src, DEFAULT_DELIM_CHAR);
+  const gchar *p = *src;
+  const gchar *delim = _find_char(p, end - p, DEFAULT_DELIM_CHAR);
   const gchar *backslash = NULL;
-  while (delim > self->src)
+  while (delim > p)
     {
       if (self->options->dialect == CSV_SCANNER_ESCAPE_UNQUOTED_DELIMITER)
         {
           if (!backslash)
-            backslash = strchrnul(self->src, '\\');
-          if (*backslash && backslash < delim)
+            backslash = _find_char(p, end - p, '\\');
+          /* a backslash at the end of the input is a literal one */
+          if (backslash < delim && backslash + 1 < end)
             {
               /* backslash before the delimiter, let's copy the value and the escaped character to self->current_value */
 
-              gsize len = backslash - self->src;
               gboolean escaped_delimiter = (backslash + 1) == delim;
 
-              g_string_append_len(self->current_value, self->src, len);
-              self->src += len + 1;
-              g_string_append_c(self->current_value, *self->src);
-              self->src++;
+              g_string_append_len(self->current_value, p, backslash - p);
+              p = backslash + 1;
+              g_string_append_c(self->current_value, *p);
+              p++;
 
               if (escaped_delimiter)
-                delim = strchrnul(self->src, DEFAULT_DELIM_CHAR);
+                delim = _find_char(p, end - p, DEFAULT_DELIM_CHAR);
               backslash = NULL;
               *nonliteral_input = TRUE;
               continue;
@@ -474,34 +504,33 @@ _parse_unquoted_literal_characters(CSVScanner *self, gboolean *nonliteral_input)
         }
 
       /* copy everything up to the delimier */
-      gsize len = delim - self->src;
-
-      g_string_append_len(self->current_value, self->src, len);
-      self->src += len;
+      g_string_append_len(self->current_value, p, delim - p);
+      p = delim;
       break;
     }
+  *src = p;
 }
 
 static void
-_parse_value_with_whitespace_and_delimiter(CSVScanner *self)
+_parse_value_with_whitespace_and_delimiter(CSVScanner *self, const gchar **src, const gchar *end)
 {
   /* was there any escaping in the source string? */
   gboolean nonliteral_input = FALSE;
 
-  self->current_value_start_ofs = self->src - self->input;
-  while (*self->src)
+  self->current_value_start_ofs = *src - self->input;
+  while (*src < end)
     {
       if (self->current_quote)
         {
           /* within quotation marks */
-          _parse_characters_with_quotation(self, &nonliteral_input);
+          _parse_characters_with_quotation(self, src, end, &nonliteral_input);
         }
       else
         {
           /* unquoted value */
-          if (_parse_delimiter(self, &nonliteral_input))
+          if (_parse_delimiter(self, src, end, &nonliteral_input))
             break;
-          _parse_unquoted_literal_characters(self, &nonliteral_input);
+          _parse_unquoted_literal_characters(self, src, end, &nonliteral_input);
         }
     }
   if (nonliteral_input)
@@ -591,16 +620,15 @@ _switch_to_next_column(CSVScanner *self)
   g_assert_not_reached();
 }
 
-static gboolean
-_take_rest(CSVScanner *self)
+static void
+_take_rest(CSVScanner *self, const gchar **src, const gchar *end)
 {
-  _parse_left_whitespace(self);
-  self->current_value_start_ofs = self->src - self->input;
-  g_string_assign(self->current_value, self->src);
-  self->src += self->current_value->len;
+  _parse_left_whitespace(self, src, end);
+  self->current_value_start_ofs = *src - self->input;
+  g_string_truncate(self->current_value, 0);
+  g_string_append_len(self->current_value, *src, end - *src);
+  *src = end;
   self->state = CSV_STATE_GREEDY_COLUMN;
-  _translate_value(self);
-  return TRUE;
 }
 
 gboolean
@@ -610,8 +638,10 @@ csv_scanner_append_rest(CSVScanner *self)
     return FALSE;
 
   self->current_value_start_ofs = self->current_value_start_pos - self->input;
-  g_string_assign(self->current_value, self->current_value_start_pos);
-  self->src = self->current_value_start_pos + self->current_value->len;
+  g_string_truncate(self->current_value, 0);
+  g_string_append_len(self->current_value, self->current_value_start_pos,
+                      self->input_end - self->current_value_start_pos);
+  self->src = self->input_end;
   self->state = CSV_STATE_GREEDY_COLUMN;
   _translate_value(self);
   return TRUE;
@@ -623,13 +653,16 @@ csv_scanner_scan_next(CSVScanner *self)
   if (!_switch_to_next_column(self))
     return FALSE;
 
-  self->current_value_start_pos = self->src;
+  const gchar *src = self->src;
+  const gchar *end = self->input_end;
+
+  self->current_value_start_pos = src;
 
   if (_is_last_column(self) && (self->options->flags & CSV_SCANNER_GREEDY))
     {
-      return _take_rest(self);
+      _take_rest(self, &src, end);
     }
-  else if (self->src[0] == 0)
+  else if (src == end)
     {
       /* no more input data and a real column, not a greedy one */
       self->state = self->expected_columns == 0 ? CSV_STATE_FINISH : CSV_STATE_PARTIAL_INPUT;
@@ -637,25 +670,32 @@ csv_scanner_scan_next(CSVScanner *self)
     }
   else
     {
-      _parse_opening_quote_character(self);
-      _parse_left_whitespace(self);
-      _parse_value_with_whitespace_and_delimiter(self);
-      _translate_value(self);
-      return TRUE;
+      _parse_opening_quote_character(self, &src, end);
+      _parse_left_whitespace(self, &src, end);
+      _parse_value_with_whitespace_and_delimiter(self, &src, end);
     }
+  self->src = src;
+  _translate_value(self);
+  return TRUE;
 }
 
 /*
- * input must be NUL terminated at input_len, a negative input_len means
- * that input is a NUL terminated string
+ * input does not need to be NUL terminated, a negative input_len means that
+ * it is a NUL terminated string.  An embedded NUL ends the input.
  */
 void
 csv_scanner_init(CSVScanner *scanner, CSVScannerOptions *options, const gchar *input, gssize input_len)
 {
   memset(scanner, 0, sizeof(*scanner));
   scanner->state = CSV_STATE_INITIAL;
+  if (input_len < 0)
+    input_len = strlen(input);
+
+  /* stop at a NUL, as the scanner did when it took NUL terminated strings */
+  const gchar *nul = memchr(input, '\0', input_len);
+
   scanner->input = scanner->src = input;
-  scanner->input_end = input + (input_len < 0 ? strlen(input) : input_len);
+  scanner->input_end = nul ? nul : input + input_len;
   scanner->current_value = scratch_buffers_alloc();
   scanner->current_value_start_pos = NULL;
   scanner->current_column = 0;
