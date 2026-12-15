@@ -22,71 +22,31 @@
  */
 #include "find-crlf.h"
 
-#include <string.h>
+#include "swar.h"
+
 /**
- * This is an optimized version of finding either a CR or LF or NUL
- * character in a buffer.  It is used to find these line terminators in
- * syslog traffic.
- *
- * It uses an algorithm very similar to what there's in libc memchr/strchr.
+ * Find the first CR, LF or NUL character in a buffer, the line terminators
+ * in syslog traffic. It looks at 8 bytes at a time, see swar.h.
  **/
 const gchar *
 find_cr_or_lf_or_nul(const gchar *s, gsize n)
 {
-  const gchar *char_ptr;
-  gulong *longword_ptr;
-  gulong longword, magic_bits, cr_charmask, lf_charmask;
-  const char CR = '\r';
-  const char LF = '\n';
+  const guint64 cr = swar_broadcast('\r');
+  const guint64 lf = swar_broadcast('\n');
 
-  /* align input to long boundary */
-  for (char_ptr = s; n > 0 && ((gulong) char_ptr & (sizeof(longword) - 1)) != 0; ++char_ptr, n--)
+  for (; n >= sizeof(guint64); s += sizeof(guint64), n -= sizeof(guint64))
     {
-      if (*char_ptr == CR || *char_ptr == LF || *char_ptr == 0)
-        return char_ptr;
+      guint64 word = swar_load(s);
+      guint64 hits = swar_zero_bytes(word) | swar_equal_bytes(word, cr) | swar_equal_bytes(word, lf);
+
+      if (hits)
+        return s + swar_first_byte(hits);
     }
 
-  longword_ptr = (gulong *) char_ptr;
-
-#if GLIB_SIZEOF_LONG == 8
-  magic_bits = 0x7efefefefefefeffL;
-#elif GLIB_SIZEOF_LONG == 4
-  magic_bits = 0x7efefeffL;
-#else
-#error "unknown architecture"
-#endif
-  memset(&cr_charmask, CR, sizeof(cr_charmask));
-  memset(&lf_charmask, LF, sizeof(lf_charmask));
-
-  while (n > sizeof(longword))
+  for (; n > 0; s++, n--)
     {
-      longword = *longword_ptr++;
-      if ((((longword + magic_bits) ^ ~longword) & ~magic_bits) != 0 ||
-          ((((longword ^ cr_charmask) + magic_bits) ^ ~(longword ^ cr_charmask)) & ~magic_bits) != 0 ||
-          ((((longword ^ lf_charmask) + magic_bits) ^ ~(longword ^ lf_charmask)) & ~magic_bits) != 0)
-        {
-          gint i;
-
-          char_ptr = (gchar *) (longword_ptr - 1);
-
-          for (i = 0; i < sizeof(longword); i++)
-            {
-              if (*char_ptr == CR || *char_ptr == LF || *char_ptr == 0)
-                return char_ptr;
-              char_ptr++;
-            }
-        }
-      n -= sizeof(longword);
+      if (*s == '\r' || *s == '\n' || *s == '\0')
+        return s;
     }
-
-  char_ptr = (gchar *) longword_ptr;
-
-  while (n-- > 0)
-    {
-      if (*char_ptr == CR || *char_ptr == LF || *char_ptr == 0)
-        return char_ptr;
-      ++char_ptr;
-    }
-
   return NULL;
 }

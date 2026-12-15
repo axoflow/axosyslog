@@ -161,3 +161,50 @@ StaticParameterizedTest(struct findcrlf_params *params, test_params, findcrlf, t
             "EOM is at wrong location. msg=%s, eom_ofs=%d, eom=%s\n",
             params->msg, (gint) params->eom_ofs, eom);
 }
+
+static const gchar *
+_find_cr_or_lf_or_nul_bytewise(const gchar *s, gsize n)
+{
+  for (; n > 0; s++, n--)
+    {
+      if (*s == '\r' || *s == '\n' || *s == '\0')
+        return s;
+    }
+  return NULL;
+}
+
+Test(findcrlf, matches_a_bytewise_scan)
+{
+  /* besides plain text, the bytes that can fool a word at a time test: c ^ 0x01 and c ^ 0x80 */
+  static const guchar others[] = { 'a', 0x01, 0x0b, 0x0c, 0x80, 0x8a, 0x8d, 0xff };
+  static const gchar matches[] = { '\r', '\n', '\0' };
+  gchar buffer[64];
+  guint32 seed = 1;
+
+  for (gint round = 0; round < 2000; round++)
+    {
+      guint density = 4 << (round % 5);
+
+      for (gsize i = 0; i < sizeof(buffer); i++)
+        {
+          seed = seed * 1103515245 + 12345;
+          guint r = seed >> 8;
+          buffer[i] = (r % density == 0)
+                      ? matches[(r / density) % G_N_ELEMENTS(matches)]
+                      : (gchar) others[(r / density) % G_N_ELEMENTS(others)];
+        }
+
+      for (gsize start = 0; start < sizeof(guint64); start++)
+        {
+          for (gsize len = 0; start + len <= sizeof(buffer); len++)
+            {
+              const gchar *found = find_cr_or_lf_or_nul(buffer + start, len);
+              const gchar *expected = _find_cr_or_lf_or_nul_bytewise(buffer + start, len);
+
+              if (found != expected)
+                cr_assert(found == expected, "round=%d start=%" G_GSIZE_FORMAT " len=%" G_GSIZE_FORMAT " found=%td expected=%td",
+                          round, start, len, found ? found - buffer : -1, expected ? expected - buffer : -1);
+            }
+        }
+    }
+}
