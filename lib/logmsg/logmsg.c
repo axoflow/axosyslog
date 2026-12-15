@@ -42,6 +42,7 @@
 #include "apphook.h"
 #include "scratch-buffers.h"
 #include "str-format.h"
+#include "swar.h"
 
 #include <glib/gprintf.h>
 #include <sys/types.h>
@@ -949,21 +950,52 @@ log_msg_sdata_append_key_escaped(GString *result, const gchar *sstr, gssize len)
     }
 }
 
+static inline gboolean
+_sdata_value_char_needs_escaping(gchar c)
+{
+  return c == '"' || c == '\\' || c == ']';
+}
+
+/* the length of the prefix of sstr that needs no escaping, checked 8 bytes at a time */
+static inline gsize
+_sdata_value_verbatim_len(const gchar *sstr, gsize len)
+{
+  const guint64 quote = swar_broadcast('"');
+  const guint64 backslash = swar_broadcast('\\');
+  const guint64 bracket = swar_broadcast(']');
+  gsize i = 0;
+
+  for (; i + sizeof(guint64) <= len; i += sizeof(guint64))
+    {
+      guint64 word = swar_load(sstr + i);
+      guint64 special = swar_equal_bytes(word, quote) | swar_equal_bytes(word, backslash) |
+                        swar_equal_bytes(word, bracket);
+
+      if (special)
+        return i + swar_first_byte(special);
+    }
+  while (i < len && !_sdata_value_char_needs_escaping(sstr[i]))
+    i++;
+  return i;
+}
+
 void
 log_msg_sdata_append_escaped(GString *result, const gchar *sstr, gssize len)
 {
-  gint i;
-  const guchar *ustr = (const guchar *) sstr;
+  const gchar *end = sstr + MAX(len, 0);
 
-  for (i = 0; i < len; i++)
+  while (sstr < end)
     {
-      if (ustr[i] == '"' || ustr[i] == '\\' || ustr[i] == ']')
+      gsize verbatim_len = _sdata_value_verbatim_len(sstr, end - sstr);
+
+      g_string_append_len(result, sstr, verbatim_len);
+      sstr += verbatim_len;
+      if (sstr < end)
         {
           g_string_append_c(result, '\\');
-          g_string_append_c(result, ustr[i]);
+          g_string_append_c(result, *sstr);
+          sstr++;
         }
-      else
-        g_string_append_c(result, ustr[i]);
     }
 }
 
