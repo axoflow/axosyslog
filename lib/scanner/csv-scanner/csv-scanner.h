@@ -76,6 +76,8 @@ typedef struct
     CSV_STATE_FINISH,
   } state;
   const gchar *input;
+  /* the terminating NUL of input */
+  const gchar *input_end;
   const gchar *src;
   GString *current_value;
   const gchar *current_value_start_pos;
@@ -91,7 +93,7 @@ gboolean csv_scanner_scan_next(CSVScanner *pstate);
 gchar *csv_scanner_dup_current_value(CSVScanner *self);
 void csv_scanner_set_expected_columns(CSVScanner *scanner, gint expected_columns);
 
-void csv_scanner_init(CSVScanner *pstate, CSVScannerOptions *options, const gchar *input);
+void csv_scanner_init(CSVScanner *pstate, CSVScannerOptions *options, const gchar *input, gssize input_len);
 void csv_scanner_deinit(CSVScanner *pstate);
 
 static inline gint

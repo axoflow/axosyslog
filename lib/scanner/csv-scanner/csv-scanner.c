@@ -645,12 +645,17 @@ csv_scanner_scan_next(CSVScanner *self)
     }
 }
 
+/*
+ * input must be NUL terminated at input_len, a negative input_len means
+ * that input is a NUL terminated string
+ */
 void
-csv_scanner_init(CSVScanner *scanner, CSVScannerOptions *options, const gchar *input)
+csv_scanner_init(CSVScanner *scanner, CSVScannerOptions *options, const gchar *input, gssize input_len)
 {
   memset(scanner, 0, sizeof(*scanner));
   scanner->state = CSV_STATE_INITIAL;
   scanner->input = scanner->src = input;
+  scanner->input_end = input + (input_len < 0 ? strlen(input) : input_len);
   scanner->current_value = scratch_buffers_alloc();
   scanner->current_value_start_pos = NULL;
   scanner->current_column = 0;

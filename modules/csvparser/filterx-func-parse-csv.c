@@ -136,7 +136,7 @@ _parse_msg_argument(FilterXFunctionParseCSV *self, FilterXObject **input_obj, co
 
 static inline void
 _init_scanner(FilterXFunctionParseCSV *self, GList *string_delimiters, gint num_of_cols, const gchar *input,
-              CSVScanner *scanner, CSVScannerOptions *local_opts)
+              gsize input_len, CSVScanner *scanner, CSVScannerOptions *local_opts)
 {
   CSVScannerOptions *opts = &self->options;
 
@@ -147,7 +147,7 @@ _init_scanner(FilterXFunctionParseCSV *self, GList *string_delimiters, gint num_
       csv_scanner_options_set_string_delimiters(local_opts, string_delimiters);
     }
 
-  csv_scanner_init(scanner, opts, input);
+  csv_scanner_init(scanner, opts, input, input_len);
   csv_scanner_set_expected_columns(scanner, num_of_cols);
 }
 
@@ -176,7 +176,7 @@ _run_parsing(FilterXFunctionParseCSV *self,
 
   CSVScannerOptions local_opts = {0};
   CSVScanner scanner;
-  _init_scanner(self, string_delimiters, num_of_columns, input, &scanner, &local_opts);
+  _init_scanner(self, string_delimiters, num_of_columns, input, input_len, &scanner, &local_opts);
 
   guint64 index = 0;
   gboolean ok = TRUE;
