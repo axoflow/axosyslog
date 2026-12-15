@@ -46,11 +46,11 @@ _prepare_message(KafkaSourceWorker *self, rd_kafka_message_t *msg)
             evt_tag_str("group_id", driver->group_id),
             evt_tag_str("topic", rd_kafka_topic_name(msg->rkt)),
             evt_tag_int("partition", msg->partition),
-            evt_tag_str("message", (gchar *)msg->payload),
+            evt_tag_mem("message", (const gchar *) msg->payload, msg->len),
             evt_tag_long("offset", msg->offset),
             evt_tag_str("driver", driver->super.super.super.id));
 
-  LogMessage *log_msg = msg_format_parse(driver->options.format_options, msg->payload, msg->len);
+  LogMessage *log_msg = kafka_sd_parse_payload(driver, msg->payload, msg->len);
 
   log_msg_set_value_to_string(log_msg, LM_V_TRANSPORT, "kafka");
 

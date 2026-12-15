@@ -72,6 +72,7 @@ struct _KafkaSourceOptions
 
   MsgFormatOptions *format_options;
   gboolean store_kafka_metadata;
+  gint log_msg_size;
 
   GList *requested_topics;
   KafkaSrcConsumerStrategy strategy_hint;
@@ -156,6 +157,9 @@ void kafka_sd_set_ignore_saved_bookmarks(LogDriver *s, gboolean new_value);
 void kafka_sd_set_disable_bookmarks(LogDriver *s, gboolean new_value);
 void kafka_sd_set_separate_worker_queues(LogDriver *s, gboolean new_value);
 void kafka_sd_set_store_kafka_metadata(LogDriver *s, gboolean new_value);
+void kafka_sd_set_log_msg_size(LogDriver *s, gint log_msg_size);
+
+LogMessage *kafka_sd_parse_payload(KafkaSourceDriver *self, const guchar *payload, gsize length);
 
 LogDriver *kafka_sd_new(GlobalConfig *cfg);
 

@@ -551,6 +551,34 @@ Test(kafka_source, test_bootstrap_server_is_mandatory)
   log_pipe_unref(&driver->super);
 }
 
+static void
+_assert_parsed_message(LogDriver *driver, const gchar *payload, const gchar *expected_message)
+{
+  LogMessage *msg = kafka_sd_parse_payload((KafkaSourceDriver *) driver, (const guchar *) payload, strlen(payload));
+
+  cr_assert_str_eq(log_msg_get_value(msg, LM_V_MESSAGE, NULL), expected_message);
+  log_msg_unref(msg);
+}
+
+Test(kafka_source, log_msg_size_trims_the_payload)
+{
+  LogDriver *driver = kafka_sd_new(configuration);
+  MsgFormatOptions *format_options = ((KafkaSourceDriver *) driver)->options.format_options;
+
+  /* no-parse never calls the handler, but msg_format_parse() needs one */
+  static MsgFormatHandler raw_format_handler;
+
+  msg_format_options_process_flag(format_options, "no-parse");
+  msg_format_options_init(format_options, configuration);
+  format_options->format_handler = &raw_format_handler;
+  kafka_sd_set_log_msg_size(driver, 5);
+
+  _assert_parsed_message(driver, "12345", "12345");
+  _assert_parsed_message(driver, "1234567890", "12345");
+
+  log_pipe_unref(&driver->super);
+}
+
 /*
  * NOTE: A "happy path" init test (topic + bootstrap-servers set) is intentionally
  * omitted here. Unlike LogThreadedDestDriver, a successful LogThreadedSourceDriver

@@ -122,6 +122,7 @@ kafka_src_option
         | KW_SEPARATE_WORKER_QUEUES '(' yesno ')'               { kafka_sd_set_separate_worker_queues(last_driver, $3); }
         | KW_PERSIST_STORE '(' string ')'                       { CHECK_ERROR(kafka_sd_set_persis_store(last_driver, $3), @3, "Persist store must be either `local` or `remote`, received: %s", $3); free($3); }
         | KW_STORE_METADATA '(' yesno ')'                       { kafka_sd_set_store_kafka_metadata(last_driver, $3); }
+        | KW_LOG_MSG_SIZE '(' positive_integer ')'              { kafka_sd_set_log_msg_size(last_driver, $3); }
         | threaded_source_driver_option
         | threaded_source_driver_workers_option
         ;
