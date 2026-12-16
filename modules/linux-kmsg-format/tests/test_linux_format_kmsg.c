@@ -187,4 +187,73 @@ Test(linux_kmsg_format, test_kmsg_device_parsing)
   log_msg_unref(parsed_message);
 }
 
+Test(linux_kmsg_format, test_kmsg_device_without_separator)
+{
+  gchar msg_block[] = "6,202,98513;Fake message\n" \
+                      " DEVICE=b12\n" \
+                      " SUBSYSTEM=acpi\n";
+  gchar msg_subsys[] = "6,202,98513;Fake message\n" \
+                       " DEVICE=+acpi\n" \
+                       " SUBSYSTEM=pci\n";
+  gchar msg_bare[] = "6,202,98513;Fake message\n" \
+                     " DEVICE=b\n" \
+                     " SUBSYSTEM=block\n";
+  gchar msg_empty[] = "6,202,98513;Fake message\n" \
+                      " DEVICE=\n";
+  LogMessage *parsed_message;
+
+  parsed_message = kmsg_parse_message(msg_block);
+  assert_log_kmsg_value(parsed_message, ".linux.DEVICE.type", "block");
+  assert_log_kmsg_value(parsed_message, ".linux.DEVICE.major", "12");
+  assert_log_kmsg_value(parsed_message, ".linux.DEVICE.minor", "");
+  assert_log_kmsg_value(parsed_message, ".linux.SUBSYSTEM", "acpi");
+  log_msg_unref(parsed_message);
+
+  parsed_message = kmsg_parse_message(msg_subsys);
+  assert_log_kmsg_value(parsed_message, ".linux.DEVICE.type", "acpi");
+  assert_log_kmsg_value(parsed_message, ".linux.DEVICE.name", "");
+  assert_log_kmsg_value(parsed_message, ".linux.SUBSYSTEM", "pci");
+  log_msg_unref(parsed_message);
+
+  parsed_message = kmsg_parse_message(msg_bare);
+  assert_log_kmsg_value(parsed_message, ".linux.DEVICE.type", "block");
+  assert_log_kmsg_value(parsed_message, ".linux.DEVICE.major", "");
+  assert_log_kmsg_value(parsed_message, ".linux.DEVICE.minor", "");
+  log_msg_unref(parsed_message);
+
+  parsed_message = kmsg_parse_message(msg_empty);
+  assert_log_kmsg_value(parsed_message, ".linux.DEVICE.type", "<unknown>");
+  assert_log_kmsg_value(parsed_message, ".linux.DEVICE.name", "");
+  log_msg_unref(parsed_message);
+}
+
+Test(linux_kmsg_format, test_kmsg_truncated_and_overflowing_fields)
+{
+  gchar msg_prio_overflow[] = "99999999999,202,98513;Fake message\n";
+  gchar msg_timestamp_overflow[] = "6,202,99999999999999999999999;Fake message\n";
+  gchar msg_truncated_prio[] = "6";
+  gchar msg_truncated_timestamp[] = "6,202,98513";
+  LogMessage *parsed_message;
+
+  parsed_message = kmsg_parse_message(msg_prio_overflow);
+  cr_assert(strstr(log_msg_get_value(parsed_message, LM_V_MESSAGE, NULL),
+                   "Error processing log message:") != NULL);
+  log_msg_unref(parsed_message);
+
+  parsed_message = kmsg_parse_message(msg_timestamp_overflow);
+  cr_assert(strstr(log_msg_get_value(parsed_message, LM_V_MESSAGE, NULL),
+                   "Error processing log message:") != NULL);
+  log_msg_unref(parsed_message);
+
+  parsed_message = kmsg_parse_message(msg_truncated_prio);
+  cr_assert(strstr(log_msg_get_value(parsed_message, LM_V_MESSAGE, NULL),
+                   "Error processing log message:") != NULL);
+  log_msg_unref(parsed_message);
+
+  parsed_message = kmsg_parse_message(msg_truncated_timestamp);
+  cr_assert(strstr(log_msg_get_value(parsed_message, LM_V_MESSAGE, NULL),
+                   "Error processing log message:") != NULL);
+  log_msg_unref(parsed_message);
+}
+
 TestSuite(linux_kmsg_format, .init = setup, .fini = teardown);
