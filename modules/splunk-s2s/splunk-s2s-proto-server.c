@@ -41,6 +41,10 @@
 #define MAX_PACKET_OVERHEAD (64 * 1024)
 #define RECEIVE_BUFFER_FLOOR (8 * 1024 * 1024)
 
+#define AUX_DATA_CAPACITY sizeof(((LogTransportAuxData *) NULL)->data)
+#define MAX_UNSENT_OUTPUT (64 * 1024)
+#define MAX_QUEUED_MESSAGES 64
+
 /*
  * When the forwarder requested acknowledgements (useACK), decoded event ids
  * are confirmed on the reverse channel, coalesced into ranges; without
@@ -63,6 +67,7 @@ typedef struct _SplunkS2SServerChannel
 
   /* reassembly of raw chunks and the metadata their lines inherit */
   GString *chunk_buf;
+  gboolean chunk_line_trimmed;
   gchar *chunk_index;
   gchar *chunk_source;
   gchar *chunk_sourcetype;
@@ -106,6 +111,7 @@ typedef struct _LogProtoSplunkS2SServer
 
   GString *out_buf;
   gsize out_pos;
+  gboolean polled_for_output_only;
 
   gboolean signature_seen;
   gboolean ack_requested;
@@ -113,6 +119,11 @@ typedef struct _LogProtoSplunkS2SServer
   GHashTable *channels;
   GQueue pending_messages;
   SplunkS2SServerMessage *current_message;
+  gboolean decode_pending;
+
+  SplunkS2SServerChannel *split_channel;
+  gsize split_pos;
+  gsize split_end;
 
   /* run of contiguous event ids waiting to be acknowledged */
   gboolean ack_run_active;
@@ -160,6 +171,12 @@ _out_buf_pending(LogProtoSplunkS2SServer *self)
   return self->out_pos < self->out_buf->len;
 }
 
+static gboolean
+_out_buf_full(LogProtoSplunkS2SServer *self)
+{
+  return self->out_buf->len - self->out_pos > MAX_UNSENT_OUTPUT;
+}
+
 static LogProtoStatus
 _flush_out_buf(LogProtoSplunkS2SServer *self)
 {
@@ -189,6 +206,22 @@ _flush_out_buf(LogProtoSplunkS2SServer *self)
   return LPS_SUCCESS;
 }
 
+static gchar *
+_dup_metadata_value(const gchar *value, gsize value_len)
+{
+  if (!value_len)
+    return NULL;
+
+  if (value_len >= AUX_DATA_CAPACITY)
+    {
+      msg_warning_once("splunk-s2s: dropping a metadata value that does not fit into a message",
+                       evt_tag_long("value_len", value_len));
+      return NULL;
+    }
+
+  return g_strndup(value, value_len);
+}
+
 static gboolean
 _queue_message(LogProtoSplunkS2SServer *self, const gchar *raw, gsize raw_len, const SplunkS2SEventMeta *meta)
 {
@@ -207,14 +240,10 @@ _queue_message(LogProtoSplunkS2SServer *self, const gchar *raw, gsize raw_len, c
 
   SplunkS2SServerMessage *message = g_new0(SplunkS2SServerMessage, 1);
   message->raw = g_string_new_len(raw, raw_len);
-  if (meta->index_len)
-    message->index = g_strndup(meta->index, meta->index_len);
-  if (meta->source_len)
-    message->source = g_strndup(meta->source, meta->source_len);
-  if (meta->sourcetype_len)
-    message->sourcetype = g_strndup(meta->sourcetype, meta->sourcetype_len);
-  if (meta->host_len)
-    message->host = g_strndup(meta->host, meta->host_len);
+  message->index = _dup_metadata_value(meta->index, meta->index_len);
+  message->source = _dup_metadata_value(meta->source, meta->source_len);
+  message->sourcetype = _dup_metadata_value(meta->sourcetype, meta->sourcetype_len);
+  message->host = _dup_metadata_value(meta->host, meta->host_len);
   message->timestamp = meta->timestamp;
 
   g_queue_push_tail(&self->pending_messages, message);
@@ -474,12 +503,19 @@ _lookup_channel(LogProtoSplunkS2SServer *self, guint64 channel_id)
 static gboolean
 _flush_chunk_remainder(LogProtoSplunkS2SServer *self, SplunkS2SServerChannel *channel);
 
-static void
+static gboolean
 _set_channel(LogProtoSplunkS2SServer *self, const SplunkS2SParsedChannel *parsed)
 {
   SplunkS2SServerChannel *previous = _lookup_channel(self, parsed->channel_id);
   if (previous)
     _flush_chunk_remainder(self, previous);
+  else if (g_hash_table_size(self->channels) >= SPLUNK_S2S_CHANNEL_LIMIT)
+    {
+      msg_error("splunk-s2s: the forwarder opened more channels than the advertised channel_limit",
+                evt_tag_int("fd", self->super.transport_stack.fd),
+                evt_tag_int("channel_limit", SPLUNK_S2S_CHANNEL_LIMIT));
+      return FALSE;
+    }
 
   SplunkS2SServerChannel *channel = g_new0(SplunkS2SServerChannel, 1);
   channel->chunk_buf = g_string_sized_new(0);
@@ -498,23 +534,24 @@ _set_channel(LogProtoSplunkS2SServer *self, const SplunkS2SParsedChannel *parsed
       if (prefix_len == strlen("source::") && memcmp(header, "source::", prefix_len) == 0)
         {
           g_free(channel->source);
-          channel->source = g_strndup(value, value_len);
+          channel->source = _dup_metadata_value(value, value_len);
         }
       else if (prefix_len == strlen("host::") && memcmp(header, "host::", prefix_len) == 0)
         {
           g_free(channel->host);
-          channel->host = g_strndup(value, value_len);
+          channel->host = _dup_metadata_value(value, value_len);
         }
       else if (prefix_len == strlen("sourcetype::") && memcmp(header, "sourcetype::", prefix_len) == 0)
         {
           g_free(channel->sourcetype);
-          channel->sourcetype = g_strndup(value, value_len);
+          channel->sourcetype = _dup_metadata_value(value, value_len);
         }
     }
 
   guint64 *key = g_new(guint64, 1);
   *key = parsed->channel_id;
   g_hash_table_replace(self->channels, key, channel);
+  return TRUE;
 }
 
 static void
@@ -565,36 +602,84 @@ _chunk_meta(const SplunkS2SServerChannel *channel, SplunkS2SEventMeta *meta)
   meta->timestamp = channel->chunk_timestamp;
 }
 
+static gsize
+_oversized_chunk_line_len(LogProtoSplunkS2SServer *self)
+{
+  gsize max_line_len = (gsize) self->super.options->max_msg_size + strlen("\r");
+
+  return max_line_len + 1;
+}
+
+static void
+_append_chunk_remainder(LogProtoSplunkS2SServer *self, GString *remainder, const gchar *data, gsize data_len)
+{
+  g_string_append_len(remainder, data, MIN(data_len, _oversized_chunk_line_len(self) - remainder->len));
+}
+
+static gboolean
+_buffer_unterminated_chunk_line(LogProtoSplunkS2SServer *self, SplunkS2SServerChannel *channel,
+                                const gchar *line, gsize line_len)
+{
+  GString *remainder = channel->chunk_buf;
+
+  if (channel->chunk_line_trimmed)
+    return TRUE;
+
+  _append_chunk_remainder(self, remainder, line, line_len);
+  if (remainder->len < _oversized_chunk_line_len(self))
+    return TRUE;
+
+  channel->chunk_line_trimmed = TRUE;
+  return _flush_chunk_remainder(self, channel);
+}
+
 /* split the reassembled chunk on line breaks the way an indexer's line
  * breaker would */
 static gboolean
-_split_chunk_lines(LogProtoSplunkS2SServer *self, SplunkS2SServerChannel *channel)
+_split_next_chunk_line(LogProtoSplunkS2SServer *self)
 {
-  GString *chunk = channel->chunk_buf;
-  SplunkS2SEventMeta meta;
-  gsize start = 0;
+  SplunkS2SServerChannel *channel = self->split_channel;
+  GString *remainder = channel->chunk_buf;
+  const gchar *line = self->in_buf->str + self->split_pos;
+  gsize line_len = self->split_end - self->split_pos;
+  const gchar *line_end = memchr(line, '\n', line_len);
 
-  _chunk_meta(channel, &meta);
-
-  while (start < chunk->len)
+  if (!line_end)
     {
-      const gchar *line_end = memchr(chunk->str + start, '\n', chunk->len - start);
-      if (!line_end)
-        break;
-
-      gsize line_len = line_end - (chunk->str + start);
-      if (line_len && chunk->str[start + line_len - 1] == '\r')
-        line_len--;
-
-      if (line_len && !_queue_message(self, chunk->str + start, line_len, &meta))
-        return FALSE;
-
-      start = (line_end - chunk->str) + 1;
+      self->split_channel = NULL;
+      return _buffer_unterminated_chunk_line(self, channel, line, line_len);
     }
 
-  if (start)
-    g_string_erase(chunk, 0, start);
-  return TRUE;
+  line_len = line_end - line;
+  self->split_pos += line_len + 1;
+
+  if (channel->chunk_line_trimmed)
+    {
+      channel->chunk_line_trimmed = FALSE;
+      return TRUE;
+    }
+
+  if (remainder->len)
+    {
+      _append_chunk_remainder(self, remainder, line, line_len);
+      line = remainder->str;
+      line_len = remainder->len;
+    }
+
+  if (line_len && line[line_len - 1] == '\r')
+    line_len--;
+
+  gboolean result = TRUE;
+  if (line_len)
+    {
+      SplunkS2SEventMeta meta;
+
+      _chunk_meta(channel, &meta);
+      result = _queue_message(self, line, line_len, &meta);
+    }
+
+  g_string_truncate(remainder, 0);
+  return result;
 }
 
 static gboolean
@@ -615,7 +700,7 @@ static void
 _update_string(gchar **stored, const gchar *value, gsize value_len)
 {
   g_free(*stored);
-  *stored = value_len ? g_strndup(value, value_len) : NULL;
+  *stored = _dup_metadata_value(value, value_len);
 }
 
 static gboolean
@@ -628,8 +713,10 @@ _process_chunk(LogProtoSplunkS2SServer *self, SplunkS2SServerChannel *channel,
   _update_string(&channel->chunk_host, meta->host, meta->host_len);
   channel->chunk_timestamp = meta->timestamp;
 
-  g_string_append_len(channel->chunk_buf, event->raw, event->raw_len);
-  return _split_chunk_lines(self, channel);
+  self->split_channel = channel;
+  self->split_pos = event->raw - self->in_buf->str;
+  self->split_end = self->split_pos + event->raw_len;
+  return TRUE;
 }
 
 static gboolean
@@ -706,7 +793,8 @@ _decode_v4(LogProtoSplunkS2SServer *self)
         goto parse_error;
       if (result != SPLUNK_S2S_PARSE_OK)
         return result;
-      _set_channel(self, &parsed);
+      if (!_set_channel(self, &parsed))
+        return SPLUNK_S2S_PARSE_ERROR;
       break;
     }
     case SPLUNK_S2S_PKT_CLOSE_CHANNEL:
@@ -770,9 +858,17 @@ parse_error:
 static LogProtoStatus
 _decode_available(LogProtoSplunkS2SServer *self)
 {
-  while (TRUE)
+  self->decode_pending = TRUE;
+  while (g_queue_get_length(&self->pending_messages) < MAX_QUEUED_MESSAGES)
     {
       SplunkS2SParseResult result;
+
+      if (self->split_channel)
+        {
+          if (!_split_next_chunk_line(self))
+            return LPS_ERROR;
+          continue;
+        }
 
       switch (self->phase)
         {
@@ -792,8 +888,15 @@ _decode_available(LogProtoSplunkS2SServer *self)
       if (result == SPLUNK_S2S_PARSE_ERROR)
         return LPS_ERROR;
       if (result == SPLUNK_S2S_PARSE_MORE)
-        break;
+        {
+          self->decode_pending = FALSE;
+          break;
+        }
     }
+
+  _emit_ack_run(self);
+  if (self->decode_pending)
+    return LPS_SUCCESS;
 
   gsize receive_buffer_limit = MAX((gsize) self->super.options->max_buffer_size + MAX_PACKET_OVERHEAD,
                                    (gsize) RECEIVE_BUFFER_FLOOR);
@@ -812,7 +915,6 @@ _decode_available(LogProtoSplunkS2SServer *self)
       self->in_pos = 0;
     }
 
-  _emit_ack_run(self);
   return LPS_SUCCESS;
 }
 
@@ -843,7 +945,7 @@ _consume_input(LogProtoSplunkS2SServer *self)
 {
   guchar buf[READ_CHUNK_SIZE];
 
-  for (gint i = 0; i < MAX_READS_PER_POLL; i++)
+  for (gint i = 0; i < MAX_READS_PER_POLL && !_out_buf_full(self); i++)
     {
       gssize rc = log_transport_stack_read(&self->super.transport_stack, buf, sizeof(buf), NULL);
       if (rc < 0)
@@ -945,15 +1047,24 @@ log_proto_splunk_s2s_server_fetch(LogProtoServer *s, const guchar **msg, gsize *
   if (_flush_out_buf(self) == LPS_ERROR)
     return _broken(self, LPS_ERROR);
 
-  if (g_queue_is_empty(&self->pending_messages) && !self->eof_seen && *may_read)
+  if (g_queue_is_empty(&self->pending_messages))
     {
-      LogProtoStatus status = _consume_input(self);
+      LogProtoStatus status = _decode_available(self);
+
+      if (status == LPS_SUCCESS && !self->decode_pending && !self->eof_seen && *may_read)
+        status = _consume_input(self);
       if (status != LPS_SUCCESS)
         return _broken(self, status);
 
       /* freshly decoded events may have queued acknowledgements */
       if (_flush_out_buf(self) == LPS_ERROR)
         return _broken(self, LPS_ERROR);
+    }
+
+  if (self->polled_for_output_only)
+    {
+      self->polled_for_output_only = FALSE;
+      return LPS_SUCCESS;
     }
 
   SplunkS2SServerMessage *message = g_queue_pop_head(&self->pending_messages);
@@ -982,17 +1093,21 @@ log_proto_splunk_s2s_server_poll_prepare(LogProtoServer *s, GIOCondition *cond, 
   LogProtoSplunkS2SServer *self = (LogProtoSplunkS2SServer *) s;
 
   *cond = 0;
+  self->polled_for_output_only = FALSE;
 
-  if (!g_queue_is_empty(&self->pending_messages))
+  if (!g_queue_is_empty(&self->pending_messages) || self->decode_pending)
     return LPPA_FORCE_SCHEDULE_FETCH;
 
   if (log_transport_stack_poll_prepare(&self->super.transport_stack, cond))
     return LPPA_FORCE_SCHEDULE_FETCH;
 
-  if (*cond == 0)
+  if (*cond == 0 && !_out_buf_full(self))
     *cond = G_IO_IN;
   if (_out_buf_pending(self))
     *cond |= G_IO_OUT;
+
+  /* the fetch() after a write-only poll must not return a message */
+  self->polled_for_output_only = *cond == G_IO_OUT;
 
   return LPPA_POLL_IO;
 }

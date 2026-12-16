@@ -49,10 +49,12 @@
 #define SPLUNK_S2S_CAPABILITIES_SIGNATURE_ACK "ack=1;compression=0"
 #define SPLUNK_S2S_CAPABILITIES_V4 "cli_can_rcv_hb=1;compression=0;pl=7;request_certificate=1;v4=1"
 
+#define SPLUNK_S2S_CHANNEL_LIMIT 300
+
 /* the capability grant a Splunk 10.2.2 indexer replies with */
 #define SPLUNK_S2S_CAPABILITIES_SERVER_HELLO \
   "cap_response=success;cap_flush_key=true;idx_can_send_hb=true;idx_can_recv_token=true;" \
-  "request_certificate=true;v4=true;channel_limit=300;pl=7"
+  "request_certificate=true;v4=true;channel_limit=" G_STRINGIFY(SPLUNK_S2S_CHANNEL_LIMIT) ";pl=7"
 
 typedef enum
 {
