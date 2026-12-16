@@ -358,8 +358,6 @@ main(int argc, char *argv[])
       return rc;
     }
 
-  g_process_startup_ok();
-
   /* we are running as a non-root user from this point */
 
   app_post_daemonized();
@@ -372,6 +370,11 @@ main(int argc, char *argv[])
     }
 
   /* from now on internal messages are written to the system log as well */
+
+  /* the startup is only successful once the threaded workers are running,
+   * a worker failing to start aborts in main_loop_start() */
+  main_loop_start(main_loop);
+  g_process_startup_ok();
 
   main_loop_run(main_loop);
   main_loop_deinit(main_loop);
