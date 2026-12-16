@@ -25,6 +25,7 @@
 #include "filterx/jit/bc-loader.h"
 #include "filterx/jit/ffi.h"
 #include "filterx/filterx-scope-var-layout.h"
+#include "filterx/filterx-eval.h"
 #include "messages.h"
 
 #if SYSLOG_NG_ENABLE_JIT
@@ -271,6 +272,9 @@ filterx_jit_ir_add_new_block(FilterXJIT *self, const gchar *block_name, FilterXS
   FilterXIRSequence entry = filterx_jit_ir_add_new_sequence_to_block(self, "entry", self->current_ir_block);
   filterx_jit_ir_set_insert_point_to_sequence_tail(self, entry);
 
+  self->current_scope = filterx_jit_ir_load_member(self, self->current_eval_context,
+                                                   G_STRUCT_OFFSET(FilterXEvalContext, scope),
+                                                   self->ffi.ptr_ty, "scope");
   _init_variables(self, layout);
 }
 
@@ -306,6 +310,14 @@ filterx_jit_ir_get_eval_context(FilterXJIT *self)
   g_assert(!self->mod_finalized);
   g_assert(self->current_eval_context);
   return self->current_eval_context;
+}
+
+FilterXIRValue
+filterx_jit_ir_get_scope(FilterXJIT *self)
+{
+  g_assert(!self->mod_finalized);
+  g_assert(self->current_scope);
+  return self->current_scope;
 }
 
 FilterXIRValue
@@ -359,6 +371,7 @@ filterx_jit_ir_finish_current_block(FilterXJIT *self, FilterXIRValue result)
 
   self->current_ir_block = NULL;
   self->current_eval_context = NULL;
+  self->current_scope = NULL;
   self->current_debug_info_block = NULL;
   LLVMSetCurrentDebugLocation2(self->ir, NULL);
 }
@@ -848,6 +861,11 @@ FilterXIRValue filterx_jit_ir_get_current_block(FilterXJIT *self)
 }
 
 FilterXIRValue filterx_jit_ir_get_eval_context(FilterXJIT *self)
+{
+  g_assert_not_reached();
+}
+
+FilterXIRValue filterx_jit_ir_get_scope(FilterXJIT *self)
 {
   g_assert_not_reached();
 }

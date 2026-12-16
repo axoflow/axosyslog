@@ -92,6 +92,7 @@ FilterXIRSequence filterx_jit_ir_add_new_sequence_to_block(FilterXJIT *self, con
                                                            FilterXIRValue block);
 
 FilterXIRValue filterx_jit_ir_get_eval_context(FilterXJIT *self);
+FilterXIRValue filterx_jit_ir_get_scope(FilterXJIT *self);
 FilterXIRValue filterx_jit_ir_load_member(FilterXJIT *self, FilterXIRValue object, gsize offset, FilterXIRType type,
                                           const gchar *name);
 
