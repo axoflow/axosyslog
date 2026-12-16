@@ -128,6 +128,13 @@ _filterx_object_assert_object_is_not_shared(FilterXObject *self)
     }
 }
 
+__attribute__((noinline)) void
+_filterx_object_dispose(FilterXObject *self)
+{
+  self->type->free_fn(self);
+  filterx_free_object(self);
+}
+
 void
 filterx_object_free_method(FilterXObject *self)
 {
