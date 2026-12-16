@@ -152,27 +152,61 @@ fx_jit_emit_expr_propagate_to_error_if_null(FilterXJIT *jit, FilterXExpr *expr, 
   return result;
 }
 
+static FilterXObject *
+_get_preserved_constant(FilterXIRValue obj)
+{
+  if (!LLVMIsAConstantExpr(obj) || LLVMGetConstOpcode(obj) != LLVMIntToPtr)
+    return NULL;
+
+  FilterXObject *constant = (FilterXObject *) (guintptr) LLVMConstIntGetZExtValue(LLVMGetOperand(obj, 0));
+  return filterx_object_is_preserved(constant) ? constant : NULL;
+}
+
+static FilterXObject *
+_get_immutable_constant(FilterXIRValue obj)
+{
+  FilterXObject *constant = _get_preserved_constant(obj);
+
+  if (!constant || constant->type->is_mutable || filterx_object_is_ref(constant))
+    return NULL;
+  return constant;
+}
+
 FilterXIRValue
 fx_jit_emit_object_ref(FilterXJIT *jit, LLVMValueRef obj)
 {
+  if (_get_preserved_constant(obj))
+    return obj;
+
   return _emit_call(jit, jit->ffi.object_ref, &obj, 1);
 }
 
 void
 fx_jit_emit_object_unref(FilterXJIT *jit, LLVMValueRef obj)
 {
+  if (_get_preserved_constant(obj))
+    return;
+
   _emit_call(jit, jit->ffi.object_unref, &obj, 1);
 }
 
 FilterXIRValue
 fx_jit_emit_object_cow_fork2(FilterXJIT *jit, LLVMValueRef obj)
 {
+  if (_get_immutable_constant(obj))
+    return obj;
+
   return _emit_call(jit, jit->ffi.object_cow_fork2, &obj, 1);
 }
 
 FilterXIRValue
 fx_jit_emit_object_truthy(FilterXJIT *jit, LLVMValueRef obj)
 {
+  FilterXObject *constant = _get_immutable_constant(obj);
+
+  if (constant)
+    return LLVMConstInt(jit->ffi.i32_ty, filterx_object_truthy(constant), FALSE);
+
   return _emit_call(jit, jit->ffi.object_truthy, &obj, 1);
 }
 
