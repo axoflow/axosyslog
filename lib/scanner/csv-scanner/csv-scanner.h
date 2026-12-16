@@ -76,7 +76,7 @@ typedef struct
     CSV_STATE_FINISH,
   } state;
   const gchar *input;
-  /* the end of input: its length or its first NUL */
+  /* the end of input, input + its length */
   const gchar *input_end;
   const gchar *src;
   GString *current_value;

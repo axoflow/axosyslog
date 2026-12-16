@@ -772,19 +772,47 @@ Test(csv_scanner, escaped_unquoted_backslash_at_the_end_of_the_input)
   csv_scanner_deinit(&scanner);
 }
 
-Test(csv_scanner, embedded_nul_ends_the_input)
+/* compares the value by its length, so that it may contain a NUL */
+static gboolean
+_column_equals_len(gint column, const gchar *value, gsize value_len)
 {
-  const gchar input[] = "a,b\0c,d";
+  return _column_index_equals(column) &&
+         csv_scanner_get_current_value_len(&scanner) == value_len &&
+         memcmp(csv_scanner_get_current_value(&scanner), value, value_len) == 0;
+}
+
+Test(csv_scanner, embedded_nul_is_part_of_the_value)
+{
+  /* a NUL inside a value and at its start */
+  const gchar input[] = "a,b\0c,\0d";
 
   csv_scanner_init(&scanner, _default_options(), input, sizeof(input) - 1);
-  csv_scanner_set_expected_columns(&scanner, 4);
+  csv_scanner_set_expected_columns(&scanner, 3);
 
   cr_expect(_scan_next());
   cr_expect(_column_equals(0, "a"));
   cr_expect(_scan_next());
-  cr_expect(_column_equals(1, "b"));
+  cr_expect(_column_equals_len(1, "b\0c", 3));
+  cr_expect(_scan_next());
+  cr_expect(_column_equals_len(2, "\0d", 2));
   cr_expect(not(_scan_next()));
-  cr_expect(not(_scan_complete()));
+  cr_expect(_scan_complete());
+  csv_scanner_deinit(&scanner);
+}
+
+Test(csv_scanner, null_value_does_not_match_a_value_with_a_nul_after_it)
+{
+  const gchar input[] = "null\0x,null";
+
+  _default_options();
+  csv_scanner_options_set_null_value(&options, "null");
+  csv_scanner_init(&scanner, &options, input, sizeof(input) - 1);
+  csv_scanner_set_expected_columns(&scanner, 2);
+
+  cr_expect(_scan_next());
+  cr_expect(_column_equals_len(0, "null\0x", 6));
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(1, ""));
   csv_scanner_deinit(&scanner);
 }
 

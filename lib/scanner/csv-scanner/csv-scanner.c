@@ -214,7 +214,9 @@ static void
 _parse_opening_quote_character_generic(CSVScanner *self, const gchar **src, const gchar *end)
 {
   const gchar *p = *src;
-  const gchar *quote = _strchr_optimized_for_single_char_haystack(self->options->quotes_start, *p);
+  const gchar *quote = *p != '\0'
+                       ? _strchr_optimized_for_single_char_haystack(self->options->quotes_start, *p)
+                       : NULL;
 
   if (quote != NULL)
     {
@@ -594,11 +596,18 @@ _translate_rstrip_whitespace(CSVScanner *self)
     g_string_truncate(self->current_value, _get_value_length_without_right_whitespace(self));
 }
 
-static void
+static gboolean
+_is_null_value(CSVScanner *self)
+{
+  return self->current_value->len == strlen(self->options->null_value) &&
+         memcmp(self->current_value->str, self->options->null_value, self->current_value->len) == 0;
+}
+
+/* inline, so that a scanner without null-value only tests the option */
+static inline void
 _translate_null_value(CSVScanner *self)
 {
-  if (self->options->null_value &&
-      strcmp(self->current_value->str, self->options->null_value) == 0)
+  if (self->options->null_value && _is_null_value(self))
     g_string_truncate(self->current_value, 0);
 }
 
@@ -716,7 +725,8 @@ csv_scanner_scan_next(CSVScanner *self)
 
 /*
  * input does not need to be NUL terminated, a negative input_len means that
- * it is a NUL terminated string.  An embedded NUL ends the input.
+ * it is a NUL terminated string.  A NUL within input_len is part of the
+ * value it is in.
  */
 void
 csv_scanner_init(CSVScanner *scanner, CSVScannerOptions *options, const gchar *input, gssize input_len)
@@ -726,11 +736,8 @@ csv_scanner_init(CSVScanner *scanner, CSVScannerOptions *options, const gchar *i
   if (input_len < 0)
     input_len = strlen(input);
 
-  /* stop at a NUL, as the scanner did when it took NUL terminated strings */
-  const gchar *nul = memchr(input, '\0', input_len);
-
   scanner->input = scanner->src = input;
-  scanner->input_end = nul ? nul : input + input_len;
+  scanner->input_end = input + input_len;
   scanner->current_value = scratch_buffers_alloc();
   scanner->current_value_start_pos = NULL;
   scanner->current_column = 0;
