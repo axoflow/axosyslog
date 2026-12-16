@@ -267,6 +267,75 @@ exit:
   return result_obj;
 }
 
+#if SYSLOG_NG_ENABLE_JIT
+
+#include "filterx/jit/jit.h"
+#include "filterx/jit/ffi.h"
+
+__attribute__((used))
+FilterXObject *
+fx_jit_compare_objects(FilterXObject *lhs, FilterXObject *rhs, gint operator)
+{
+  return filterx_boolean_new(filterx_compare_objects(lhs, rhs, operator));
+}
+
+static FilterXIRValue
+_compile_operand(FilterXComparison *self, FilterXJIT *jit, FilterXExpr *operand_expr)
+{
+  if (self->operator & (FCMPX_TYPE_AWARE + FCMPX_TYPE_AND_VALUE_BASED))
+    return filterx_expr_compile_or_eval_typed(operand_expr, jit);
+  return filterx_expr_compile_or_eval(operand_expr, jit);
+}
+
+static FilterXIRValue
+_comparison_compile(FilterXExpr *s, FilterXJIT *jit)
+{
+  FilterXComparison *self = (FilterXComparison *) s;
+  FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+  FilterXIRValue block = filterx_jit_ir_get_current_block(jit);
+  FilterXIRValue failed_result = LLVMConstNull(ffi->ptr_ty);
+
+  FilterXIRSequence failed = filterx_jit_ir_add_new_sequence_to_block(jit, "comparison_failed", block);
+  FilterXIRSequence rhs_failed = filterx_jit_ir_add_new_sequence_to_block(jit, "comparison_rhs_failed", block);
+  FilterXIRSequence finish = filterx_jit_ir_add_new_sequence_to_block(jit, "comparison_finish", block);
+
+  FilterXIRValue lhs = self->literal_lhs ? fx_jit_emit_const_ptr(jit, self->literal_lhs)
+                       : _compile_operand(self, jit, self->super.lhs);
+  fx_jit_emit_exit_if(jit, LLVMBuildIsNull(ir, lhs, "lhs_is_null"), failed);
+
+  FilterXIRValue rhs = self->literal_rhs ? fx_jit_emit_const_ptr(jit, self->literal_rhs)
+                       : _compile_operand(self, jit, self->super.rhs);
+  fx_jit_emit_exit_if(jit, LLVMBuildIsNull(ir, rhs, "rhs_is_null"), rhs_failed);
+
+  FilterXIRValue args[] = { lhs, rhs, LLVMConstInt(ffi->i32_ty, self->operator, FALSE) };
+  FilterXIRType param_tys[] = { ffi->ptr_ty, ffi->ptr_ty, ffi->i32_ty };
+  FilterXIRValue compared = fx_jit_emit_extern_call(jit, "fx_jit_compare_objects", ffi->ptr_ty, param_tys, args, 3);
+  if (!self->literal_lhs)
+    fx_jit_emit_object_unref(jit, lhs);
+  if (!self->literal_rhs)
+    fx_jit_emit_object_unref(jit, rhs);
+  FilterXIRSequence compared_seq = LLVMGetInsertBlock(ir);
+  LLVMBuildBr(ir, finish);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, rhs_failed);
+  if (!self->literal_lhs)
+    fx_jit_emit_object_unref(jit, lhs);
+  LLVMBuildBr(ir, failed);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, failed);
+  LLVMBuildBr(ir, finish);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, finish);
+  FilterXIRValue result = LLVMBuildPhi(ir, ffi->ptr_ty, "comparison_result");
+  FilterXIRValue incoming_values[] = { failed_result, compared };
+  FilterXIRSequence incoming_blocks[] = { failed, compared_seq };
+  LLVMAddIncoming(result, incoming_values, incoming_blocks, 2);
+  return result;
+}
+
+#endif
+
 static FilterXExpr *
 _optimize(FilterXExpr *s)
 {
@@ -306,6 +375,7 @@ filterx_comparison_new(FilterXExpr *lhs, FilterXExpr *rhs, gint operator)
   self->super.super.free_fn = _filterx_comparison_free;
 #if SYSLOG_NG_ENABLE_JIT
   self->super.super.infer_types = filterx_expr_infer_types_boolean_result;
+  self->super.super.compile = _comparison_compile;
 #endif
   self->operator = operator;
 
