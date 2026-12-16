@@ -101,6 +101,29 @@ fx_jit_nullv_assign_suppress_error(void)
   return _suppress_error();
 }
 
+__attribute__((used))
+FilterXObject *
+fx_jit_assign(FilterXAssign *self, FilterXObject *value)
+{
+  return _do_assign(self, value);
+}
+
+static FilterXIRValue
+_emit_assign_to_lhs(FilterXAssign *self, FilterXJIT *jit, FilterXIRValue value)
+{
+  FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
+
+  if (filterx_expr_can_compile_assign(self->super.lhs))
+    return filterx_expr_compile_assign(self->super.lhs, jit, fx_jit_emit_object_cow_fork2(jit, value));
+
+  FilterXIRValue args[] = { fx_jit_emit_const_ptr(jit, self), value };
+  FilterXIRType param_tys[] = { ffi->ptr_ty, ffi->ptr_ty };
+  FilterXIRValue assigned = fx_jit_emit_extern_call(jit, "fx_jit_assign", ffi->ptr_ty, param_tys, args, 2);
+
+  filterx_jit_ir_clear_variables(jit);
+  return assigned;
+}
+
 static FilterXIRValue
 _compile_assign_to_lhs(FilterXAssign *self, FilterXJIT *jit)
 {
@@ -124,8 +147,7 @@ _compile_assign_to_lhs(FilterXAssign *self, FilterXJIT *jit)
 
   filterx_jit_ir_add_sequence_to_block(jit, assign, block);
   filterx_jit_ir_set_insert_point_to_sequence_tail(jit, assign);
-  FilterXIRValue cloned = fx_jit_emit_object_cow_fork2(jit, value);
-  FilterXIRValue assigned = filterx_expr_compile_assign(self->super.lhs, jit, cloned);
+  FilterXIRValue assigned = _emit_assign_to_lhs(self, jit, value);
   FilterXIRSequence assigned_seq = LLVMGetInsertBlock(ir);
   LLVMBuildBr(ir, finish);
 
@@ -141,12 +163,7 @@ _compile_assign_to_lhs(FilterXAssign *self, FilterXJIT *jit)
 static FilterXIRValue
 _assign_compile(FilterXExpr *s, FilterXJIT *jit)
 {
-  FilterXAssign *self = (FilterXAssign *) s;
-
-  if (!filterx_expr_can_compile_assign(self->super.lhs))
-    return fx_jit_emit_expr_eval(jit, s);
-
-  return _compile_assign_to_lhs(self, jit);
+  return _compile_assign_to_lhs((FilterXAssign *) s, jit);
 }
 
 static FilterXIRValue
@@ -185,8 +202,7 @@ _compile_nullv_assign_to_lhs(FilterXAssign *self, FilterXJIT *jit)
 
   filterx_jit_ir_add_sequence_to_block(jit, assign, block);
   filterx_jit_ir_set_insert_point_to_sequence_tail(jit, assign);
-  FilterXIRValue cloned = fx_jit_emit_object_cow_fork2(jit, value);
-  FilterXIRValue assigned = filterx_expr_compile_assign(self->super.lhs, jit, cloned);
+  FilterXIRValue assigned = _emit_assign_to_lhs(self, jit, value);
   FilterXIRSequence assigned_seq = LLVMGetInsertBlock(ir);
   LLVMBuildBr(ir, finish);
 
@@ -202,12 +218,7 @@ _compile_nullv_assign_to_lhs(FilterXAssign *self, FilterXJIT *jit)
 static FilterXIRValue
 _nullv_assign_compile(FilterXExpr *s, FilterXJIT *jit)
 {
-  FilterXAssign *self = (FilterXAssign *) s;
-
-  if (!filterx_expr_can_compile_assign(self->super.lhs))
-    return fx_jit_emit_expr_eval(jit, s);
-
-  return _compile_nullv_assign_to_lhs(self, jit);
+  return _compile_nullv_assign_to_lhs((FilterXAssign *) s, jit);
 }
 
 static void
