@@ -327,6 +327,35 @@ _find_matching_case(FilterXSwitch *self, FilterXObject *selector, GError **error
   return NULL;
 }
 
+static gboolean
+_find_target(FilterXSwitch *self, FilterXObject *selector, gssize *target)
+{
+  GError *error = NULL;
+
+  FilterXSwitchCase *switch_case = _find_matching_literal_case(self, selector);
+  if (!switch_case)
+    switch_case = _find_matching_case(self, selector, &error);
+
+  if (error)
+    {
+      filterx_eval_push_error_info_printf("Failed to evaluate switch", "%s", error->message);
+      g_clear_error(&error);
+      return FALSE;
+    }
+
+  *target = switch_case ? filterx_switch_case_get_target(switch_case) : -1;
+  if (*target < 0)
+    *target = self->default_target;
+  return TRUE;
+}
+
+static inline void
+_leave_switch(FilterXEvalContext *context)
+{
+  if (context->eval_control_modifier == FXC_BREAK)
+    context->eval_control_modifier = FXC_UNSET;
+}
+
 static FilterXObject *
 _eval_switch(FilterXExpr *s)
 {
@@ -338,32 +367,15 @@ _eval_switch(FilterXExpr *s)
       return NULL;
     }
 
-  FilterXSwitchCase *switch_case;
-  GError *error = NULL;
-
-  switch_case = _find_matching_literal_case(self, selector);
-  if (!switch_case)
-    switch_case = _find_matching_case(self, selector, &error);
-
-  if (error)
+  gssize target;
+  if (!_find_target(self, selector, &target))
     {
-      filterx_eval_push_error_info_printf("Failed to evaluate switch", "%s", error->message);
-      g_clear_error(&error);
       filterx_object_unref(selector);
       return NULL;
     }
 
-  gssize target = -1;
-  if (switch_case)
-    target = filterx_switch_case_get_target(switch_case);
-
-  if (target < 0)
-    target = self->default_target;
-
   FilterXObject *result = _eval_body(self, target);
-  FilterXEvalContext *context = filterx_eval_get_context();
-  if (context->eval_control_modifier == FXC_BREAK)
-    context->eval_control_modifier = FXC_UNSET;
+  _leave_switch(filterx_eval_get_context());
   filterx_object_unref(selector);
   return result;
 }
@@ -440,6 +452,10 @@ _switch_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 }
 
 #if SYSLOG_NG_ENABLE_JIT
+
+#include "filterx/jit/jit.h"
+#include "filterx/jit/ffi.h"
+
 static void
 _switch_infer_types(FilterXExpr *s, FilterXTypeEnv *env)
 {
@@ -459,6 +475,75 @@ _switch_infer_types(FilterXExpr *s, FilterXTypeEnv *env)
   filterx_type_env_free(no_case_matched);
 
   s->static_type = FILTERX_STATIC_TYPE_UNKNOWN;
+}
+
+#define FX_JIT_SWITCH_TARGET_FAILED G_MINSSIZE
+
+__attribute__((used))
+gssize
+fx_jit_switch_find_target(FilterXSwitch *self, FilterXObject *selector)
+{
+  gssize target;
+
+  if (!_find_target(self, selector, &target))
+    return FX_JIT_SWITCH_TARGET_FAILED;
+  return target;
+}
+
+__attribute__((used))
+void
+fx_jit_switch_leave(FilterXEvalContext *context)
+{
+  _leave_switch(context);
+}
+
+static FilterXIRValue
+_switch_compile(FilterXExpr *s, FilterXJIT *jit)
+{
+  FilterXSwitch *self = (FilterXSwitch *) s;
+  FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+  FilterXIRValue block = filterx_jit_ir_get_current_block(jit);
+  FilterXIRValue failed_result = LLVMConstNull(ffi->ptr_ty);
+
+  FilterXIRSequence failed = filterx_jit_ir_add_new_sequence_to_block(jit, "switch_failed", block);
+  FilterXIRSequence target_failed = filterx_jit_ir_add_new_sequence_to_block(jit, "switch_target_failed", block);
+  FilterXIRSequence finish = filterx_jit_ir_add_new_sequence_to_block(jit, "switch_finish", block);
+
+  FilterXIRValue selector = filterx_expr_compile_or_eval_typed(self->selector, jit);
+  fx_jit_emit_exit_if(jit, LLVMBuildIsNull(ir, selector, "selector_is_null"), failed);
+
+  FilterXIRValue find_args[] = { fx_jit_emit_const_ptr(jit, self), selector };
+  FilterXIRType find_param_tys[] = { ffi->ptr_ty, ffi->ptr_ty };
+  FilterXIRValue target = fx_jit_emit_extern_call(jit, "fx_jit_switch_find_target", ffi->i64_ty,
+                                                  find_param_tys, find_args, 2);
+  filterx_jit_ir_clear_variables(jit);
+  FilterXIRValue target_is_missing = LLVMBuildICmp(ir, LLVMIntEQ, target,
+                                                   LLVMConstInt(ffi->i64_ty, FX_JIT_SWITCH_TARGET_FAILED, TRUE),
+                                                   "target_is_missing");
+  fx_jit_emit_exit_if(jit, target_is_missing, target_failed);
+
+  FilterXIRValue body_result = filterx_compound_expr_compile_ext(self->body, jit, target);
+  FilterXIRValue context = filterx_jit_ir_get_eval_context(jit);
+  FilterXIRType leave_param_tys[] = { ffi->ptr_ty };
+  fx_jit_emit_extern_call(jit, "fx_jit_switch_leave", ffi->void_ty, leave_param_tys, &context, 1);
+  fx_jit_emit_object_unref(jit, selector);
+  FilterXIRSequence body_seq = LLVMGetInsertBlock(ir);
+  LLVMBuildBr(ir, finish);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, target_failed);
+  fx_jit_emit_object_unref(jit, selector);
+  LLVMBuildBr(ir, failed);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, failed);
+  LLVMBuildBr(ir, finish);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, finish);
+  FilterXIRValue result = LLVMBuildPhi(ir, ffi->ptr_ty, "switch_result");
+  FilterXIRValue incoming_values[] = { failed_result, body_result };
+  FilterXIRSequence incoming_blocks[] = { failed, body_seq };
+  LLVMAddIncoming(result, incoming_values, incoming_blocks, 2);
+  return result;
 }
 
 #endif
@@ -488,6 +573,7 @@ filterx_switch_new(FilterXExpr *selector, GList *body)
   self->super.free_fn = _free;
 #if SYSLOG_NG_ENABLE_JIT
   self->super.infer_types = _switch_infer_types;
+  self->super.compile = _switch_compile;
 #endif
   self->cases = g_ptr_array_new_with_free_func((GDestroyNotify) filterx_expr_unref);
   self->literal_cache = g_hash_table_new_full((GHashFunc) filterx_object_hash, (GEqualFunc) filterx_object_equal,
