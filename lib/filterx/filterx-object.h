@@ -444,6 +444,12 @@ filterx_object_unref(FilterXObject *self)
   filterx_object_vunref(self);
 }
 
+static inline gboolean
+filterx_object_is_marshalled(FilterXObject *self)
+{
+  return !!self->type->unmarshal;
+}
+
 static inline FilterXObject *
 filterx_object_unmarshal(FilterXObject *self)
 {

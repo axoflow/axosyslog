@@ -166,6 +166,9 @@ filterx_expr_make_typed_object(FilterXExpr *self, FilterXObject *obj)
   if (!obj)
     return NULL;
 
+  if (!filterx_object_is_marshalled(obj))
+    return obj;
+
   FilterXObject *unmarshalled = filterx_object_unmarshal(obj);
 
   if (!unmarshalled)
