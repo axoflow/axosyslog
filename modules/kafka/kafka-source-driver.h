@@ -129,7 +129,9 @@ struct _KafkaSourceDriver
   struct _KafkaSourcePersist *tracked_persist;
   rd_kafka_topic_t *tracked_rkt;
   int32_t tracked_partition;
-  const gchar *persist_name;
+  /* set in init on the main thread: consumer threads assign partitions, and
+   * _format_persist_name() returns a static buffer */
+  gchar *persist_name;
 
   const gchar *stat_persist_name;
   GHashTable *stats_topics;

@@ -38,9 +38,12 @@
 
 typedef struct _KafkaSourcePersist KafkaSourcePersist;
 
-/* the "<topic>#<partition>" name of a partition's persist entry, also the key
- * the driver looks the KafkaSourcePersist instances up by */
+/* "<topic>#<partition>": the key the driver looks the KafkaSourcePersist
+ * instances up by, and the persist entry name used up to 4.31 */
 gchar *kafka_source_persist_format_name(const gchar *topic, int32_t partition, gchar *name, gsize name_size);
+/* "<driver persist name>.<topic>#<partition>": the persist entry name of a
+ * partition's bookmark, one per kafka() source; the caller frees it */
+gchar *kafka_source_persist_format_entry_name(KafkaSourceDriver *owner, const gchar *topic, int32_t partition);
 
 KafkaSourcePersist *kafka_source_persist_new(KafkaSourceDriver *owner);
 void kafka_source_persist_ref(KafkaSourcePersist *self);

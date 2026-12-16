@@ -107,6 +107,7 @@ EXTRA_DIST += \
 	tests/light/functional_tests/source_drivers/generator_source/test_generator_source.py \
 	tests/light/functional_tests/source_drivers/internal_source/test_internal_acceptance.py \
 	tests/light/functional_tests/source_drivers/kafka_source/test_kafka_source.py \
+	tests/light/functional_tests/source_drivers/kafka_source/test_kafka_source_bookmarks.py \
 	tests/light/functional_tests/source_drivers/network_source/proxyprotocol/test_pp_acceptance.py \
 	tests/light/functional_tests/source_drivers/network_source/proxyprotocol/test_pp_reload.py \
 	tests/light/functional_tests/source_drivers/network_source/proxyprotocol/test_pp_udp_oob_read.py \

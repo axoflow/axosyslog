@@ -1873,6 +1873,9 @@ kafka_sd_init(LogPipe *s)
       return FALSE;
     }
 
+  g_free(self->persist_name);
+  self->persist_name = g_strdup(log_pipe_get_persist_name(s));
+
   /* Order is important here
    *  - apply options first to have group.id set correctly
    *  - then decide strategy based on options, as it may affect worker and used queue count
@@ -1946,6 +1949,7 @@ kafka_sd_free(LogPipe *s)
   KafkaSourceDriver *self = (KafkaSourceDriver *) s;
 
   kafka_sd_options_destroy(&self->options);
+  g_free(self->persist_name);
 
   log_threaded_source_driver_free_method(s);
 }
