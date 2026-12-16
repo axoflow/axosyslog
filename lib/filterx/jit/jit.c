@@ -803,7 +803,7 @@ filterx_jit_global_init(void)
 
   /* For debugging: -time-passes -pass-remarks=inline -pass-remarks-missed=inline -pass-remarks-analysis=inline */
   const gchar *extra_args = g_getenv("SYSLOG_NG_FILTERX_JIT_LLVM_ARGS");
-  gchar *cmdline = g_strconcat("syslog-ng -inline-threshold=512 ", extra_args, NULL);
+  gchar *cmdline = g_strconcat("syslog-ng -inline-threshold=100 ", extra_args, NULL);
 
 
   GError *error = NULL;
