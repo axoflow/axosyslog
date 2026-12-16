@@ -256,4 +256,24 @@ Test(linux_kmsg_format, test_kmsg_truncated_and_overflowing_fields)
   log_msg_unref(parsed_message);
 }
 
+Test(linux_kmsg_format, test_kmsg_without_trailing_newline)
+{
+  /* The format handler strips trailing newlines before parsing, so the
+   * final line legitimately reaches the parser without one. */
+  gchar msg_single[] = "6,202,98513;Fake message";
+  gchar msg_kv[] = "6,202,98513;Fake message\n" \
+                   " DEVICE=b12:1";
+  LogMessage *parsed_message;
+
+  parsed_message = kmsg_parse_message(msg_single);
+  assert_log_message_value(parsed_message, LM_V_MESSAGE, "Fake message");
+  log_msg_unref(parsed_message);
+
+  parsed_message = kmsg_parse_message(msg_kv);
+  assert_log_message_value(parsed_message, LM_V_MESSAGE, "Fake message");
+  assert_log_kmsg_value(parsed_message, ".linux.DEVICE.major", "12");
+  assert_log_kmsg_value(parsed_message, ".linux.DEVICE.minor", "1");
+  log_msg_unref(parsed_message);
+}
+
 TestSuite(linux_kmsg_format, .init = setup, .fini = teardown);

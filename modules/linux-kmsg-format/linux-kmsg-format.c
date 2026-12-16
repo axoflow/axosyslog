@@ -100,16 +100,15 @@ static gboolean
 kmsg_parse_prio(const guchar *data, gsize *pos, gsize length, LogMessage *msg)
 {
   gint pri = 0;
+  gint digits = 0;
 
   while (*pos < length && data[*pos] != ',')
     {
       if (ch_isdigit(data[*pos]))
         {
-          gint digit = data[*pos] - '0';
-
-          if (pri > (G_MAXINT - digit) / 10)
+          if (++digits > 9)
             return FALSE;
-          pri = pri * 10 + digit;
+          pri = pri * 10 + (data[*pos] - '0');
         }
       else
         return FALSE;
@@ -144,17 +143,16 @@ static gboolean
 kmsg_parse_timestamp(const guchar *data, gsize *pos, gsize length, LogMessage *msg)
 {
   guint64 timestamp = 0;
+  gint digits = 0;
   gsize start = *pos;
 
   while (*pos < length && data[*pos] != ',' && data[*pos] != ';')
     {
       if (ch_isdigit(data[*pos]))
         {
-          guint64 digit = data[*pos] - '0';
-
-          if (timestamp > (G_MAXUINT64 - digit) / 10)
+          if (++digits > 19)
             return FALSE;
-          timestamp = timestamp * 10 + digit;
+          timestamp = timestamp * 10 + (data[*pos] - '0');
         }
       else
         return FALSE;
