@@ -309,6 +309,18 @@ filterx_jit_ir_get_eval_context(FilterXJIT *self)
 }
 
 FilterXIRValue
+filterx_jit_ir_load_member(FilterXJIT *self, FilterXIRValue object, gsize offset, FilterXIRType type,
+                           const gchar *name)
+{
+  g_assert(!self->mod_finalized);
+
+  LLVMValueRef member_offset = LLVMConstInt(self->ffi.i64_ty, offset, FALSE);
+  LLVMValueRef member = LLVMBuildInBoundsGEP2(self->ir, LLVMInt8TypeInContext(self->ctx), object,
+                                              &member_offset, 1, "");
+  return LLVMBuildLoad2(self->ir, type, member, name);
+}
+
+FilterXIRValue
 filterx_jit_ir_expect(FilterXJIT *self, FilterXIRValue value, FilterXIRValue expected)
 {
   g_assert(!self->mod_finalized);
@@ -836,6 +848,12 @@ FilterXIRValue filterx_jit_ir_get_current_block(FilterXJIT *self)
 }
 
 FilterXIRValue filterx_jit_ir_get_eval_context(FilterXJIT *self)
+{
+  g_assert_not_reached();
+}
+
+FilterXIRValue filterx_jit_ir_load_member(FilterXJIT *self, FilterXIRValue object, gsize offset, FilterXIRType type,
+                                          const gchar *name)
 {
   g_assert_not_reached();
 }
