@@ -52,12 +52,84 @@
 
 #include <grp.h>
 
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+
 #if SYSLOG_NG_HAVE_GETOPT_H
 #include <getopt.h>
 #endif
 
 #include <iv.h>
 #include <iv_signal.h>
+
+/*
+ * Default jemalloc options.  jemalloc reads this variable at startup when it
+ * is the malloc implementation, linked in or preloaded (the container
+ * images set LD_PRELOAD).  It is ignored by other allocators, and
+ * MALLOC_CONF in the environment overrides it, see
+ * https://jemalloc.net/jemalloc.3.html#tuning.
+ *
+ * A preloaded jemalloc only sees this variable if the executable exports
+ * it; it then takes precedence over the default malloc_conf that jemalloc
+ * itself defines.  The monolithic builds with JIT, which the container
+ * images are, export all their symbols (--export-dynamic).  In other builds
+ * jemalloc keeps its own default, MALLOC_CONF still works there.
+ *
+ * slab_sizes: by default the slabs of the 1-4 KiB size classes span 1-5
+ * pages and hold only 1-16 regions each (4 for 1 KiB).  A LogMessage with
+ * its inline payload falls into these classes.  At high message rates the
+ * thread caches cannot hold enough of them, most allocations reach the
+ * arena, and the arena creates and destroys a slab every few messages.
+ * With 16-page slabs a forking log path (every message cloned) needed
+ * about 12% fewer cycles per message (9090 -> 8000) in a 20 second loggen
+ * benchmark with 256 byte messages, and 5% less CPU per message with 1 KiB
+ * messages.  A plain log path is unaffected.
+ */
+const char *malloc_conf = "slab_sizes:1024-4096:16";
+
+/*
+ * glibc malloc tuning, the counterpart of malloc_conf above.
+ *
+ * M_TRIM_THRESHOLD: glibc returns the top of a heap to the kernel once the
+ * free space there exceeds the trim threshold (128 KiB by default), and
+ * faults it back in when the heap grows again.  The origin thread of a
+ * message frees the clones made of it in batches
+ * (LOG_MSG_FREE_QUEUE_BATCH_SIZE), and a batch of freed clones regularly
+ * leaves megabytes free at the top of a heap: with a forking log
+ * path the worker threads took about 0.6 page faults per message, all of
+ * them refilling trimmed memory.  Thresholds up to 4 MiB did not help, 8 MiB
+ * removed nearly all of them and 16 MiB all of them, which cut the cycles
+ * spent per message by about 4%.  The cost is up to 16 MiB of free memory
+ * kept at the top of each malloc arena.
+ *
+ * M_MMAP_THRESHOLD: setting the trim threshold also turns off glibc's
+ * dynamic mmap threshold, which would otherwise rise (from 128 KiB) as
+ * large mmap()ed blocks are freed, so that later blocks of that size come
+ * from the heap.  Set the mmap threshold explicitly instead, so that blocks
+ * up to 1 MiB are served from the heap rather than mmap()ed and munmap()ed
+ * every time.
+ *
+ * The defaults are left alone if the user tunes malloc through the
+ * environment (GLIBC_TUNABLES, MALLOC_*_), as mallopt() would override it.
+ * With jemalloc preloaded these calls only configure glibc's unused
+ * allocator.
+ */
+static void
+_tune_glibc_malloc(void)
+{
+#ifdef __GLIBC__
+  const gchar *tunables = getenv("GLIBC_TUNABLES");
+
+  if ((tunables && strstr(tunables, "glibc.malloc."))
+      || getenv("MALLOC_TRIM_THRESHOLD_") || getenv("MALLOC_MMAP_THRESHOLD_")
+      || getenv("MALLOC_TOP_PAD_"))
+    return;
+
+  mallopt(M_MMAP_THRESHOLD, 1 * 1024 * 1024);
+  mallopt(M_TRIM_THRESHOLD, 16 * 1024 * 1024);
+#endif
+}
 
 static gboolean display_version = FALSE;
 static gboolean display_module_registry = FALSE;
@@ -260,6 +332,7 @@ main(int argc, char *argv[])
   GOptionContext *ctx;
   GError *error = NULL;
 
+  _tune_glibc_malloc();
   console_global_init("syslog-ng");
   MainLoop *main_loop = main_loop_get_instance();
 
