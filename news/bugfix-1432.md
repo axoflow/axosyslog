@@ -1,0 +1,1 @@
+`linux-kmsg-format`: Fixed DEVICE values without a `:` separator copying the rest of the record buffer into `.linux.DEVICE.minor`/`.linux.DEVICE.name`, and hardened end-of-buffer and overflow checks in the parser.
