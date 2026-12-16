@@ -29,6 +29,7 @@
 #include "filterx/filterx-scope-var-layout.h"
 #include "filterx/filterx-ast.h"
 #include "filterx/jit/jit.h"
+#include "logpipe.h"
 #include "cfg-lexer.h"
 #include "messages.h"
 
@@ -37,7 +38,10 @@ struct _FilterXScript
   GlobalConfig *cfg;
   FilterXExpr *block;
   FilterXScopeVariableLayout *scope_var_layout;
+  FilterXJITExecFunc jit_exec;
 };
+
+#define FILTERX_SCRIPT_JIT_BLOCK_NAME "script"
 
 static void
 _inject_toplevel_token(CfgLexer *lexer)
@@ -111,7 +115,7 @@ _compile_block(FilterXScript *self)
   if (!filterx_expr_can_compile(self->block))
     return;
 
-  filterx_jit_ir_add_new_block(jit, "script", self->scope_var_layout);
+  filterx_jit_ir_add_new_block(jit, FILTERX_SCRIPT_JIT_BLOCK_NAME, self->scope_var_layout);
   FilterXIRValue result = filterx_expr_compile(self->block, jit);
   filterx_jit_ir_finish_current_block(jit, result);
 }
@@ -163,6 +167,38 @@ filterx_script_deinit(FilterXScript *self)
 
   filterx_expr_deinit(self->block, self->cfg);
   return TRUE;
+}
+
+gboolean
+filterx_script_setup_jit_exec(FilterXScript *self, GError **error)
+{
+  FilterXJIT *jit = filterx_config_get(self->cfg)->jit;
+
+  if (!jit)
+    return TRUE;
+
+  FilterXJITAddress addr = filterx_jit_lookup(jit, FILTERX_SCRIPT_JIT_BLOCK_NAME, error);
+  self->jit_exec = (FilterXJITExecFunc) (guintptr) addr;
+  return !!addr;
+}
+
+FilterXEvalResult
+filterx_script_exec(FilterXScript *self, LogMessage *msg)
+{
+  FilterXEvalContext eval_context;
+  FilterXEvalResult result;
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT;
+
+  LogMessagePin pin = log_msg_pin_payload(msg);
+  FILTERX_EVAL_BEGIN_CONTEXT(eval_context, NULL, msg, self->scope_var_layout)
+  {
+    eval_context.path_options = &path_options;
+    result = filterx_eval_exec(&eval_context, self->block, self->jit_exec);
+  }
+  FILTERX_EVAL_END_CONTEXT(eval_context);
+  log_msg_unpin_payload(msg, pin);
+
+  return result;
 }
 
 void

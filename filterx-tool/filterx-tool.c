@@ -21,6 +21,9 @@
  */
 
 #include "filterx/filterx-script.h"
+#include "filterx/filterx-config.h"
+#include "logmsg/logmsg.h"
+#include "module-config.h"
 #include "resolved-configurable-paths.h"
 #include "mainloop.h"
 #include "apphook.h"
@@ -47,11 +50,17 @@ typedef void (*FilterXScriptAction)(FilterXScript *script);
 
 static gboolean script_syntax_only;
 static gboolean script_print_ast;
+static gboolean script_jit;
+static gint script_benchmark;
+static gchar *script_message;
 
 static GOptionEntry script_options[] =
 {
   { "syntax-only", 's', 0, G_OPTION_ARG_NONE, &script_syntax_only, "Only parse the script and report whether it is valid", NULL },
   { "print-ast", 'p', 0, G_OPTION_ARG_NONE, &script_print_ast, "Print the abstract syntax tree of the script as JSON", NULL },
+  { "jit", 'j', 0, G_OPTION_ARG_NONE, &script_jit, "Compile the script with the FilterX JIT", NULL },
+  { "benchmark", 'b', 0, G_OPTION_ARG_INT, &script_benchmark, "Run the script <count> times and report the time of a run", "<count>" },
+  { "message", 'm', 0, G_OPTION_ARG_STRING, &script_message, "Run the script on a message with <text> as $MSG", "<text>" },
   { NULL },
 };
 
@@ -71,9 +80,41 @@ _print_ast(FilterXScript *script)
   g_string_free(json, TRUE);
 }
 
+static LogMessage *
+_create_message(void)
+{
+  LogMessage *msg = log_msg_new_empty();
+
+  if (script_message)
+    log_msg_set_value(msg, LM_V_MESSAGE, script_message, -1);
+  return msg;
+}
+
+static void
+_benchmark(FilterXScript *script)
+{
+  gint matched = 0;
+  gint64 started = g_get_monotonic_time();
+
+  for (gint i = 0; i < script_benchmark; i++)
+    {
+      LogMessage *msg = _create_message();
+
+      if (filterx_script_exec(script, msg) == FXE_SUCCESS)
+        matched++;
+      log_msg_unref(msg);
+    }
+
+  gint64 elapsed_usec = g_get_monotonic_time() - started;
+  printf("runs: %d, matched: %d, ns/run: %.1f\n", script_benchmark, matched,
+         elapsed_usec * 1000.0 / script_benchmark);
+}
+
 static FilterXScriptAction
 _select_script_action(void)
 {
+  if (script_benchmark > 0)
+    return _benchmark;
   if (script_print_ast)
     return _print_ast;
   if (script_syntax_only)
@@ -84,20 +125,31 @@ _select_script_action(void)
 static FilterXScript *
 _load_script_file(GlobalConfig *cfg, const gchar *fname)
 {
+  ModuleConfig *fx_cfg = &filterx_config_get(cfg)->super;
+
+  filterx_config_enable_jit(filterx_config_get(cfg), script_jit);
+  if (!module_config_init(fx_cfg, cfg))
+    return NULL;
+
   FilterXScript *script = filterx_script_new(cfg);
 
   if (filterx_script_load_file(script, fname) && filterx_script_init(script))
-    return script;
+    {
+      module_config_post_cfg_init(fx_cfg, cfg);
+      if (filterx_script_setup_jit_exec(script, NULL))
+        return script;
+    }
 
   filterx_script_free(script);
   return NULL;
 }
 
 static void
-_unload_script(FilterXScript *script)
+_unload_script(GlobalConfig *cfg, FilterXScript *script)
 {
   filterx_script_deinit(script);
   filterx_script_free(script);
+  module_config_deinit(&filterx_config_get(cfg)->super, cfg);
 }
 
 static gint
@@ -128,7 +180,7 @@ _script_main(GlobalConfig *cfg, gint argc, gchar *argv[])
     return 1;
 
   action(script);
-  _unload_script(script);
+  _unload_script(cfg, script);
   return 0;
 }
 
