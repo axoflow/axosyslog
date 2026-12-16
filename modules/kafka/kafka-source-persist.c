@@ -633,6 +633,23 @@ kafka_source_persist_format_name(const gchar *topic, int32_t partition, gchar *n
   return name;
 }
 
+gchar *
+kafka_source_persist_format_entry_name(KafkaSourceDriver *owner, const gchar *topic, int32_t partition)
+{
+  return g_strdup_printf("%s.%s#%d", owner->persist_name, topic, partition);
+}
+
+/* Up to 4.31 the entry was named "<topic>#<partition>", shared by every kafka() source reading that partition. */
+static void
+_move_legacy_entry(KafkaSourcePersist *self, const gchar *legacy_name, const gchar *entry_name)
+{
+  if (persist_state_entry_exists(self->persist_state, entry_name))
+    return;
+  if (!persist_state_entry_exists(self->persist_state, legacy_name))
+    return;
+  persist_state_move_entry(self->persist_state, legacy_name, entry_name);
+}
+
 gboolean
 kafka_source_persist_init(KafkaSourcePersist *self,
                           PersistState *persist_state,
@@ -646,10 +663,15 @@ kafka_source_persist_init(KafkaSourcePersist *self,
   g_strlcpy(self->topic, topic, sizeof(self->topic));
   self->partition = partition;
 
-  gchar persist_name[MAX_KAFKA_PARTITION_KEY_NAME_LEN];
-  kafka_source_persist_format_name(topic, partition, persist_name, sizeof(persist_name));
-  return _load_persist_entry(self, persist_name, override_position) ||
-         _create_persist_entry(self, persist_name, override_position);
+  gchar legacy_name[MAX_KAFKA_PARTITION_KEY_NAME_LEN];
+  kafka_source_persist_format_name(topic, partition, legacy_name, sizeof(legacy_name));
+  gchar *persist_name = kafka_source_persist_format_entry_name(self->owner, topic, partition);
+  _move_legacy_entry(self, legacy_name, persist_name);
+
+  gboolean result = _load_persist_entry(self, persist_name, override_position) ||
+                    _create_persist_entry(self, persist_name, override_position);
+  g_free(persist_name);
+  return result;
 }
 
 

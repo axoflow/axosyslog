@@ -257,11 +257,11 @@ Test(kafka_source, state_update_timeout_below_minimum_is_raised_with_a_warning)
  *  Persist entry name
  * ************************
  *
- * kafka_source_persist_format_name() builds the persist entry name, which is
- * also the hash key the driver finds the KafkaSourcePersist instances by (see
- * _find_persist() / _partitions_persists_create() in kafka-source-driver.c).
- * Any change to the "<topic>#<partition>" format would silently break offset
- * recovery from on-disk state files for upgraded users.
+ * kafka_source_persist_format_name() builds the hash key the driver finds the
+ * KafkaSourcePersist instances by (see _find_persist() /
+ * _partitions_persists_create() in kafka-source-driver.c), and the persist
+ * entry name used up to 4.31. Any change to the "<topic>#<partition>" format
+ * would silently break moving those entries for upgraded users.
  */
 
 struct persist_name_test_params
@@ -592,6 +592,15 @@ Test(kafka_source, log_msg_size_trims_the_payload)
  *  offset tracker
  * ******************/
 
+static KafkaSourceDriver *
+_new_driver(const gchar *persist_name)
+{
+  KafkaSourceDriver *driver = (KafkaSourceDriver *) kafka_sd_new(configuration);
+  /* kafka_sd_init() sets it in production; these tests never init the driver */
+  driver->persist_name = g_strdup(persist_name);
+  return driver;
+}
+
 static void
 _ack_offset(KafkaSourcePersist *persist, PersistState *state, int64_t offset)
 {
@@ -619,14 +628,13 @@ _persist_entry_version(PersistState *state, const gchar *persist_name)
 Test(kafka_source, persist_with_unknown_version_is_replaced)
 {
   const gchar *persist_file = "test_kafka_persist_version.persist";
-  gchar persist_name[MAX_KAFKA_PARTITION_KEY_NAME_LEN];
-  kafka_source_persist_format_name("topic", 0, persist_name, sizeof(persist_name));
 
   unlink(persist_file);
   PersistState *state = persist_state_new(persist_file);
   cr_assert(persist_state_start(state));
 
-  KafkaSourceDriver *driver = (KafkaSourceDriver *) kafka_sd_new(configuration);
+  KafkaSourceDriver *driver = _new_driver("kafka.test");
+  gchar *persist_name = kafka_source_persist_format_entry_name(driver, "topic", 0);
   KafkaSourcePersist *persist = kafka_source_persist_new(driver);
   cr_assert(kafka_source_persist_init(persist, state, "topic", 0, RD_KAFKA_OFFSET_STORED, FALSE));
   kafka_source_persist_unref(persist);
@@ -642,6 +650,62 @@ Test(kafka_source, persist_with_unknown_version_is_replaced)
   cr_assert(kafka_source_persist_init(persist, state, "topic", 0, RD_KAFKA_OFFSET_STORED, FALSE));
   cr_assert_eq(_persist_entry_version(state, persist_name), 1);
 
+  g_free(persist_name);
+  kafka_source_persist_unref(persist);
+  log_pipe_unref(&driver->super.super.super.super);
+  cancel_and_destroy_persist_state(state);
+}
+
+/* Two kafka() sources reading the same partition must not share a bookmark. */
+Test(kafka_source, persist_entries_are_kept_per_driver)
+{
+  const gchar *persist_file = "test_kafka_persist_per_driver.persist";
+
+  unlink(persist_file);
+  PersistState *state = persist_state_new(persist_file);
+  cr_assert(persist_state_start(state));
+
+  KafkaSourceDriver *driver_a = _new_driver("kafka.a");
+  KafkaSourceDriver *driver_b = _new_driver("kafka.b");
+  KafkaSourcePersist *persist_a = kafka_source_persist_new(driver_a);
+  KafkaSourcePersist *persist_b = kafka_source_persist_new(driver_b);
+  cr_assert(kafka_source_persist_init(persist_a, state, "topic", 0, RD_KAFKA_OFFSET_STORED, FALSE));
+  cr_assert(kafka_source_persist_init(persist_b, state, "topic", 0, RD_KAFKA_OFFSET_STORED, FALSE));
+
+  cr_assert(persist_state_entry_exists(state, "kafka.a.topic#0"));
+  cr_assert(persist_state_entry_exists(state, "kafka.b.topic#0"));
+
+  kafka_source_persist_unref(persist_a);
+  kafka_source_persist_unref(persist_b);
+  log_pipe_unref(&driver_a->super.super.super.super);
+  log_pipe_unref(&driver_b->super.super.super.super);
+  cancel_and_destroy_persist_state(state);
+}
+
+/* Up to 4.31 the bookmark was named "<topic>#<partition>": an upgraded source continues from it. */
+Test(kafka_source, legacy_persist_entry_is_moved_to_the_driver_entry)
+{
+  const gchar *persist_file = "test_kafka_persist_legacy.persist";
+
+  unlink(persist_file);
+  PersistState *state = persist_state_new(persist_file);
+  cr_assert(persist_state_start(state));
+
+  KafkaSourceDriver *driver = _new_driver("kafka.test");
+  KafkaSourcePersist *persist = kafka_source_persist_new(driver);
+  cr_assert(kafka_source_persist_init(persist, state, "topic", 0, RD_KAFKA_OFFSET_STORED, TRUE));
+  kafka_source_persist_track_offset(persist, 41);
+  _ack_offset(persist, state, 41);
+  kafka_source_persist_unref(persist);
+  cr_assert(persist_state_rename_entry(state, "kafka.test.topic#0", "topic#0"));
+
+  persist = kafka_source_persist_new(driver);
+  cr_assert(kafka_source_persist_init(persist, state, "topic", 0, RD_KAFKA_OFFSET_STORED, TRUE));
+
+  int64_t position;
+  kafka_source_persist_load_position(persist, &position);
+  cr_assert_eq(position, 41);
+
   kafka_source_persist_unref(persist);
   log_pipe_unref(&driver->super.super.super.super);
   cancel_and_destroy_persist_state(state);
@@ -656,7 +720,7 @@ Test(kafka_source, offset_tracker_commits_past_offsets_never_received)
   PersistState *state = persist_state_new(persist_file);
   cr_assert(persist_state_start(state));
 
-  KafkaSourceDriver *driver = (KafkaSourceDriver *) kafka_sd_new(configuration);
+  KafkaSourceDriver *driver = _new_driver("kafka.test");
   KafkaSourcePersist *persist = kafka_source_persist_new(driver);
   cr_assert(kafka_source_persist_init(persist, state, "topic", 0, RD_KAFKA_OFFSET_STORED, TRUE));
 
@@ -686,7 +750,7 @@ Test(kafka_source, offset_tracker_run_to_window_edge_does_not_abort)
   PersistState *state = persist_state_new(persist_file);
   cr_assert(persist_state_start(state));
 
-  KafkaSourceDriver *driver = (KafkaSourceDriver *) kafka_sd_new(configuration);
+  KafkaSourceDriver *driver = _new_driver("kafka.test");
   KafkaSourcePersist *persist = kafka_source_persist_new(driver);
   cr_assert(kafka_source_persist_init(persist, state, "topic", 0, RD_KAFKA_OFFSET_STORED, TRUE));
 
@@ -717,7 +781,7 @@ Test(kafka_source, offset_tracker_marks_a_long_gap_while_offsets_are_in_flight)
   PersistState *state = persist_state_new(persist_file);
   cr_assert(persist_state_start(state));
 
-  KafkaSourceDriver *driver = (KafkaSourceDriver *) kafka_sd_new(configuration);
+  KafkaSourceDriver *driver = _new_driver("kafka.test");
   KafkaSourcePersist *persist = kafka_source_persist_new(driver);
   cr_assert(kafka_source_persist_init(persist, state, "topic", 0, RD_KAFKA_OFFSET_STORED, TRUE));
 
@@ -747,7 +811,7 @@ Test(kafka_source, offset_tracker_jump_with_nothing_in_flight)
   PersistState *state = persist_state_new(persist_file);
   cr_assert(persist_state_start(state));
 
-  KafkaSourceDriver *driver = (KafkaSourceDriver *) kafka_sd_new(configuration);
+  KafkaSourceDriver *driver = _new_driver("kafka.test");
   KafkaSourcePersist *persist = kafka_source_persist_new(driver);
   cr_assert(kafka_source_persist_init(persist, state, "topic", 0, RD_KAFKA_OFFSET_STORED, TRUE));
 
@@ -777,7 +841,7 @@ Test(kafka_source, offset_tracker_gap_below_the_window)
   PersistState *state = persist_state_new(persist_file);
   cr_assert(persist_state_start(state));
 
-  KafkaSourceDriver *driver = (KafkaSourceDriver *) kafka_sd_new(configuration);
+  KafkaSourceDriver *driver = _new_driver("kafka.test");
   KafkaSourcePersist *persist = kafka_source_persist_new(driver);
   cr_assert(kafka_source_persist_init(persist, state, "topic", 0, RD_KAFKA_OFFSET_STORED, TRUE));
 
@@ -806,7 +870,7 @@ Test(kafka_source, offset_tracker_shift_after_window_growth_keeps_tracked_offset
   PersistState *state = persist_state_new(persist_file);
   cr_assert(persist_state_start(state));
 
-  KafkaSourceDriver *driver = (KafkaSourceDriver *) kafka_sd_new(configuration);
+  KafkaSourceDriver *driver = _new_driver("kafka.test");
   KafkaSourcePersist *persist = kafka_source_persist_new(driver);
   cr_assert(kafka_source_persist_init(persist, state, "topic", 0, RD_KAFKA_OFFSET_STORED, TRUE));
 
