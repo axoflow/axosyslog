@@ -93,6 +93,9 @@ FilterXIRSequence filterx_jit_ir_add_new_sequence_to_block(FilterXJIT *self, con
 
 FilterXIRValue filterx_jit_ir_get_eval_context(FilterXJIT *self);
 
+FilterXIRValue filterx_jit_ir_expect(FilterXJIT *self, FilterXIRValue value, FilterXIRValue expected);
+FilterXIRValue filterx_jit_ir_unlikely(FilterXJIT *self, FilterXIRValue condition);
+
 FilterXIRValue filterx_jit_ir_get_variable(FilterXJIT *self, gint scope_var_idx);
 FilterXIRValue filterx_jit_ir_is_variable_uninitialized(FilterXJIT *self, FilterXIRValue variable);
 void filterx_jit_ir_clear_variables(FilterXJIT *self);

@@ -114,7 +114,8 @@ _compile_assign_to_lhs(FilterXAssign *self, FilterXJIT *jit)
   FilterXIRSequence assign = filterx_jit_ir_create_sequence(jit, "assign_value", block);
   FilterXIRSequence finish = filterx_jit_ir_create_sequence(jit, "assign_finish", block);
 
-  LLVMBuildCondBr(ir, LLVMBuildIsNull(ir, value, "rhs_is_null"), rhs_null, assign);
+  FilterXIRValue rhs_is_null = LLVMBuildIsNull(ir, value, "rhs_is_null");
+  LLVMBuildCondBr(ir, filterx_jit_ir_unlikely(jit, rhs_is_null), rhs_null, assign);
 
   filterx_jit_ir_add_sequence_to_block(jit, rhs_null, block);
   filterx_jit_ir_set_insert_point_to_sequence_tail(jit, rhs_null);
@@ -162,7 +163,8 @@ _compile_nullv_assign_to_lhs(FilterXAssign *self, FilterXJIT *jit)
   FilterXIRSequence assign = filterx_jit_ir_create_sequence(jit, "nullv_assign_value", block);
   FilterXIRSequence finish = filterx_jit_ir_create_sequence(jit, "nullv_assign_finish", block);
 
-  LLVMBuildCondBr(ir, LLVMBuildIsNull(ir, value, "rhs_is_null"), rhs_error, check_null);
+  FilterXIRValue rhs_is_null = LLVMBuildIsNull(ir, value, "rhs_is_null");
+  LLVMBuildCondBr(ir, filterx_jit_ir_unlikely(jit, rhs_is_null), rhs_error, check_null);
 
   filterx_jit_ir_add_sequence_to_block(jit, rhs_error, block);
   filterx_jit_ir_set_insert_point_to_sequence_tail(jit, rhs_error);

@@ -386,6 +386,7 @@ _compound_compile(FilterXExpr *s, FilterXJIT *jit)
 
       FilterXIRValue result = filterx_expr_compile_or_eval(child, jit);
       FilterXIRValue action = _emit_process_expr_result(jit, result, child, eval_ctx, result_slot);
+      action = filterx_jit_ir_expect(jit, action, LLVMConstInt(ffi->i32_ty, FXC_STEP_CONTINUE, FALSE));
 
       prev_switch = LLVMBuildSwitch(ir, action, mark_failure, 2);
       LLVMAddCase(prev_switch, LLVMConstInt(ffi->i32_ty, FXC_STEP_STOP_TRUE, FALSE), finish);

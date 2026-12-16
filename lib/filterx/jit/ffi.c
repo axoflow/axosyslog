@@ -138,7 +138,7 @@ fx_jit_emit_expr_propagate_to_error_if_null(FilterXJIT *jit, FilterXExpr *expr, 
   FilterXIRSequence continue_seq = filterx_jit_ir_create_sequence(jit, "continue", block);
 
   FilterXIRValue is_null = LLVMBuildIsNull(ir, result, "is_null");
-  LLVMBuildCondBr(ir, is_null, propagate_seq, continue_seq);
+  LLVMBuildCondBr(ir, filterx_jit_ir_unlikely(jit, is_null), propagate_seq, continue_seq);
 
   filterx_jit_ir_add_sequence_to_block(jit, propagate_seq, block);
   filterx_jit_ir_set_insert_point_to_sequence_tail(jit, propagate_seq);

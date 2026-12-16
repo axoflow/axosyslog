@@ -524,7 +524,7 @@ _compile_binary_arithmetic(FilterXExpr *s, FilterXJIT *jit, const gchar *fn_name
 
   /* if (!lhs) goto finish; */
   FilterXIRValue lhs_is_null = LLVMBuildIsNull(ir, lhs, "lhs_is_null");
-  LLVMBuildCondBr(ir, lhs_is_null, lhs_null, eval_rhs);
+  LLVMBuildCondBr(ir, filterx_jit_ir_unlikely(jit, lhs_is_null), lhs_null, eval_rhs);
 
   filterx_jit_ir_add_sequence_to_block(jit, lhs_null, block);
   filterx_jit_ir_set_insert_point_to_sequence_tail(jit, lhs_null);
@@ -539,7 +539,7 @@ _compile_binary_arithmetic(FilterXExpr *s, FilterXJIT *jit, const gchar *fn_name
 
   /* if (!rhs) { unref(lhs); goto finish; } */
   FilterXIRValue rhs_is_null = LLVMBuildIsNull(ir, rhs, "rhs_is_null");
-  LLVMBuildCondBr(ir, rhs_is_null, rhs_null, do_op);
+  LLVMBuildCondBr(ir, filterx_jit_ir_unlikely(jit, rhs_is_null), rhs_null, do_op);
 
   filterx_jit_ir_add_sequence_to_block(jit, rhs_null, block);
   filterx_jit_ir_set_insert_point_to_sequence_tail(jit, rhs_null);

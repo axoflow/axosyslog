@@ -308,6 +308,27 @@ filterx_jit_ir_get_eval_context(FilterXJIT *self)
   return self->current_eval_context;
 }
 
+FilterXIRValue
+filterx_jit_ir_expect(FilterXJIT *self, FilterXIRValue value, FilterXIRValue expected)
+{
+  g_assert(!self->mod_finalized);
+
+  const gchar *name = "llvm.expect";
+  unsigned intrinsic = LLVMLookupIntrinsicID(name, strlen(name));
+  LLVMTypeRef value_ty = LLVMTypeOf(value);
+  LLVMValueRef fn = LLVMGetIntrinsicDeclaration(self->mod, intrinsic, &value_ty, 1);
+  LLVMTypeRef fn_ty = LLVMIntrinsicGetType(self->ctx, intrinsic, &value_ty, 1);
+  LLVMValueRef args[] = { value, expected };
+
+  return LLVMBuildCall2(self->ir, fn_ty, fn, args, G_N_ELEMENTS(args), "");
+}
+
+FilterXIRValue
+filterx_jit_ir_unlikely(FilterXJIT *self, FilterXIRValue condition)
+{
+  return filterx_jit_ir_expect(self, condition, LLVMConstInt(LLVMTypeOf(condition), FALSE, FALSE));
+}
+
 void
 filterx_jit_ir_finish_current_block(FilterXJIT *self, FilterXIRValue result)
 {
@@ -815,6 +836,16 @@ FilterXIRValue filterx_jit_ir_get_current_block(FilterXJIT *self)
 }
 
 FilterXIRValue filterx_jit_ir_get_eval_context(FilterXJIT *self)
+{
+  g_assert_not_reached();
+}
+
+FilterXIRValue filterx_jit_ir_expect(FilterXJIT *self, FilterXIRValue value, FilterXIRValue expected)
+{
+  g_assert_not_reached();
+}
+
+FilterXIRValue filterx_jit_ir_unlikely(FilterXJIT *self, FilterXIRValue condition)
 {
   g_assert_not_reached();
 }
