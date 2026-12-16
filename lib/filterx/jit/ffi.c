@@ -127,6 +127,17 @@ fx_jit_emit_expr_make_typed_object(FilterXJIT *jit, FilterXExpr *expr, FilterXIR
   return result;
 }
 
+void
+fx_jit_emit_exit_if(FilterXJIT *jit, FilterXIRValue condition, FilterXIRSequence exit_seq)
+{
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+  FilterXIRSequence continue_seq = filterx_jit_ir_add_new_sequence_to_block(jit, "continue",
+                                   filterx_jit_ir_get_current_block(jit));
+
+  LLVMBuildCondBr(ir, filterx_jit_ir_unlikely(jit, condition), exit_seq, continue_seq);
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, continue_seq);
+}
+
 FilterXIRValue
 fx_jit_emit_expr_propagate_to_error_if_null(FilterXJIT *jit, FilterXExpr *expr, FilterXIRValue result)
 {
@@ -216,6 +227,12 @@ fx_jit_emit_boolean_new(FilterXJIT *jit, gboolean value)
   FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
   FilterXIRValue args[] = { LLVMConstInt(ffi->i32_ty, value, FALSE) };
   return _emit_call(jit, jit->ffi.boolean_new, args, 1);
+}
+
+FilterXIRValue
+fx_jit_emit_boolean_from_truthy(FilterXJIT *jit, FilterXIRValue truthy)
+{
+  return _emit_call(jit, jit->ffi.boolean_new, &truthy, 1);
 }
 
 void

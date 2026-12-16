@@ -325,17 +325,6 @@ _emit_exit_releasing_result(FilterXJIT *jit, FXCompoundExprExit *self, FilterXIR
 }
 
 static void
-_emit_exit_if(FilterXJIT *jit, FilterXIRValue condition, FilterXIRSequence exit_seq)
-{
-  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
-  FilterXIRSequence continue_seq = filterx_jit_ir_add_new_sequence_to_block(jit, "continue",
-                                   filterx_jit_ir_get_current_block(jit));
-
-  LLVMBuildCondBr(ir, filterx_jit_ir_unlikely(jit, condition), exit_seq, continue_seq);
-  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, continue_seq);
-}
-
-static void
 _emit_report_expr_result(FilterXJIT *jit, FilterXExpr *child, FilterXIRValue result, gboolean success)
 {
   FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
@@ -360,7 +349,7 @@ _emit_falsy_exit(FilterXJIT *jit, FilterXExpr *child, FilterXIRValue result, FXC
 
   FilterXIRValue truthy = fx_jit_emit_object_truthy(jit, result);
   FilterXIRValue is_falsy = LLVMBuildICmp(ir, LLVMIntEQ, truthy, LLVMConstInt(ffi->i32_ty, 0, FALSE), "is_falsy");
-  _emit_exit_if(jit, is_falsy, report);
+  fx_jit_emit_exit_if(jit, is_falsy, report);
   FilterXIRSequence continue_seq = LLVMGetInsertBlock(ir);
 
   filterx_jit_ir_set_insert_point_to_sequence_tail(jit, report);
@@ -381,7 +370,7 @@ _emit_trace(FilterXJIT *jit, FilterXExpr *child, FilterXIRValue result)
 
   FilterXIRValue tracing = LLVMBuildLoad2(ir, ffi->i32_ty, fx_jit_emit_const_ptr(jit, &trace_flag), "trace_flag");
   FilterXIRValue is_tracing = LLVMBuildICmp(ir, LLVMIntNE, tracing, LLVMConstInt(ffi->i32_ty, 0, FALSE), "is_tracing");
-  _emit_exit_if(jit, is_tracing, trace);
+  fx_jit_emit_exit_if(jit, is_tracing, trace);
   FilterXIRSequence continue_seq = LLVMGetInsertBlock(ir);
 
   filterx_jit_ir_set_insert_point_to_sequence_tail(jit, trace);
@@ -404,7 +393,7 @@ _emit_control_modifier_exit(FilterXJIT *jit, FilterXIRValue result, FXCompoundEx
   FilterXIRValue is_set = LLVMBuildICmp(ir, LLVMIntNE, modifier, LLVMConstInt(ffi->i32_ty, FXC_UNSET, FALSE),
                                         "is_control_modifier_set");
   LLVMAddIncoming(stopped->result, &result, &origin, 1);
-  _emit_exit_if(jit, is_set, stopped->seq);
+  fx_jit_emit_exit_if(jit, is_set, stopped->seq);
 }
 
 static void
@@ -413,7 +402,7 @@ _emit_statement(FilterXJIT *jit, FilterXExpr *child, FilterXIRValue result, Filt
 {
   FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
 
-  _emit_exit_if(jit, LLVMBuildIsNull(ir, result, "is_null"), failed);
+  fx_jit_emit_exit_if(jit, LLVMBuildIsNull(ir, result, "is_null"), failed);
   if (!child->ignore_falsy_result)
     _emit_falsy_exit(jit, child, result, falsy);
   _emit_trace(jit, child, result);
