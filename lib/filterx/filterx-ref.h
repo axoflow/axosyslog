@@ -115,7 +115,7 @@ filterx_ref_unset_parent_container(FilterXObject *s)
     {
       FilterXRef *self = (FilterXRef *) s;
 
-      filterx_weakref_set(&self->parent_container, NULL);
+      filterx_weakref_clear(&self->parent_container);
     }
 }
 
@@ -174,7 +174,7 @@ filterx_ref_ground_unchecked(FilterXObject *s)
   FilterXRef *self = (FilterXRef *) s;
 
   s->floating_ref = FALSE;
-  filterx_weakref_set(&self->parent_container, NULL);
+  filterx_weakref_clear(&self->parent_container);
   self->shadowed_xref = NULL;
   return s;
 }
