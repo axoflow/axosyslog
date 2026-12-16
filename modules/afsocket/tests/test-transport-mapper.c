@@ -31,7 +31,7 @@ transport_mapper_dummy_new(void)
 {
   TransportMapper *self = g_new0(TransportMapper, 1);
 
-  transport_mapper_init_instance(self, "dummy");
+  transport_mapper_init_instance(self, "dummy", AFSOCKET_DIR_SEND);
   return self;
 }
 
@@ -59,12 +59,15 @@ setup(void)
 {
   transport_mapper = transport_mapper_dummy_new();
   app_startup();
+  configuration = cfg_new_snippet();
 }
 
 static void
 teardown(void)
 {
   transport_mapper_free(transport_mapper);
+  cfg_free(configuration);
+  configuration = NULL;
   app_shutdown();
 }
 

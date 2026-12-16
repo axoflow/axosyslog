@@ -62,16 +62,16 @@ typedef struct _TransportMapperInet
   gpointer secret_store_cb_data;
 } TransportMapperInet;
 
+/* protocols implemented by plugins may have a default port of their own,
+ * which takes precedence over the default port of the transport */
 static inline gint
 transport_mapper_inet_get_server_port(const TransportMapper *self)
 {
-  return ((TransportMapperInet *) self)->server_port;
-}
+  gint proto_default_inet_port = transport_mapper_get_proto_default_inet_port(self);
 
-static inline void
-transport_mapper_inet_set_server_port(TransportMapper *self, gint server_port)
-{
-  ((TransportMapperInet *) self)->server_port = server_port;
+  if (proto_default_inet_port)
+    return proto_default_inet_port;
+  return ((const TransportMapperInet *) self)->server_port;
 }
 
 static inline const gchar *
@@ -95,14 +95,15 @@ transport_mapper_inet_set_tls_verifier(TransportMapperInet *self, TLSVerifier *t
   self->tls_verifier = tls_verifier;
 }
 
-void transport_mapper_inet_init_instance(TransportMapperInet *self, const gchar *transport);
-TransportMapperInet *transport_mapper_inet_new_instance(const gchar *transport);
+void transport_mapper_inet_init_instance(TransportMapperInet *self, const gchar *transport,
+                                         AFSocketDirection direction);
+TransportMapperInet *transport_mapper_inet_new_instance(const gchar *transport, AFSocketDirection direction);
 gboolean transport_mapper_inet_validate_tls_options(TransportMapperInet *self);
-TransportMapper *transport_mapper_tcp_new(void);
-TransportMapper *transport_mapper_tcp6_new(void);
-TransportMapper *transport_mapper_udp_new(void);
-TransportMapper *transport_mapper_udp6_new(void);
-TransportMapper *transport_mapper_network_new(void);
-TransportMapper *transport_mapper_syslog_new(void);
+TransportMapper *transport_mapper_tcp_new(AFSocketDirection direction);
+TransportMapper *transport_mapper_tcp6_new(AFSocketDirection direction);
+TransportMapper *transport_mapper_udp_new(AFSocketDirection direction);
+TransportMapper *transport_mapper_udp6_new(AFSocketDirection direction);
+TransportMapper *transport_mapper_network_new(AFSocketDirection direction);
+TransportMapper *transport_mapper_syslog_new(AFSocketDirection direction);
 
 #endif

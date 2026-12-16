@@ -276,9 +276,9 @@ transport_mapper_inet_free_method(TransportMapper *s)
 }
 
 void
-transport_mapper_inet_init_instance(TransportMapperInet *self, const gchar *transport)
+transport_mapper_inet_init_instance(TransportMapperInet *self, const gchar *transport, AFSocketDirection direction)
 {
-  transport_mapper_init_instance(&self->super, transport);
+  transport_mapper_init_instance(&self->super, transport, direction);
   self->super.apply_transport = transport_mapper_inet_apply_transport_method;
   self->super.setup_stack = transport_mapper_inet_setup_stack;
   self->super.init = transport_mapper_inet_init;
@@ -288,11 +288,11 @@ transport_mapper_inet_init_instance(TransportMapperInet *self, const gchar *tran
 }
 
 TransportMapperInet *
-transport_mapper_inet_new_instance(const gchar *transport)
+transport_mapper_inet_new_instance(const gchar *transport, AFSocketDirection direction)
 {
   TransportMapperInet *self = g_new0(TransportMapperInet, 1);
 
-  transport_mapper_inet_init_instance(self, transport);
+  transport_mapper_inet_init_instance(self, transport, direction);
   return self;
 }
 
@@ -313,9 +313,9 @@ transport_mapper_tcp_apply_transport(TransportMapper *s, GlobalConfig *cfg)
 }
 
 TransportMapper *
-transport_mapper_tcp_new(void)
+transport_mapper_tcp_new(AFSocketDirection direction)
 {
-  TransportMapperInet *self = transport_mapper_inet_new_instance("tcp");
+  TransportMapperInet *self = transport_mapper_inet_new_instance("tcp", direction);
 
   self->super.apply_transport = transport_mapper_tcp_apply_transport;
   self->super.sock_type = SOCK_STREAM;
@@ -328,9 +328,9 @@ transport_mapper_tcp_new(void)
 }
 
 TransportMapper *
-transport_mapper_tcp6_new(void)
+transport_mapper_tcp6_new(AFSocketDirection direction)
 {
-  TransportMapper *self = transport_mapper_tcp_new();
+  TransportMapper *self = transport_mapper_tcp_new(direction);
 
   self->address_family = AF_INET6;
   self->stats_source = stats_register_type("tcp6");
@@ -338,9 +338,9 @@ transport_mapper_tcp6_new(void)
 }
 
 TransportMapper *
-transport_mapper_udp_new(void)
+transport_mapper_udp_new(AFSocketDirection direction)
 {
-  TransportMapperInet *self = transport_mapper_inet_new_instance("udp");
+  TransportMapperInet *self = transport_mapper_inet_new_instance("udp", direction);
 
   self->super.transport_name = g_strdup("bsdsyslog+udp");
   self->super.sock_type = SOCK_DGRAM;
@@ -352,9 +352,9 @@ transport_mapper_udp_new(void)
 }
 
 TransportMapper *
-transport_mapper_udp6_new(void)
+transport_mapper_udp6_new(AFSocketDirection direction)
 {
-  TransportMapper *self = transport_mapper_udp_new();
+  TransportMapper *self = transport_mapper_udp_new(direction);
 
   self->address_family = AF_INET6;
   self->stats_source = stats_register_type("udp6");
@@ -441,7 +441,6 @@ transport_mapper_network_apply_transport(TransportMapper *s, GlobalConfig *cfg)
       self->super.logproto = self->super.transport;
       self->super.sock_type = SOCK_STREAM;
       self->super.sock_proto = IPPROTO_TCP;
-      /* FIXME: look up port/protocol from the logproto */
       self->server_port = TCP_PORT;
       self->allow_tls_configuration = TRUE;
       /* it is up to the transport plugin to start TLS */
@@ -458,9 +457,9 @@ transport_mapper_network_apply_transport(TransportMapper *s, GlobalConfig *cfg)
 }
 
 TransportMapper *
-transport_mapper_network_new(void)
+transport_mapper_network_new(AFSocketDirection direction)
 {
-  TransportMapperInet *self = transport_mapper_inet_new_instance("tcp");
+  TransportMapperInet *self = transport_mapper_inet_new_instance("tcp", direction);
 
   self->super.apply_transport = transport_mapper_network_apply_transport;
   self->super.stats_source = stats_register_type("network");
@@ -567,7 +566,6 @@ transport_mapper_syslog_apply_transport(TransportMapper *s, GlobalConfig *cfg)
     {
       self->super.logproto = self->super.transport;
       self->super.sock_type = SOCK_STREAM;
-      /* FIXME: look up port/protocol from the logproto */
       self->server_port = 514;
       self->super.sock_proto = IPPROTO_TCP;
       self->allow_tls_configuration = TRUE;
@@ -584,9 +582,9 @@ transport_mapper_syslog_apply_transport(TransportMapper *s, GlobalConfig *cfg)
 }
 
 TransportMapper *
-transport_mapper_syslog_new(void)
+transport_mapper_syslog_new(AFSocketDirection direction)
 {
-  TransportMapperInet *self = transport_mapper_inet_new_instance("tcp");
+  TransportMapperInet *self = transport_mapper_inet_new_instance("tcp", direction);
 
   self->super.apply_transport = transport_mapper_syslog_apply_transport;
   self->super.stats_source = stats_register_type("syslog");

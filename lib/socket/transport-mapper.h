@@ -26,6 +26,8 @@
 
 #include "socket-options.h"
 #include "transport/transport-stack.h"
+#include "logproto/logproto-client.h"
+#include "logproto/logproto-server.h"
 #include "gsockaddr.h"
 
 typedef struct _TransportMapper TransportMapper;
@@ -43,7 +45,15 @@ struct _TransportMapper
   /* protocol parameter for the socket() call, 0 for default or IPPROTO_XXX for specific transports */
   gint sock_proto;
 
+  /* AFSOCKET_DIR_SEND if the mapper is used by a destination,
+   * AFSOCKET_DIR_RECV if by a source, set at construction */
+  AFSocketDirection direction;
+
   const gchar *logproto;
+  /* the factory of logproto in the direction of the mapper: set by the
+   * transport() grammar of protocols with options, looked up otherwise */
+  LogProtoClientFactory *client_proto_factory;
+  LogProtoServerFactory *server_proto_factory;
   /* the user visible summary of the transport, to be put into $TRANSPORT */
   gchar *transport_name;
   gsize transport_name_len;
@@ -58,6 +68,8 @@ struct _TransportMapper
 
 void transport_mapper_set_transport(TransportMapper *self, const gchar *transport);
 void transport_mapper_set_address_family(TransportMapper *self, gint address_family);
+void transport_mapper_set_client_proto_factory(TransportMapper *self, LogProtoClientFactory *proto_factory);
+void transport_mapper_set_server_proto_factory(TransportMapper *self, LogProtoServerFactory *proto_factory);
 
 gboolean transport_mapper_open_socket(TransportMapper *self,
                                       SocketOptions *socket_options,
@@ -68,7 +80,10 @@ gboolean transport_mapper_open_socket(TransportMapper *self,
 
 gboolean transport_mapper_apply_transport_method(TransportMapper *self, GlobalConfig *cfg);
 
-void transport_mapper_init_instance(TransportMapper *self, const gchar *transport);
+gboolean transport_mapper_apply_transport(TransportMapper *self, GlobalConfig *cfg);
+gint transport_mapper_get_proto_default_inet_port(const TransportMapper *self);
+
+void transport_mapper_init_instance(TransportMapper *self, const gchar *transport, AFSocketDirection direction);
 void transport_mapper_free(TransportMapper *self);
 void transport_mapper_free_method(TransportMapper *self);
 
@@ -84,6 +99,18 @@ transport_mapper_get_logproto(TransportMapper *self)
   return self->logproto;
 }
 
+static inline LogProtoClientFactory *
+transport_mapper_get_client_proto_factory(TransportMapper *self)
+{
+  return self->client_proto_factory;
+}
+
+static inline LogProtoServerFactory *
+transport_mapper_get_server_proto_factory(TransportMapper *self)
+{
+  return self->server_proto_factory;
+}
+
 static inline const gchar *
 transport_mapper_get_transport_name(TransportMapper *self, gsize *len)
 {
@@ -94,16 +121,6 @@ transport_mapper_get_transport_name(TransportMapper *self, gsize *len)
       return self->transport_name;
     }
   return NULL;
-}
-
-static inline gboolean
-transport_mapper_apply_transport(TransportMapper *self, GlobalConfig *cfg)
-{
-  gboolean result = self->apply_transport(self, cfg);
-
-  if (result)
-    self->transport_name_len = self->transport_name ? strlen(self->transport_name) : 0;
-  return result;
 }
 
 static inline gboolean
