@@ -409,14 +409,30 @@ _emit_statement(FilterXJIT *jit, FilterXExpr *child, FilterXIRValue result, Filt
   _emit_control_modifier_exit(jit, result, stopped);
 }
 
-static FilterXIRValue
-_compound_compile(FilterXExpr *s, FilterXJIT *jit)
+static void
+_emit_entry(FilterXJIT *jit, FilterXIRValue start_index, FilterXIRSequence *statements, gsize n,
+            FilterXIRSequence past_the_end)
 {
-  FilterXCompoundExpr *self = (FilterXCompoundExpr *) s;
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+
+  if (!start_index)
+    {
+      LLVMBuildBr(ir, n > 0 ? statements[0] : past_the_end);
+      return;
+    }
+
+  FilterXIRValue entry = LLVMBuildSwitch(ir, start_index, past_the_end, n);
+  for (gsize i = 0; i < n; i++)
+    LLVMAddCase(entry, LLVMConstInt(LLVMTypeOf(start_index), i, FALSE), statements[i]);
+}
+
+static FilterXIRValue
+_compile_statements(FilterXCompoundExpr *self, FilterXJIT *jit, FilterXIRValue start_index)
+{
   FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
   FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
   FilterXIRValue block = filterx_jit_ir_get_current_block(jit);
-  FilterXIRSequence statements = LLVMGetInsertBlock(ir);
+  FilterXIRSequence entry = LLVMGetInsertBlock(ir);
 
   FilterXIRSequence finish = filterx_jit_ir_add_new_sequence_to_block(jit, "finish", block);
   FilterXIRSequence failed = filterx_jit_ir_add_new_sequence_to_block(jit, "failed", block);
@@ -427,16 +443,23 @@ _compound_compile(FilterXExpr *s, FilterXJIT *jit)
   filterx_jit_ir_set_insert_point_to_sequence_tail(jit, finish);
   FilterXIRValue compound_result = LLVMBuildPhi(ir, ffi->ptr_ty, "compound_result");
 
-  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, statements);
-  FilterXIRValue last_result = NULL;
   gsize n = filterx_expr_list_get_length(&self->exprs);
+  FilterXIRSequence *statements = g_newa(FilterXIRSequence, n);
   for (gsize i = 0; i < n; i++)
     {
       FilterXExpr *child = filterx_expr_list_index_fast(&self->exprs, i);
-      FilterXIRSequence stmt_seq = filterx_jit_ir_add_new_sequence_to_block(jit, filterx_expr_get_text(child), block);
+      statements[i] = filterx_jit_ir_add_new_sequence_to_block(jit, filterx_expr_get_text(child), block);
+    }
 
-      LLVMBuildBr(ir, stmt_seq);
-      filterx_jit_ir_set_insert_point_to_sequence_tail(jit, stmt_seq);
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, entry);
+  _emit_entry(jit, start_index, statements, n, succeeded);
+
+  for (gsize i = 0; i < n; i++)
+    {
+      FilterXExpr *child = filterx_expr_list_index_fast(&self->exprs, i);
+      gboolean is_last = i == n - 1;
+
+      filterx_jit_ir_set_insert_point_to_sequence_tail(jit, statements[i]);
 
       if (child->lloc)
         filterx_jit_ir_set_source_location(jit, child->lloc->name ? : "<filterx>",
@@ -445,20 +468,18 @@ _compound_compile(FilterXExpr *s, FilterXJIT *jit)
       FilterXIRValue result = filterx_expr_compile_or_eval(child, jit);
       _emit_statement(jit, child, result, failed, &falsy, &stopped);
 
-      if (self->return_value_of_last_expr && i == n - 1)
-        last_result = result;
+      if (is_last && self->return_value_of_last_expr)
+        {
+          FilterXIRSequence completed = LLVMGetInsertBlock(ir);
+          LLVMAddIncoming(compound_result, &result, &completed, 1);
+          LLVMBuildBr(ir, finish);
+        }
       else
-        fx_jit_emit_object_unref(jit, result);
+        {
+          fx_jit_emit_object_unref(jit, result);
+          LLVMBuildBr(ir, is_last ? succeeded : statements[i + 1]);
+        }
     }
-
-  if (last_result)
-    {
-      FilterXIRSequence completed = LLVMGetInsertBlock(ir);
-      LLVMAddIncoming(compound_result, &last_result, &completed, 1);
-      LLVMBuildBr(ir, finish);
-    }
-  else
-    LLVMBuildBr(ir, succeeded);
 
   _emit_exit_releasing_result(jit, &falsy, failed);
   _emit_exit_releasing_result(jit, &stopped, succeeded);
@@ -475,6 +496,18 @@ _compound_compile(FilterXExpr *s, FilterXJIT *jit)
 
   filterx_jit_ir_set_insert_point_to_sequence_tail(jit, finish);
   return compound_result;
+}
+
+static FilterXIRValue
+_compound_compile(FilterXExpr *s, FilterXJIT *jit)
+{
+  return _compile_statements((FilterXCompoundExpr *) s, jit, NULL);
+}
+
+FilterXIRValue
+filterx_compound_expr_compile_ext(FilterXExpr *s, FilterXJIT *jit, FilterXIRValue start_index)
+{
+  return _compile_statements((FilterXCompoundExpr *) s, jit, start_index);
 }
 
 #endif
