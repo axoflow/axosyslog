@@ -67,6 +67,123 @@ _eval_not(FilterXExpr *s)
     return filterx_boolean_new(TRUE);
 }
 
+#if SYSLOG_NG_ENABLE_JIT
+
+#include "filterx/jit/jit.h"
+#include "filterx/jit/ffi.h"
+
+static FilterXIRValue
+_emit_truthy_and_release(FilterXJIT *jit, FilterXIRValue value)
+{
+  FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+
+  FilterXIRValue truthy = fx_jit_emit_object_truthy(jit, value);
+  fx_jit_emit_object_unref(jit, value);
+  return LLVMBuildICmp(ir, LLVMIntNE, truthy, LLVMConstInt(ffi->i32_ty, 0, FALSE), "is_truthy");
+}
+
+static FilterXIRValue
+_emit_boolean(FilterXJIT *jit, FilterXIRValue is_true)
+{
+  FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+
+  return fx_jit_emit_boolean_from_truthy(jit, LLVMBuildZExt(ir, is_true, ffi->i32_ty, ""));
+}
+
+static FilterXIRValue
+_not_compile(FilterXExpr *s, FilterXJIT *jit)
+{
+  FilterXUnaryOp *self = (FilterXUnaryOp *) s;
+  FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+  FilterXIRValue block = filterx_jit_ir_get_current_block(jit);
+  FilterXIRValue failed_result = LLVMConstNull(ffi->ptr_ty);
+
+  FilterXIRSequence failed = filterx_jit_ir_add_new_sequence_to_block(jit, "not_failed", block);
+  FilterXIRSequence finish = filterx_jit_ir_add_new_sequence_to_block(jit, "not_finish", block);
+
+  FilterXIRValue operand = filterx_expr_compile_or_eval(self->operand, jit);
+  fx_jit_emit_exit_if(jit, LLVMBuildIsNull(ir, operand, "operand_is_null"), failed);
+  FilterXIRValue negated = _emit_boolean(jit, LLVMBuildNot(ir, _emit_truthy_and_release(jit, operand), "is_falsy"));
+  FilterXIRSequence negated_seq = LLVMGetInsertBlock(ir);
+  LLVMBuildBr(ir, finish);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, failed);
+  LLVMBuildBr(ir, finish);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, finish);
+  FilterXIRValue result = LLVMBuildPhi(ir, ffi->ptr_ty, "not_result");
+  FilterXIRValue incoming_values[] = { failed_result, negated };
+  FilterXIRSequence incoming_blocks[] = { failed, negated_seq };
+  LLVMAddIncoming(result, incoming_values, incoming_blocks, 2);
+  return result;
+}
+
+static FilterXIRValue
+_short_circuit_compile(FilterXExpr *s, FilterXJIT *jit, gboolean deciding_value)
+{
+  FilterXBinaryOp *self = (FilterXBinaryOp *) s;
+  FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+  FilterXIRValue block = filterx_jit_ir_get_current_block(jit);
+  FilterXIRValue failed_result = LLVMConstNull(ffi->ptr_ty);
+
+  FilterXIRSequence failed = filterx_jit_ir_add_new_sequence_to_block(jit, "boolalg_failed", block);
+  FilterXIRSequence decided = filterx_jit_ir_add_new_sequence_to_block(jit, "boolalg_decided", block);
+  FilterXIRSequence eval_rhs = filterx_jit_ir_add_new_sequence_to_block(jit, "boolalg_rhs", block);
+  FilterXIRSequence finish = filterx_jit_ir_add_new_sequence_to_block(jit, "boolalg_finish", block);
+
+  if (self->lhs)
+    {
+      FilterXIRValue lhs = filterx_expr_compile_or_eval(self->lhs, jit);
+      fx_jit_emit_exit_if(jit, LLVMBuildIsNull(ir, lhs, "lhs_is_null"), failed);
+      FilterXIRValue lhs_is_truthy = _emit_truthy_and_release(jit, lhs);
+      if (deciding_value)
+        LLVMBuildCondBr(ir, lhs_is_truthy, decided, eval_rhs);
+      else
+        LLVMBuildCondBr(ir, lhs_is_truthy, eval_rhs, decided);
+    }
+  else
+    LLVMBuildBr(ir, eval_rhs);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, eval_rhs);
+  FilterXIRValue rhs = filterx_expr_compile_or_eval(self->rhs, jit);
+  fx_jit_emit_exit_if(jit, LLVMBuildIsNull(ir, rhs, "rhs_is_null"), failed);
+  FilterXIRValue rhs_result = _emit_boolean(jit, _emit_truthy_and_release(jit, rhs));
+  FilterXIRSequence rhs_seq = LLVMGetInsertBlock(ir);
+  LLVMBuildBr(ir, finish);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, decided);
+  FilterXIRValue decided_result = fx_jit_emit_boolean_new(jit, deciding_value);
+  LLVMBuildBr(ir, finish);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, failed);
+  LLVMBuildBr(ir, finish);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, finish);
+  FilterXIRValue result = LLVMBuildPhi(ir, ffi->ptr_ty, "boolalg_result");
+  FilterXIRValue incoming_values[] = { failed_result, decided_result, rhs_result };
+  FilterXIRSequence incoming_blocks[] = { failed, decided, rhs_seq };
+  LLVMAddIncoming(result, incoming_values, incoming_blocks, 3);
+  return result;
+}
+
+static FilterXIRValue
+_and_compile(FilterXExpr *s, FilterXJIT *jit)
+{
+  return _short_circuit_compile(s, jit, FALSE);
+}
+
+static FilterXIRValue
+_or_compile(FilterXExpr *s, FilterXJIT *jit)
+{
+  return _short_circuit_compile(s, jit, TRUE);
+}
+
+#endif
+
 FilterXExpr *
 filterx_unary_not_new(FilterXExpr *operand)
 {
@@ -77,6 +194,7 @@ filterx_unary_not_new(FilterXExpr *operand)
   self->super.eval = _eval_not;
 #if SYSLOG_NG_ENABLE_JIT
   self->super.infer_types = filterx_expr_infer_types_boolean_result;
+  self->super.compile = _not_compile;
 #endif
   return &self->super;
 }
@@ -154,6 +272,7 @@ filterx_binary_and_new(FilterXExpr *lhs, FilterXExpr *rhs)
   self->super.eval = _eval_and;
 #if SYSLOG_NG_ENABLE_JIT
   self->super.infer_types = filterx_expr_infer_types_boolean_result;
+  self->super.compile = _and_compile;
 #endif
   return &self->super;
 
@@ -233,6 +352,7 @@ filterx_binary_or_new(FilterXExpr *lhs, FilterXExpr *rhs)
   self->super.eval = _eval_or;
 #if SYSLOG_NG_ENABLE_JIT
   self->super.infer_types = filterx_expr_infer_types_boolean_result;
+  self->super.compile = _or_compile;
 #endif
   return &self->super;
 }
