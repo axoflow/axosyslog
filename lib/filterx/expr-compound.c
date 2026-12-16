@@ -39,43 +39,55 @@ typedef struct _FilterXCompoundExpr
   gboolean return_value_of_last_expr;
 } FilterXCompoundExpr;
 
-static inline gboolean
-_process_expr_result(FilterXExpr *expr, FilterXObject *result)
+static void
+_trace_expr_result(FilterXExpr *expr, FilterXObject *result, gboolean success)
 {
-  gboolean success = expr->ignore_falsy_result || filterx_object_truthy(result);
+  ScratchBuffersMarker mark;
+  GString *buf = scratch_buffers_alloc_and_mark(&mark);
 
-  if (((!success && debug_flag) || trace_flag) && !expr->suppress_from_trace)
+  if (!filterx_object_repr(result, buf))
     {
-      ScratchBuffersMarker mark;
-      GString *buf = scratch_buffers_alloc_and_mark(&mark);
-
-      if (!filterx_object_repr(result, buf))
-        {
-          LogMessageValueType t;
-          if (!filterx_object_marshal(result, buf, &t))
-            g_assert_not_reached();
-        }
-
-      if (!success)
-        msg_debug("FILTERX FALSY",
-                  filterx_expr_format_location_tag(expr),
-                  evt_tag_mem("value", buf->str, buf->len),
-                  evt_tag_str("type", filterx_object_get_type_name(result)));
-      else
-        msg_trace("FILTERX ESTEP",
-                  filterx_expr_format_location_tag(expr),
-                  evt_tag_mem("value", buf->str, buf->len),
-                  evt_tag_int("truthy", filterx_object_truthy(result)),
-                  evt_tag_str("type", filterx_object_get_type_name(result)));
-      scratch_buffers_reclaim_marked(mark);
+      LogMessageValueType t;
+      if (!filterx_object_marshal(result, buf, &t))
+        g_assert_not_reached();
     }
+
+  if (!success)
+    msg_debug("FILTERX FALSY",
+              filterx_expr_format_location_tag(expr),
+              evt_tag_mem("value", buf->str, buf->len),
+              evt_tag_str("type", filterx_object_get_type_name(result)));
+  else
+    msg_trace("FILTERX ESTEP",
+              filterx_expr_format_location_tag(expr),
+              evt_tag_mem("value", buf->str, buf->len),
+              evt_tag_int("truthy", filterx_object_truthy(result)),
+              evt_tag_str("type", filterx_object_get_type_name(result)));
+  scratch_buffers_reclaim_marked(mark);
+}
+
+static __attribute__((noinline, cold)) gboolean
+_report_expr_result(FilterXExpr *expr, FilterXObject *result, gboolean success)
+{
+  if (((!success && debug_flag) || trace_flag) && !expr->suppress_from_trace)
+    _trace_expr_result(expr, result, success);
 
   if (!success)
     {
       filterx_eval_push_falsy_error("bailing out due to a falsy expr", result);
       filterx_eval_update_error_location_from_expr(expr);
-      return FALSE;
     }
+
+  return success;
+}
+
+static inline gboolean
+_process_expr_result(FilterXExpr *expr, FilterXObject *result)
+{
+  gboolean success = expr->ignore_falsy_result || filterx_object_truthy(result);
+
+  if (G_UNLIKELY(!success || trace_flag))
+    return _report_expr_result(expr, result, success);
 
   return TRUE;
 }
