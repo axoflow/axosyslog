@@ -446,6 +446,8 @@ log_proto_framed_server_register_stats(LogProtoServer *s, StatsClusterKeyBuilder
 {
   LogProtoFramedServer *self = (LogProtoFramedServer *) s;
 
+  log_proto_server_register_stats_method(s, kb);
+
   stats_cluster_key_builder_push(kb);
   stats_cluster_key_builder_set_name(kb, METRIC(input_transport_errors_total));
   stats_cluster_key_builder_add_label(kb, stats_cluster_label("reason", "invalid-frame-header"));

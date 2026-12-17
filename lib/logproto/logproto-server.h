@@ -29,6 +29,8 @@
 #include "persist-state.h"
 #include "transport/transport-aux-data.h"
 #include "ack-tracker/bookmark.h"
+#include "stats/stats-cluster-key-builder.h"
+#include "stats/stats-counter.h"
 
 typedef struct _LogProtoServer LogProtoServer;
 typedef struct _LogProtoServerOptions LogProtoServerOptions;
@@ -89,6 +91,12 @@ struct _LogProtoServer
    * here and return LPS_AGAIN from fetch().
    */
   LogProtoServer *proto_replacement;
+
+  struct
+  {
+    /* a message larger than log-msg-size() was cut, either trimmed or split */
+    StatsCounterItem *message_truncated;
+  } metrics;
 
   /* NOTE: a proto that requests write-only readiness while the window is
    * exhausted promises that the fetch() which follows returns no message.  A
@@ -202,6 +210,7 @@ gboolean log_proto_server_validate_options_method(LogProtoServer *s);
 void log_proto_server_init(LogProtoServer *s, LogTransport *transport, const LogProtoServerOptions *options);
 void log_proto_server_free_method(LogProtoServer *s);
 void log_proto_server_free(LogProtoServer *s);
+void log_proto_server_register_stats_method(LogProtoServer *s, StatsClusterKeyBuilder *kb);
 
 static inline void
 log_proto_server_set_ack_tracker(LogProtoServer *s, AckTracker *ack_tracker)
