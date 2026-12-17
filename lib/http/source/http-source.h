@@ -45,7 +45,8 @@ struct _HTTPSourceDriver
 TransportMapper *http_transport_mapper_new(void);
 
 gsize http_sd_trimmed_length(const LogProtoServerOptions *proto_options, gsize length);
-LogMessage *http_sd_parse_message(LogReaderOptions *reader_options, const guchar *data, gsize length);
+LogMessage *http_sd_parse_message(LogReaderOptions *reader_options, LogProtoServer *proto,
+                                  const guchar *data, gsize length);
 
 void http_sd_set_tls_context(LogDriver *s, TLSContext *tls_context);
 void http_sd_set_localport(LogDriver *self, gchar *service);

@@ -143,7 +143,8 @@ _extract_bulk_pairs(HTTPRequest *http_request, ESBulkSourceConnection *connectio
           continue;
         }
 
-      LogMessage *msg = http_sd_parse_message(&self->super.super.reader_options, (guchar *) document, document_length);
+      LogMessage *msg = http_sd_parse_message(&self->super.super.reader_options, connection->super.reader->proto,
+                                              (guchar *) document, document_length);
       log_msg_set_value(msg, self->handles.elastic_bulk_action, action,
                         MIN(action_length, (gsize) ES_BULK_ACTION_MAX_LENGTH));
       g_queue_push_tail(messages, msg);

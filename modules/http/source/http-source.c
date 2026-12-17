@@ -46,7 +46,8 @@ _extract_single_message(HTTPRequest *http_request, HTTPSourceConnection *connect
 
   GQueue *messages = g_queue_new();
 
-  LogMessage *msg = http_sd_parse_message(&self->super.super.reader_options, body->data, body->len);
+  LogMessage *msg = http_sd_parse_message(&self->super.super.reader_options, connection->reader->proto, body->data,
+                                          body->len);
 
   g_queue_push_tail(messages, msg);
 
@@ -90,31 +91,34 @@ _extract_messages_line_separated(HTTPRequest *http_request, HTTPSourceConnection
       if (!line_length)
         continue;
 
-      LogMessage *msg = http_sd_parse_message(&self->super.super.reader_options, (guchar *) line, line_length);
+      LogMessage *msg = http_sd_parse_message(&self->super.super.reader_options, connection->reader->proto, (guchar *) line,
+                                              line_length);
       g_queue_push_tail(messages, msg);
     }
   return messages;
 }
 
 static void
-_json_object_to_message(struct json_object *message_obj, LogReaderOptions *reader_options, GQueue *messages)
+_json_object_to_message(struct json_object *message_obj, LogReaderOptions *reader_options, LogProtoServer *proto,
+                        GQueue *messages)
 {
   const gchar *message = json_object_get_string(message_obj);
   if (!message)
     return;
 
-  LogMessage *msg = http_sd_parse_message(reader_options, (guchar *) message, strlen(message));
+  LogMessage *msg = http_sd_parse_message(reader_options, proto, (guchar *) message, strlen(message));
   g_queue_push_tail(messages, msg);
 }
 
 static void
-_extract_from_json_array(struct json_object *messages_obj, LogReaderOptions *reader_options, GQueue *messages)
+_extract_from_json_array(struct json_object *messages_obj, LogReaderOptions *reader_options, LogProtoServer *proto,
+                         GQueue *messages)
 {
   gsize messages_size = json_object_array_length(messages_obj);
   for (gsize i = 0; i < messages_size; ++i)
     {
       struct json_object *message_obj = json_object_array_get_idx(messages_obj, i);
-      _json_object_to_message(message_obj, reader_options, messages);
+      _json_object_to_message(message_obj, reader_options, proto, messages);
     }
 }
 
@@ -132,13 +136,13 @@ _report_json_parse_error(struct json_tokener *tok, gsize offset)
 
 static GQueue *
 _extract_json_stream(struct json_tokener *tok, struct json_object *first, const gchar *data, gsize remaining,
-                     LogReaderOptions *reader_options)
+                     LogReaderOptions *reader_options, LogProtoServer *proto)
 {
   GQueue *messages = g_queue_new();
 
   if (json_object_is_type(first, json_type_array))
     {
-      _extract_from_json_array(first, reader_options, messages);
+      _extract_from_json_array(first, reader_options, proto, messages);
       json_object_put(first);
       return messages;
     }
@@ -147,7 +151,7 @@ _extract_json_stream(struct json_tokener *tok, struct json_object *first, const 
   struct json_object *obj = first;
   while (obj)
     {
-      _json_object_to_message(obj, reader_options, messages);
+      _json_object_to_message(obj, reader_options, proto, messages);
       json_object_put(obj);
 
       gsize consumed = json_tokener_get_parse_end(tok);
@@ -186,7 +190,7 @@ _extract_messages_json(HTTPRequest *http_request, HTTPSourceConnection *connecti
     }
 
   GQueue *messages = _extract_json_stream(tok, obj, (const gchar *) body->data, body->len,
-                                          &self->super.super.reader_options);
+                                          &self->super.super.reader_options, connection->reader->proto);
   json_tokener_free(tok);
 
   return messages;
@@ -220,7 +224,8 @@ _extract_messages_auto(HTTPRequest *http_request, HTTPSourceConnection *connecti
       return _extract_messages_line_separated(http_request, connection);
     }
 
-  GQueue *messages = _extract_json_stream(tok, obj, data, remaining, &self->super.super.reader_options);
+  GQueue *messages = _extract_json_stream(tok, obj, data, remaining, &self->super.super.reader_options,
+                                          connection->reader->proto);
   json_tokener_free(tok);
 
   return messages;

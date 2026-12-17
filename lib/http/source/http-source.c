@@ -136,15 +136,18 @@ http_sd_trimmed_length(const LogProtoServerOptions *proto_options, gsize length)
  * from the request (the bulk API acknowledges events positionally through
  * items[]): trim it to log-msg-size() instead, like the kafka() source. */
 LogMessage *
-http_sd_parse_message(LogReaderOptions *reader_options, const guchar *data, gsize length)
+http_sd_parse_message(LogReaderOptions *reader_options, LogProtoServer *proto, const guchar *data, gsize length)
 {
   const LogProtoServerOptions *proto_options = &reader_options->proto_options.super;
   gsize trimmed_length = http_sd_trimmed_length(proto_options, length);
 
   if (G_UNLIKELY(trimmed_length < length))
-    msg_debug("http: incoming message larger than log-msg-size(), trimming",
-              evt_tag_int("log_msg_size", proto_options->max_msg_size),
-              evt_tag_long("message_size", length));
+    {
+      msg_debug("http: incoming message larger than log-msg-size(), trimming",
+                evt_tag_int("log_msg_size", proto_options->max_msg_size),
+                evt_tag_long("message_size", length));
+      stats_counter_inc(proto->metrics.message_truncated);
+    }
 
   return msg_format_parse(&reader_options->parse_options, data, trimmed_length);
 }
