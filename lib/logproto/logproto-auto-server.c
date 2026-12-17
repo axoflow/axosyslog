@@ -356,6 +356,8 @@ log_proto_auto_server_register_stats(LogProtoServer *s, StatsClusterKeyBuilder *
 {
   LogProtoAutoServer *self = (LogProtoAutoServer *) s;
 
+  log_proto_server_register_stats_method(s, kb);
+
   g_assert(!self->kb);
   self->kb = stats_cluster_key_builder_clone(kb);
 }
