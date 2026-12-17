@@ -614,6 +614,30 @@ def test_metrics_labels_duplicates(config, syslog_ng):
     assert file_final.read_log() == r"""{"dupes":"metrics_labels('{foo=\"foovalue\",foo=\"foovalue2\"}')","deduped":"metrics_labels('{foo=\"foovalue2\"}')"}"""
 
 
+def test_dedup_metrics_labels_keeps_distinct_labels(config, syslog_ng):
+    (file_final,) = create_config(
+        config, r"""
+            $MSG = {};
+
+            labels = metrics_labels();
+            labels["c"] = "1";
+            labels["a"] = "2";
+            labels["b"] = "3";
+            labels["a"] = "4";
+            $MSG.dupes = string(labels);
+            dedup_metrics_labels(labels);
+            $MSG.deduped = string(labels);
+    """,
+    )
+    syslog_ng.start(config)
+
+    assert file_final.get_stats()["processed"] == 1
+    assert json.loads(file_final.read_log()) == {
+        "dupes": """metrics_labels('{c="1",a="2",b="3",a="4"}')""",
+        "deduped": """metrics_labels('{a="4",b="3",c="1"}')""",
+    }
+
+
 def test_metrics_labels_empty_value_and_null_value(config, syslog_ng):
     (file_final,) = create_config(
         config, r"""

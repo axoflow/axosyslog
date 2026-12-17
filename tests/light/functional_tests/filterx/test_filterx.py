@@ -3479,3 +3479,30 @@ def test_get_timezone_source_set_fixed_success(config, syslog_ng):
     assert file_true.get_stats()["processed"] == 1
     assert "processed" not in file_false.get_stats()
     assert file_true.read_log() == "fixed"
+
+
+def test_plus_assign_literal_dict(config, syslog_ng):
+    (file_true, file_false) = create_config(
+        config, r"""
+        src = {"k": 1};
+        d = {"a": 1};
+        d += {"b": d.a, "a": 2, "missing":?? d.nonexistent, "null":?? null, "s": src};
+        d.s.k = 2;
+        labels = metrics_labels();
+        labels += {"x": "1", "y": d.a, "empty": ""};
+        nd = {"p": {"q": {"y": 1}}};
+        dpath(nd.p.q) += {"x": src.k, "n":?? null};
+        dpath(nd.new.path) += {"z": nd.p.q.x};
+        $MSG = {"d": d, "src": src, "labels": string(labels), "nd": nd};
+    """,
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert json.loads(file_true.read_log()) == {
+        "d": {"a": 2, "b": 1, "s": {"k": 2}},
+        "src": {"k": 1},
+        "labels": "metrics_labels('{x=\"1\",y=\"2\"}')",
+        "nd": {"p": {"q": {"y": 1, "x": 1}}, "new": {"path": {"z": 1}}},
+    }
