@@ -312,45 +312,36 @@ _free(FilterXObject *s)
   filterx_object_free_method(s);
 }
 
-static void
-_dedup(FilterXObjectMetricsLabels *self)
-{
-  GHashTable *labels_map = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, NULL);
-
-  /* NOTE: nul terminated labels are stored on the stack if they are not NUL
-   * terminated originally, but this is not a problem, the hash table is
-   * only used locally.
-   */
-  for (guint i = 0; i < self->labels->len; i++)
-    {
-      StatsClusterLabel *label = &g_array_index(self->labels, StatsClusterLabel, i);
-
-      const gchar *label_name = label->name;
-      APPEND_ZERO(label_name, label_name, label->name_len);
-      g_hash_table_replace(labels_map, (gpointer) label_name, label);
-    }
-
-  g_array_set_size(self->labels, 0);
-
-  GHashTableIter iter;
-  g_hash_table_iter_init(&iter, labels_map);
-
-  gpointer k, v;
-  while (g_hash_table_iter_next(&iter, &k, &v))
-    {
-      StatsClusterLabel *label = v;
-      g_array_append_val(self->labels, *label);
-    }
-
-  self->deduped = TRUE;
-
-  g_hash_table_unref(labels_map);
-}
-
+/* names are not necessarily NUL terminated */
 static gint
 _label_cmp(const StatsClusterLabel *lhs, const StatsClusterLabel *rhs)
 {
-  return strcmp(lhs->name, rhs->name);
+  gint result = memcmp(lhs->name, rhs->name, MIN(lhs->name_len, rhs->name_len));
+  if (result)
+    return result;
+  return (gint) lhs->name_len - (gint) rhs->name_len;
+}
+
+/* Sorts the labels and keeps the last one of those with the same name:
+ * g_array_sort() is stable, so that one comes last among them. */
+static void
+_dedup(FilterXObjectMetricsLabels *self)
+{
+  g_array_sort(self->labels, (GCompareFunc) _label_cmp);
+  self->sorted = TRUE;
+
+  StatsClusterLabel *labels = (StatsClusterLabel *) self->labels->data;
+  guint len = self->labels->len;
+  guint kept = 0;
+  for (guint i = 0; i < len; i++)
+    {
+      if (i + 1 < len && _label_cmp(&labels[i], &labels[i + 1]) == 0)
+        continue;
+      labels[kept++] = labels[i];
+    }
+  g_array_set_size(self->labels, kept);
+
+  self->deduped = TRUE;
 }
 
 StatsClusterLabel *
