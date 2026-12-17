@@ -443,6 +443,43 @@ _unregister_worker_stats(KafkaSourceDriver *self)
 }
 
 static void
+_register_topic_message_truncated(KafkaSourceDriver *self, const gchar *topic)
+{
+  LogThreadedSourceWorker *worker = self->super.workers[0];
+  StatsClusterKeyBuilder *kb = worker->super.metrics.stats_kb;
+  StatsCounterItem *counter = NULL;
+
+  stats_cluster_key_builder_push(kb);
+  stats_cluster_key_builder_set_name(kb, METRIC(input_transport_errors_total));
+  stats_cluster_key_builder_add_label(kb, stats_cluster_label("topic", topic));
+  stats_cluster_key_builder_add_label(kb, stats_cluster_label("reason", "message-truncated"));
+  StatsClusterKey *key = stats_cluster_key_builder_build_single(kb);
+  stats_cluster_key_builder_pop(kb);
+
+  stats_lock();
+  {
+    stats_register_counter(STATS_LEVEL1, key, SC_TYPE_SINGLE_VALUE, &counter);
+  }
+  stats_unlock();
+  stats_cluster_key_free(key);
+
+  g_hash_table_insert(self->stats_topic_message_truncated, g_strdup(topic), counter);
+}
+
+static gboolean
+_unregister_topic_message_truncated(gpointer key, gpointer value, gpointer user_data)
+{
+  StatsCounterItem *counter = (StatsCounterItem *) value;
+
+  stats_lock();
+  {
+    stats_unregister_counter_item(&counter);
+  }
+  stats_unlock();
+  return TRUE;
+}
+
+static void
 _register_topic_stats(KafkaSourceDriver *self)
 {
   LogSourceOptions *super_options = &self->options.worker_options->super;
@@ -454,6 +491,8 @@ _register_topic_stats(KafkaSourceDriver *self)
       const gchar *topic = self->assigned_partitions->elems[i].topic;
       if (!g_hash_table_contains(self->stats_topics, topic))
         _register_counters(self, self->stats_topics, "topic", topic, counter_names, level);
+      if (!g_hash_table_contains(self->stats_topic_message_truncated, topic))
+        _register_topic_message_truncated(self, topic);
     }
 }
 
@@ -472,6 +511,7 @@ static inline void
 _unregister_topic_stats(KafkaSourceDriver *self)
 {
   g_hash_table_foreach(self->stats_topics, _unregister_topic_counters, self);
+  g_hash_table_foreach_remove(self->stats_topic_message_truncated, _unregister_topic_message_truncated, self);
 }
 
 static void
@@ -1849,6 +1889,7 @@ _free_init_resources(KafkaSourceDriver *self)
 
   g_hash_table_destroy(self->stats_topics);
   g_hash_table_destroy(self->stats_workers);
+  g_hash_table_destroy(self->stats_topic_message_truncated);
 }
 
 static gboolean
@@ -1895,6 +1936,7 @@ kafka_sd_init(LogPipe *s)
   _alloc_msg_queues(self);
   self->stats_topics = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   self->stats_workers = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  self->stats_topic_message_truncated = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   g_mutex_init(&self->state_mutex);
   g_mutex_init(&self->kafka_queues_mutex);
   self->state = KFS_UNKNOWN;
@@ -2144,7 +2186,7 @@ kafka_sd_set_log_msg_size(LogDriver *s, gint log_msg_size)
  * after an oversized one, and dropping it would leave a hole in the offsets
  * the ack and offset trackers wait for: trim it to log-msg-size() instead. */
 LogMessage *
-kafka_sd_parse_payload(KafkaSourceDriver *self, const guchar *payload, gsize length)
+kafka_sd_parse_payload(KafkaSourceDriver *self, const gchar *topic, const guchar *payload, gsize length)
 {
   gsize max_length = (gsize) self->options.log_msg_size;
 
@@ -2153,7 +2195,10 @@ kafka_sd_parse_payload(KafkaSourceDriver *self, const guchar *payload, gsize len
       msg_debug("kafka: incoming message larger than log-msg-size(), trimming",
                 evt_tag_int("log_msg_size", self->options.log_msg_size),
                 evt_tag_long("message_size", length),
+                evt_tag_str("topic", topic),
                 evt_tag_str("driver", self->super.super.super.id));
+
+      stats_counter_inc(g_hash_table_lookup(self->stats_topic_message_truncated, topic));
       length = max_length;
     }
   return msg_format_parse(self->options.format_options, payload, length);
