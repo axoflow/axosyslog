@@ -142,7 +142,7 @@ _create_new_area(FilterXAllocator *allocator, gsize needed)
  *
  * Kept out of line: inlined, its locals made every allocation save and
  * restore more registers, while it only runs once per area. */
-static __attribute__((noinline)) gpointer
+static G_GNUC_NO_INLINE gpointer
 _malloc_from_next_area(FilterXAllocator *allocator, gsize size)
 {
   FilterXArea *area;

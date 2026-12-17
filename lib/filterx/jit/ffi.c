@@ -252,7 +252,7 @@ fx_jit_emit_extern_call(FilterXJIT *jit, const gchar *name, FilterXIRType return
 
 FilterXObject *fx_jit_attribute_template(FilterXEvalContext *ctx);
 
-__attribute__((used, noinline))
+G_GNUC_NO_INLINE __attribute__((used))
 FilterXObject *
 fx_jit_attribute_template_opaque(FilterXEvalContext *ctx)
 {
