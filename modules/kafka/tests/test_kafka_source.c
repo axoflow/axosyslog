@@ -554,7 +554,8 @@ Test(kafka_source, test_bootstrap_server_is_mandatory)
 static void
 _assert_parsed_message(LogDriver *driver, const gchar *payload, const gchar *expected_message)
 {
-  LogMessage *msg = kafka_sd_parse_payload((KafkaSourceDriver *) driver, (const guchar *) payload, strlen(payload));
+  LogMessage *msg = kafka_sd_parse_payload((KafkaSourceDriver *) driver, "topic", (const guchar *) payload,
+                                           strlen(payload));
 
   cr_assert_str_eq(log_msg_get_value(msg, LM_V_MESSAGE, NULL), expected_message);
   log_msg_unref(msg);
@@ -573,9 +574,19 @@ Test(kafka_source, log_msg_size_trims_the_payload)
   format_options->format_handler = &raw_format_handler;
   kafka_sd_set_log_msg_size(driver, 5);
 
-  _assert_parsed_message(driver, "12345", "12345");
-  _assert_parsed_message(driver, "1234567890", "12345");
+  /* the driver registers the counter at partition assignment, which these tests never run */
+  StatsCounterItem counter = {0};
+  GHashTable *stats_topic_message_truncated = g_hash_table_new(g_str_hash, g_str_equal);
+  g_hash_table_insert(stats_topic_message_truncated, "topic", &counter);
+  ((KafkaSourceDriver *) driver)->stats_topic_message_truncated = stats_topic_message_truncated;
 
+  _assert_parsed_message(driver, "12345", "12345");
+  cr_assert_eq(stats_counter_get(&counter), 0);
+  _assert_parsed_message(driver, "1234567890", "12345");
+  cr_assert_eq(stats_counter_get(&counter), 1);
+
+  ((KafkaSourceDriver *) driver)->stats_topic_message_truncated = NULL;
+  g_hash_table_destroy(stats_topic_message_truncated);
   log_pipe_unref(&driver->super);
 }
 
