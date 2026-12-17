@@ -719,3 +719,39 @@ Test(log_proto, buffer_split_with_encoding_and_position_tracking)
   g_string_free(data_smaller, TRUE);
   g_string_free(data, TRUE);
 }
+
+static void
+test_log_proto_text_server_counts_split_messages(LogTransportMockConstructor log_transport_mock_new)
+{
+  LogProtoServer *proto;
+  StatsClusterKeyBuilder *kb = stats_cluster_key_builder_new();
+
+  enable_proto_stats();
+  proto = construct_test_proto(
+            log_transport_mock_new(
+              "short\n"
+              "0123456789ABCDEF0123456789ABCDEF0123456789\n", -1,
+              LTM_EOF));
+  log_proto_server_register_stats(proto, kb);
+
+  assert_proto_server_fetch(&proto, "short", -1);
+  cr_assert_eq(get_transport_error_count("message-truncated"), 0);
+  assert_proto_server_fetch(&proto, "0123456789ABCDEF0123456789ABCDEF", 32);
+  cr_assert_eq(get_transport_error_count("message-truncated"), 1);
+  assert_proto_server_fetch(&proto, "0123456789", -1);
+  cr_assert_eq(get_transport_error_count("message-truncated"), 1);
+  assert_proto_server_fetch_failure(&proto, LPS_EOF, NULL);
+
+  log_proto_server_free(proto);
+  stats_cluster_key_builder_free(kb);
+}
+
+Test(log_proto, test_log_proto_text_server_counts_split_messages)
+{
+  test_log_proto_text_server_counts_split_messages(log_transport_mock_stream_new);
+}
+
+Test(log_proto, test_log_proto_text_server_counts_split_messages_records)
+{
+  test_log_proto_text_server_counts_split_messages(log_transport_mock_records_new);
+}
