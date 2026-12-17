@@ -129,12 +129,16 @@ _syslog_format_parse_pri(LogMessage *msg, const guchar **data, gint *length, gui
 
   if (left && src[0] == '<')
     {
+      gint pri_digits = 0;
+
       _skip_char(&src, &left);
       pri = 0;
       while (left && *src != '>')
         {
           if (ch_isdigit(*src))
             {
+              if (++pri_digits > 3)
+                return FALSE;
               pri = pri * 10 + ((*src) - '0');
             }
           else
@@ -305,11 +309,14 @@ _syslog_format_parse_version(LogMessage *msg, const guchar **data, gint *length)
   const guchar *src = *data;
   gint left = *length;
   gint version = 0;
+  gint version_digits = 0;
 
   while (left && *src != ' ')
     {
       if (ch_isdigit(*src))
         {
+          if (++version_digits > 1)
+            return FALSE;
           version = version * 10 + ((*src) - '0');
         }
       else

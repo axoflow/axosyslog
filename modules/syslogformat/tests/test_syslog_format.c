@@ -325,6 +325,88 @@ Test(syslog_format, rfc5424_style_message_when_parsed_as_rfc5424_is_marked_as_su
   log_msg_unref(msg);
 }
 
+Test(syslog_format, rfc3164_pri_with_too_many_digits_is_invalid)
+{
+  const gchar *inputs[] =
+  {
+    "<1234>Feb  3 12:34:56 host program[pid]: message",
+    "<2147483648>Feb  3 12:34:56 host program[pid]: message",
+  };
+
+  for (gsize i = 0; i < G_N_ELEMENTS(inputs); i++)
+    {
+      const gchar *data = inputs[i];
+      gsize data_length = strlen(data);
+
+      LogMessage *msg = log_msg_new_empty();
+
+      gsize problem_position;
+      cr_assert(syslog_format_handler(&parse_options, msg, (const guchar *) data, data_length, &problem_position));
+      assert_log_message_value_by_name(msg, "MSG", data);
+      assert_log_message_value_by_name(msg, "MSGFORMAT", "syslog:rfc3164");
+      assert_log_message_has_tag(msg, "syslog.invalid_pri");
+
+      log_msg_unref(msg);
+    }
+}
+
+Test(syslog_format, rfc3164_pri_with_up_to_three_digits_is_accepted)
+{
+  const struct
+  {
+    const gchar *data;
+    gint pri;
+  } cases[] =
+  {
+    { "<13>Feb  3 12:34:56 host program[pid]: message", 13 },
+    { "<191>Feb  3 12:34:56 host program[pid]: message", 191 },
+    { "<255>Feb  3 12:34:56 host program[pid]: message", 255 },
+  };
+
+  for (gsize i = 0; i < G_N_ELEMENTS(cases); i++)
+    {
+      const gchar *data = cases[i].data;
+      gsize data_length = strlen(data);
+
+      LogMessage *msg = log_msg_new_empty();
+
+      gsize problem_position;
+      cr_assert(syslog_format_handler(&parse_options, msg, (const guchar *) data, data_length, &problem_position));
+      cr_assert(eq(int, msg->pri, cases[i].pri));
+      assert_log_message_value_by_name(msg, "MSG", "message");
+      assert_log_message_value_by_name(msg, "MSGFORMAT", "syslog:rfc3164");
+
+      log_msg_unref(msg);
+    }
+}
+
+Test(syslog_format, rfc5424_pri_and_version_with_too_many_digits_are_rejected)
+{
+  const gchar *inputs[] =
+  {
+    "<1234>1 2024-02-03T12:34:56Z host program pid msgid [foo bar=baz] message",
+    "<2147483648>1 2024-02-03T12:34:56Z host program pid msgid [foo bar=baz] message",
+    "<189>01 2024-02-03T12:34:56Z host program pid msgid [foo bar=baz] message",
+    "<189>0001 2024-02-03T12:34:56Z host program pid msgid [foo bar=baz] message",
+    "<189>9999999999 2024-02-03T12:34:56Z host program pid msgid [foo bar=baz] message",
+  };
+
+  parse_options.flags |= LP_SYSLOG_PROTOCOL | LP_NO_RFC3164_FALLBACK;
+
+  for (gsize i = 0; i < G_N_ELEMENTS(inputs); i++)
+    {
+      const gchar *data = inputs[i];
+      gsize data_length = strlen(data);
+
+      LogMessage *msg = log_msg_new_empty();
+
+      gsize problem_position;
+      cr_assert(not(syslog_format_handler(&parse_options, msg, (const guchar *) data, data_length, &problem_position)));
+
+      log_msg_unref(msg);
+    }
+}
+
 Test(syslog_format, minimal_non_zero_terminated_numeric_message_is_parsed_as_program_name)
 {
   const gchar *data = "<189>65536";
