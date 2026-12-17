@@ -28,6 +28,8 @@
 
 #include "cfg.h"
 #include "messages.h"
+#include "stats/stats-registry.h"
+#include "stats/stats-cluster-single.h"
 #include <string.h>
 
 LogProtoServerOptions proto_server_options;
@@ -236,6 +238,33 @@ assert_proto_server_fetch_ignored_eof(LogProtoServer **proto)
   cr_assert(zero(ptr, aux.peer_addr), "returned saddr must be NULL on success");
   log_transport_aux_data_destroy(&aux);
   stop_grabbing_messages();
+}
+
+void
+enable_proto_stats(void)
+{
+  configuration->stats_options.level = STATS_LEVEL1;
+  stats_reinit(&configuration->stats_options);
+}
+
+/* the value of input_transport_errors_total{reason=...}, registered by
+ * protos that were handed an empty key builder */
+gssize
+get_transport_error_count(const gchar *reason)
+{
+  StatsClusterKeyBuilder *kb = stats_cluster_key_builder_new();
+  stats_cluster_key_builder_set_name(kb, METRIC(input_transport_errors_total));
+  stats_cluster_key_builder_add_label(kb, stats_cluster_label("reason", reason));
+  StatsClusterKey *key = stats_cluster_key_builder_build_single(kb);
+  stats_cluster_key_builder_free(kb);
+
+  stats_lock();
+  StatsCounterItem *counter = stats_get_counter(key, SC_TYPE_SINGLE_VALUE);
+  stats_unlock();
+  stats_cluster_key_free(key);
+
+  cr_assert(counter != NULL, "input_transport_errors_total{reason=\"%s\"} is not registered", reason);
+  return stats_counter_get(counter);
 }
 
 void

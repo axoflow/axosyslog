@@ -314,3 +314,51 @@ Test(log_proto, test_log_proto_framed_server_multi_read)
 
   /* NOTE: LPBS_NOMREAD is not implemented for framed protocol */
 }
+
+Test(log_proto, test_log_proto_framed_server_counts_trimmed_messages)
+{
+  LogProtoServer *proto;
+  StatsClusterKeyBuilder *kb = stats_cluster_key_builder_new();
+
+  enable_proto_stats();
+  proto_server_options.max_msg_size = 32;
+  proto_server_options.trim_large_messages = TRUE;
+  proto = log_proto_framed_server_new(
+            log_transport_mock_stream_new(
+              "10 0123456789"
+              "48 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF", -1,
+              LTM_EOF),
+            get_inited_proto_server_options());
+  log_proto_server_register_stats(proto, kb);
+
+  assert_proto_server_fetch(&proto, "0123456789", 10);
+  cr_assert_eq(get_transport_error_count("message-truncated"), 0);
+  assert_proto_server_fetch(&proto, "0123456789ABCDEF0123456789ABCDEF", 32);
+  cr_assert_eq(get_transport_error_count("message-truncated"), 1);
+  cr_assert_eq(get_transport_error_count("invalid-frame-header"), 0);
+
+  log_proto_server_free(proto);
+  stats_cluster_key_builder_free(kb);
+}
+
+Test(log_proto, test_log_proto_framed_server_counts_too_large_messages_as_invalid_frame_header)
+{
+  LogProtoServer *proto;
+  StatsClusterKeyBuilder *kb = stats_cluster_key_builder_new();
+
+  enable_proto_stats();
+  proto_server_options.max_msg_size = 32;
+  proto = log_proto_framed_server_new(
+            log_transport_mock_stream_new(
+              "48 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF", -1,
+              LTM_EOF),
+            get_inited_proto_server_options());
+  log_proto_server_register_stats(proto, kb);
+
+  assert_proto_server_fetch_failure(&proto, LPS_ERROR, "Incoming frame larger than log_msg_size()");
+  cr_assert_eq(get_transport_error_count("invalid-frame-header"), 1);
+  cr_assert_eq(get_transport_error_count("message-truncated"), 0);
+
+  log_proto_server_free(proto);
+  stats_cluster_key_builder_free(kb);
+}

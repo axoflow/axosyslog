@@ -311,6 +311,7 @@ _on_frame_extract(LogProtoFramedServer *self, LogProtoStatus *status)
           msg_debug("Incoming frame larger than log_msg_size(), need to trim.",
                     evt_tag_int("log_msg_size", self->super.options->max_msg_size),
                     evt_tag_int("frame_length", self->frame_len));
+          stats_counter_inc(self->super.metrics.message_truncated);
           self->state = LPFSS_TRIM_MESSAGE_READ;
         }
       else
@@ -318,6 +319,8 @@ _on_frame_extract(LogProtoFramedServer *self, LogProtoStatus *status)
           msg_error("Incoming frame larger than log_msg_size()",
                     evt_tag_int("log_msg_size", self->super.options->max_msg_size),
                     evt_tag_int("frame_length", self->frame_len));
+          /* the frame header is valid, but we can't take a frame this large */
+          stats_counter_inc(self->metrics.invalid_frame_header_counter);
           *status = LPS_ERROR;
           return LPFSSCTRL_RETURN_WITH_STATUS;
         }
