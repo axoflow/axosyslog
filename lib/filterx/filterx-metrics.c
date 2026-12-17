@@ -81,16 +81,18 @@ exit:
   return name;
 }
 
+/* *@labels_owner: see filterx_metrics_labels_format(), release it once @sck is no longer used */
 static gboolean
-_format_sck(FilterXMetrics *self, StatsClusterKey *sck, DynMetricsStore *store)
+_format_sck(FilterXMetrics *self, StatsClusterKey *sck, DynMetricsStore *store, FilterXObject **labels_owner)
 {
+  *labels_owner = NULL;
   const gchar *name = _format_sck_name(self);
   if (!name)
     return FALSE;
 
   StatsClusterLabel *labels;
   gsize labels_len;
-  if (!filterx_metrics_labels_format(self->labels, store, &labels, &labels_len))
+  if (!filterx_metrics_labels_format(self->labels, store, &labels, &labels_len, labels_owner))
     return FALSE;
 
   stats_cluster_single_key_set(sck, name, labels, labels_len);
@@ -141,7 +143,8 @@ _optimize_counter(FilterXMetrics *self)
   scratch_buffers_mark(&marker);
 
   StatsClusterKey sck;
-  if (!_format_sck(self, &sck, store))
+  FilterXObject *labels_owner;
+  if (!_format_sck(self, &sck, store, &labels_owner))
     {
       msg_debug("FilterX: Failed to optimize metrics, continuing unoptimized");
       scratch_buffers_reclaim_marked(marker);
@@ -151,6 +154,7 @@ _optimize_counter(FilterXMetrics *self)
   StatsCounterItem *counter;
   self->const_cluster = stats_register_dynamic_counter(self->level, &sck, SC_TYPE_SINGLE_VALUE, &counter);
 
+  filterx_object_unref(labels_owner);
   scratch_buffers_reclaim_marked(marker);
 
   g_free(self->key.str);
@@ -191,13 +195,15 @@ filterx_metrics_get_stats_counter(FilterXMetrics *self, StatsCounterItem **count
   scratch_buffers_mark(&marker);
 
   StatsClusterKey sck;
-  if (!_format_sck(self, &sck, store))
+  FilterXObject *labels_owner = NULL;
+  if (!_format_sck(self, &sck, store, &labels_owner))
     goto exit;
 
   *counter = dyn_metrics_store_retrieve_counter(store, &sck, self->level);
   success = TRUE;
 
 exit:
+  filterx_object_unref(labels_owner);
   scratch_buffers_reclaim_marked(marker);
   return success;
 }

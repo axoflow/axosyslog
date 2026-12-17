@@ -322,7 +322,8 @@ _format_dict_to_store(FilterXObject *obj, DynMetricsStore *store, StatsClusterLa
 }
 
 static gboolean
-_format_expr(FilterXExpr *expr, DynMetricsStore *store, StatsClusterLabel **labels, gsize *len)
+_format_expr(FilterXExpr *expr, DynMetricsStore *store, StatsClusterLabel **labels, gsize *len,
+             FilterXObject **owner)
 {
   FilterXObject *obj = filterx_expr_eval_typed(expr);
   if (!obj)
@@ -330,19 +331,17 @@ _format_expr(FilterXExpr *expr, DynMetricsStore *store, StatsClusterLabel **labe
       return FALSE;
     }
 
-  gboolean success = TRUE;
-
   FilterXObject *typed_obj = filterx_ref_unwrap_ro(obj);
   if (filterx_object_is_type(typed_obj, &FILTERX_TYPE_NAME(metrics_labels)))
     {
+      /* the labels borrow from obj, which may be a temporary */
       *labels = filterx_object_metrics_labels_get_value_ref(typed_obj, len);
       g_assert(labels);
-      goto exit;
+      *owner = obj;
+      return TRUE;
     }
 
-  success = _format_dict_to_store(obj, store, labels, len);
-
-exit:
+  gboolean success = _format_dict_to_store(obj, store, labels, len);
   filterx_object_unref(obj);
   return success;
 }
@@ -360,17 +359,21 @@ _format_label_to_store(gpointer data, gpointer user_data)
   *success = _label_format(label, store);
 }
 
-/* NOTE: Names and values of the labels are stored in ScratchBuffers. */
+/* NOTE: Names and values of the labels are stored in ScratchBuffers, or
+ * in a metrics_labels object: then *@owner is set to a reference to it,
+ * which the caller releases once it is done with the labels, NULL
+ * otherwise. */
 gboolean
 filterx_metrics_labels_format(FilterXMetricsLabels *self, DynMetricsStore *store,
-                              StatsClusterLabel **labels, gsize *len)
+                              StatsClusterLabel **labels, gsize *len, FilterXObject **owner)
 {
   dyn_metrics_store_reset_labels_cache(store);
+  *owner = NULL;
 
   gboolean success;
   if (self->expr)
     {
-      success = _format_expr(self->expr, store, labels, len);
+      success = _format_expr(self->expr, store, labels, len, owner);
     }
   else
     {
