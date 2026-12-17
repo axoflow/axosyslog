@@ -173,3 +173,25 @@ Test(log_proto, test_log_proto_auto_server_with_framing)
   assert_proto_server_fetch_failure(&proto, LPS_EOF, NULL);
   log_proto_server_free(proto);
 }
+
+Test(log_proto, test_log_proto_auto_server_hands_its_counters_to_the_detected_proto)
+{
+  LogProtoServer *proto;
+  StatsClusterKeyBuilder *kb = stats_cluster_key_builder_new();
+
+  enable_proto_stats();
+  proto_server_options.max_msg_size = 32;
+  proto = log_proto_auto_server_new(
+            log_transport_mock_stream_new(
+              "<13>0123456789ABCDEF0123456789ABCDEF\n", -1,
+              LTM_EOF),
+            get_inited_proto_server_options());
+  log_proto_server_register_stats(proto, kb);
+
+  assert_proto_server_replacement(&proto, "Auto-detected non-transparent-framing");
+  assert_proto_server_fetch(&proto, "<13>0123456789ABCDEF0123456789AB", 32);
+  cr_assert_eq(get_transport_error_count("message-truncated"), 1);
+
+  log_proto_server_free(proto);
+  stats_cluster_key_builder_free(kb);
+}

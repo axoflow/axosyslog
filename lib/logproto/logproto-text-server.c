@@ -248,8 +248,13 @@ _fetch_msg_from_buffer(LogProtoTextServer *self, LogProtoBufferedServerState *st
 
   if (!eol)
     {
-      if (log_proto_text_server_message_size_too_large(self, buffer_bytes)
-          || log_proto_buffered_server_is_input_closed(&self->super))
+      if (log_proto_text_server_message_size_too_large(self, buffer_bytes))
+        {
+          stats_counter_inc(self->super.super.metrics.message_truncated);
+          log_proto_text_server_yield_whole_buffer_as_message(self, state, buffer_start, buffer_bytes, msg, msg_len);
+          goto success;
+        }
+      if (log_proto_buffered_server_is_input_closed(&self->super))
         {
           log_proto_text_server_yield_whole_buffer_as_message(self, state, buffer_start, buffer_bytes, msg, msg_len);
           goto success;
@@ -263,6 +268,7 @@ _fetch_msg_from_buffer(LogProtoTextServer *self, LogProtoBufferedServerState *st
 
   if (log_proto_text_server_message_size_too_large(self, buffer_bytes))
     {
+      stats_counter_inc(self->super.super.metrics.message_truncated);
       log_proto_text_server_yield_whole_buffer_as_message(self, state, buffer_start, buffer_bytes, msg, msg_len);
       goto success;
     }
