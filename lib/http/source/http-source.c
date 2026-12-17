@@ -123,6 +123,32 @@ http_sd_set_tls_context(LogDriver *s, TLSContext *tls_context)
   transport_mapper_inet_set_tls_context((TransportMapperInet *) self->super.transport_mapper, tls_context);
 }
 
+gsize
+http_sd_trimmed_length(const LogProtoServerOptions *proto_options, gsize length)
+{
+  if (proto_options->max_msg_size <= 0)
+    return length;
+  return MIN(length, (gsize) proto_options->max_msg_size);
+}
+
+/* Each message in an HTTP request is complete, so there is no framing to
+ * resync after an oversized one, and dropping it would desync the response
+ * from the request (the bulk API acknowledges events positionally through
+ * items[]): trim it to log-msg-size() instead, like the kafka() source. */
+LogMessage *
+http_sd_parse_message(LogReaderOptions *reader_options, const guchar *data, gsize length)
+{
+  const LogProtoServerOptions *proto_options = &reader_options->proto_options.super;
+  gsize trimmed_length = http_sd_trimmed_length(proto_options, length);
+
+  if (G_UNLIKELY(trimmed_length < length))
+    msg_debug("http: incoming message larger than log-msg-size(), trimming",
+              evt_tag_int("log_msg_size", proto_options->max_msg_size),
+              evt_tag_long("message_size", length));
+
+  return msg_format_parse(&reader_options->parse_options, data, trimmed_length);
+}
+
 static LogProtoServer *
 http_sd_construct_proto(AFSocketSourceConnection *sc, StatsClusterKeyBuilder *kb)
 {
