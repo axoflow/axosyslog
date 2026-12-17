@@ -118,7 +118,7 @@ filterx_expr_plus_assign_method(FilterXExpr *self, FilterXObject *value)
 
   FilterXObject *res = filterx_object_add_inplace(object, value);
   filterx_object_unref(object);
-  if (res != object)
+  if (res && res != object)
     {
       /* add_inpace() returned a different object, store the replacement */
       filterx_expr_assign(self, &res);
