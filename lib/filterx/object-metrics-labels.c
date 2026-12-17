@@ -262,11 +262,10 @@ _make_room(FilterXObjectMetricsLabels *self, const gchar *key_str, gsize key_len
   return FALSE;
 }
 
+/* Appends a label, the caller marks and reclaims the scratch buffers */
 static gboolean
-_set_subscript(FilterXObject *s, FilterXObject *key, FilterXObject **new_value)
+_append_label(FilterXObjectMetricsLabels *self, FilterXObject *key, FilterXObject *new_value)
 {
-  FilterXObjectMetricsLabels *self = (FilterXObjectMetricsLabels *) s;
-
   const gchar *key_str;
   gsize key_len;
   const gchar *error;
@@ -276,22 +275,16 @@ _set_subscript(FilterXObject *s, FilterXObject *key, FilterXObject **new_value)
       return FALSE;
     }
 
-  ScratchBuffersMarker marker;
-  scratch_buffers_mark(&marker);
-
   /* null and empty values are recorded as a label without a value, see
    * FilterXObjectMetricsLabels */
   const gchar *value_str = NULL;
   gsize value_len = 0;
   FilterXObject *value = NULL;
-  if (!filterx_object_is_type(*new_value, &FILTERX_TYPE_NAME(null)))
+  if (!filterx_object_is_type(new_value, &FILTERX_TYPE_NAME(null)))
     {
-      value = _obj_to_string(*new_value, &value_str, &value_len);
+      value = _obj_to_string(new_value, &value_str, &value_len);
       if (!value)
-        {
-          scratch_buffers_reclaim_marked(marker);
-          return FALSE;
-        }
+        return FALSE;
 
       if (value_len == 0)
         {
@@ -305,7 +298,6 @@ _set_subscript(FilterXObject *s, FilterXObject *key, FilterXObject **new_value)
   if (!_make_room(self, key_str, key_len, &replaced))
     {
       filterx_object_unref(value);
-      scratch_buffers_reclaim_marked(marker);
       return FALSE;
     }
 
@@ -313,18 +305,18 @@ _set_subscript(FilterXObject *s, FilterXObject *key, FilterXObject **new_value)
     _release_unused_objects(self);
 
   /* the label borrows key_str/value_str from the objects kept in
-   * objects[] of the storage, so those are children of ours, the same rules apply as
-   * for any container (see filterx_object_assert_child_storable() and
-   * filterx_object_ref_as_child()) */
+   * objects[] of the storage, so those are children of ours, the same rules
+   * apply as for any container (see filterx_object_assert_child_storable()
+   * and filterx_object_ref_as_child()) */
   FilterXObject *stored_key = _ref_string_as_child(key, &key_str, &key_len);
-  filterx_object_assert_child_storable(s, stored_key);
+  filterx_object_assert_child_storable(&self->super.super, stored_key);
   _storage(self)->objects[self->objects_len++] = stored_key;
 
   if (value)
     {
       FilterXObject *stored_value = _ref_string_as_child(value, &value_str, &value_len);
       filterx_object_unref(value);
-      filterx_object_assert_child_storable(s, stored_value);
+      filterx_object_assert_child_storable(&self->super.super, stored_value);
       _storage(self)->objects[self->objects_len++] = stored_value;
     }
 
@@ -346,9 +338,21 @@ _set_subscript(FilterXObject *s, FilterXObject *key, FilterXObject **new_value)
       self->deduped = FALSE;
     }
   self->sorted = FALSE;
+  return TRUE;
+}
+
+static gboolean
+_set_subscript(FilterXObject *s, FilterXObject *key, FilterXObject **new_value)
+{
+  FilterXObjectMetricsLabels *self = (FilterXObjectMetricsLabels *) s;
+
+  ScratchBuffersMarker marker;
+  scratch_buffers_mark(&marker);
+
+  gboolean success = _append_label(self, key, *new_value);
 
   scratch_buffers_reclaim_marked(marker);
-  return TRUE;
+  return success;
 }
 
 static gboolean
