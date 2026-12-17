@@ -44,16 +44,16 @@ which				[fedora]
 #############################################################################
 # eBPF related tools
 #############################################################################
-clang				[tarball]
-libbpf-dev			[tarball]
-bpftool				[tarball]
+clang				[tarball, devshell]
+libbpf-dev			[tarball, devshell]
+bpftool				[tarball, devshell]
 
 #############################################################################
 # Tarball related tools
 #############################################################################
 
 # docbook to generate man pages
-docbook-xsl                     [tarball]
+docbook-xsl                     [tarball, devshell]
 docbook-style-xsl               [fedora]
 
 #############################################################################
@@ -136,7 +136,6 @@ libc6-dbg                       [devshell]
 libglib2.0-0t64-dbgsym          [devshell]
 libjemalloc-dev                 [devshell]
 libjemalloc2-dbgsym             [devshell]
-libssl3t64-dbgsym               [devshell]
 linux-perf                      [devshell]
 locales                         [devshell]
 lsof                            [devshell]
@@ -152,3 +151,6 @@ snmptrapd                       [devshell]
 dwarves                         [devshell]
 jq	                        [devshell]
 curl                            [devshell]
+bpftrace                        [devshell]
+heaptrack                       [devshell]
+sysstat                         [devshell]
