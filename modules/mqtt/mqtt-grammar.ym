@@ -114,6 +114,7 @@ mqtt_source_option
 	| threaded_fetcher_driver_option
         | mqtt_option
         | KW_TOPIC '(' string ')' { mqtt_sd_set_topic(last_driver, $3); free($3); }
+        | KW_LOG_MSG_SIZE '(' positive_integer ')' { mqtt_sd_set_log_msg_size(last_driver, $3); }
         ;
 
 mqtt_option

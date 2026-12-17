@@ -26,6 +26,11 @@
 
 #define RECEIVE_TIMEOUT 1000
 
+/* The topic only carries routing metadata, never a payload, so cap the
+ * copy stored in ${MQTT_TOPIC} at a generous fixed size instead of
+ * log-msg-size(). */
+#define MQTT_TOPIC_MAX_LENGTH 4096
+
 static NVHandle handle_mqtt_topic = 0;
 
 void
@@ -34,6 +39,13 @@ mqtt_sd_set_topic(LogDriver *s, const gchar *topic)
   MQTTSourceDriver *self = (MQTTSourceDriver *) s;
   g_free(self->topic);
   self->topic = g_strdup(topic);
+}
+
+void
+mqtt_sd_set_log_msg_size(LogDriver *s, gint log_msg_size)
+{
+  MQTTSourceDriver *self = (MQTTSourceDriver *) s;
+  self->log_msg_size = log_msg_size;
 }
 
 const gchar *
@@ -175,6 +187,30 @@ _receive_result_evaluation(gint rc, MQTTClient_message *message)
   return THREADED_FETCH_ERROR;
 }
 
+/* An MQTT message is complete when it arrives, so there is no framing to
+ * resync after an oversized one, and dropping it would silently lose a
+ * message the broker already delivered: trim it to log-msg-size()
+ * instead, like the kafka() source. */
+LogMessage *
+mqtt_sd_construct_message(MQTTSourceDriver *self, const gchar *payload, gsize payload_length,
+                          const gchar *topic, gsize topic_length)
+{
+  if (self->log_msg_size > 0 && G_UNLIKELY(payload_length > (gsize) self->log_msg_size))
+    {
+      msg_debug("mqtt: incoming message larger than log-msg-size(), trimming",
+                evt_tag_int("log_msg_size", self->log_msg_size),
+                evt_tag_long("message_size", payload_length),
+                evt_tag_str("driver", self->super.super.super.super.id));
+      payload_length = self->log_msg_size;
+    }
+
+  LogMessage *msg = log_msg_new_empty();
+  log_msg_set_value(msg, LM_V_MESSAGE, payload, payload_length);
+  log_msg_set_value(msg, handle_mqtt_topic, topic, MIN(topic_length, (gsize) MQTT_TOPIC_MAX_LENGTH));
+  log_msg_set_value_to_string(msg, LM_V_TRANSPORT, "mqtt");
+  return msg;
+}
+
 static LogThreadedFetchResult
 _fetch(LogThreadedFetcherDriver *s)
 {
@@ -190,10 +226,8 @@ _fetch(LogThreadedFetcherDriver *s)
 
   if (result == THREADED_FETCH_SUCCESS)
     {
-      msg = log_msg_new_empty();
-      log_msg_set_value(msg, LM_V_MESSAGE, (gchar *)message->payload, message->payloadlen);
-      log_msg_set_value(msg, handle_mqtt_topic, topicName, topicLen);
-      log_msg_set_value_to_string(msg, LM_V_TRANSPORT, "mqtt");
+      msg = mqtt_sd_construct_message(self, (gchar *) message->payload, message->payloadlen,
+                                      topicName, topicLen);
 
       MQTTClient_freeMessage(&message);
       MQTTClient_free(topicName);
@@ -218,13 +252,15 @@ _init(LogPipe *s)
 {
   MQTTSourceDriver *self = (MQTTSourceDriver *)s;
 
-  handle_mqtt_topic = log_msg_get_value_handle("MQTT_TOPIC");
   if (!self->topic)
     {
       msg_error("mqtt: the topic() argument is required for mqtt source",
                 log_pipe_location_tag(&self->super.super.super.super.super));
       return FALSE;
     }
+
+  if (self->log_msg_size == -1)
+    self->log_msg_size = log_pipe_get_config(s)->log_msg_size;
 
   if(!mqtt_client_options_checker(&self->options))
     return FALSE;
@@ -268,6 +304,9 @@ mqtt_sd_new(GlobalConfig *cfg)
 
   log_threaded_fetcher_driver_init_instance(&self->super, cfg);
   log_threaded_source_driver_set_transport_name(&self->super.super, "mqtt");
+
+  self->log_msg_size = -1;
+  handle_mqtt_topic = log_msg_get_value_handle("MQTT_TOPIC");
 
   mqtt_client_options_defaults(&self->options);
   mqtt_client_options_set_log_ssl_error_fn(&self->options, self, _log_ssl_errors);
