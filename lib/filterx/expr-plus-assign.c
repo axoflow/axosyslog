@@ -28,6 +28,14 @@ typedef struct FilterXOperatorPlusAssign
 } FilterXOperatorPlusAssign;
 
 static FilterXObject *
+_add_inplace(FilterXObject *object, gpointer user_data)
+{
+  FilterXObject *value = (FilterXObject *) user_data;
+
+  return filterx_object_add_inplace(object, value);
+}
+
+static FilterXObject *
 _eval_plus_assign(FilterXExpr *s)
 {
   FilterXOperatorPlusAssign *self = (FilterXOperatorPlusAssign *) s;
@@ -38,7 +46,7 @@ _eval_plus_assign(FilterXExpr *s)
       return NULL;
     }
 
-  FilterXObject *res = filterx_expr_plus_assign(self->super.lhs, rhs_object);
+  FilterXObject *res = filterx_expr_update(self->super.lhs, _add_inplace, rhs_object);
   filterx_object_unref(rhs_object);
   return res;
 }
