@@ -33,6 +33,11 @@
 
 static const gchar *ES_BULK_OPS[] = { "index", "create", "update", "delete" };
 
+/* The action line only carries the operation and its metadata (_index,
+ * _id, routing, pipeline, ...), never a payload, so cap the copy stored
+ * in .es_bulk.action at a generous fixed size instead of log-msg-size(). */
+#define ES_BULK_ACTION_MAX_LENGTH 4096
+
 /* the action type is the first key of the action object */
 static const gchar *
 _action_op(const gchar *action, gsize action_length)
@@ -93,8 +98,6 @@ _next_line(const gchar **data, gsize *remaining, gsize *line_length)
 static GQueue *
 _extract_bulk_pairs(HTTPRequest *http_request, ESBulkSourceConnection *connection, ESBulkSourceDriver *self)
 {
-  MsgFormatOptions *parse_options = &self->super.super.reader_options.parse_options;
-
   const GByteArray *body = http_message_get_body(&http_request->super);
   if (!body || !body->data)
     return NULL;
@@ -140,9 +143,9 @@ _extract_bulk_pairs(HTTPRequest *http_request, ESBulkSourceConnection *connectio
           continue;
         }
 
-      LogMessage *msg = msg_format_construct_message(parse_options, (guchar *) document, document_length);
-      msg_format_parse_into(parse_options, msg, (guchar *) document, &document_length);
-      log_msg_set_value(msg, self->handles.elastic_bulk_action, action, action_length);
+      LogMessage *msg = http_sd_parse_message(&self->super.super.reader_options, (guchar *) document, document_length);
+      log_msg_set_value(msg, self->handles.elastic_bulk_action, action,
+                        MIN(action_length, (gsize) ES_BULK_ACTION_MAX_LENGTH));
       g_queue_push_tail(messages, msg);
       _append_response_item(connection, op ? op : "index", 201);
     }
