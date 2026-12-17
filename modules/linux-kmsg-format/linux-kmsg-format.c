@@ -100,16 +100,21 @@ static gboolean
 kmsg_parse_prio(const guchar *data, gsize *pos, gsize length, LogMessage *msg)
 {
   gint pri = 0;
+  gint digits = 0;
 
   while (*pos < length && data[*pos] != ',')
     {
       if (ch_isdigit(data[*pos]))
-        pri = pri * 10 + ((data[*pos]) - '0');
+        {
+          if (++digits > 9)
+            return FALSE;
+          pri = pri * 10 + (data[*pos] - '0');
+        }
       else
         return FALSE;
       (*pos)++;
     }
-  if (data[*pos] != ',' || *pos == length)
+  if (*pos == length || data[*pos] != ',')
     return FALSE;
 
   msg->pri = pri;
@@ -127,7 +132,7 @@ kmsg_parse_seq(const guchar *data, gsize *pos, gsize length, LogMessage *msg)
         return TRUE;
       (*pos)++;
     }
-  if (data[*pos] != ',' || *pos == length)
+  if (*pos == length || data[*pos] != ',')
     return FALSE;
 
   log_msg_set_value(msg, LM_V_MSGID, (const gchar *)data + start, *pos - start);
@@ -138,17 +143,22 @@ static gboolean
 kmsg_parse_timestamp(const guchar *data, gsize *pos, gsize length, LogMessage *msg)
 {
   guint64 timestamp = 0;
+  gint digits = 0;
   gsize start = *pos;
 
   while (*pos < length && data[*pos] != ',' && data[*pos] != ';')
     {
       if (ch_isdigit(data[*pos]))
-        timestamp = timestamp * 10 + ((data[*pos]) - '0');
+        {
+          if (++digits > 19)
+            return FALSE;
+          timestamp = timestamp * 10 + (data[*pos] - '0');
+        }
       else
         return FALSE;
       (*pos)++;
     }
-  if ((data[*pos] != ',' && data[*pos] != ';') || *pos == length)
+  if (*pos == length || (data[*pos] != ',' && data[*pos] != ';'))
     return FALSE;
 
   log_msg_set_value(msg, KMSG_LM_V_TIMESTAMP,
@@ -166,7 +176,7 @@ kmsg_skip_to_message(const guchar *data, gsize *pos, gsize length)
   while (*pos < length && data[*pos] != ';')
     (*pos)++;
 
-  if (data[*pos] != ';' || *pos == length)
+  if (*pos == length || data[*pos] != ';')
     return FALSE;
   return TRUE;
 }
@@ -178,8 +188,6 @@ kmsg_parse_message(const guchar *data, gsize *pos, gsize length, LogMessage *msg
 
   while (*pos < length && data[*pos] != '\n')
     (*pos)++;
-  if (data[*pos] != '\n')
-    return FALSE;
 
   log_msg_set_value(msg, LM_V_MESSAGE, (const gchar *)data + start,
                     *pos - start);
@@ -189,7 +197,7 @@ kmsg_parse_message(const guchar *data, gsize *pos, gsize length, LogMessage *msg
 static gboolean
 kmsg_is_key_value_pair_device(const guchar *name, gsize length)
 {
-  if (strncmp((const char *)name, "DEVICE=", length + 1) == 0)
+  if (length == 6 && strncmp((const char *)name, "DEVICE", length) == 0)
     return TRUE;
   return FALSE;
 }
@@ -208,8 +216,11 @@ kmsg_parse_device_dev_t(const gchar *type,
 
   log_msg_set_value(msg, KMSG_LM_V_DEV_MAJOR,
                     (const gchar *)value, seppos);
-  log_msg_set_value(msg, KMSG_LM_V_DEV_MINOR,
-                    (const gchar *)value + seppos + 1, length - seppos - 1);
+  if (seppos == length)
+    log_msg_set_value(msg, KMSG_LM_V_DEV_MINOR, "", 0);
+  else
+    log_msg_set_value(msg, KMSG_LM_V_DEV_MINOR,
+                      (const gchar *)value + seppos + 1, length - seppos - 1);
 }
 
 static void
@@ -232,8 +243,11 @@ kmsg_parse_device_subsys(const guchar *value, gsize length,
 
   log_msg_set_value(msg, KMSG_LM_V_DEV_TYPE,
                     (const gchar *)value, seppos);
-  log_msg_set_value(msg, KMSG_LM_V_DEV_NAME,
-                    (const gchar *)value + seppos + 1, length - seppos - 1);
+  if (seppos == length)
+    log_msg_set_value(msg, KMSG_LM_V_DEV_NAME, "", 0);
+  else
+    log_msg_set_value(msg, KMSG_LM_V_DEV_NAME,
+                      (const gchar *)value + seppos + 1, length - seppos - 1);
 }
 
 static void
@@ -250,6 +264,12 @@ static void
 kmsg_parse_device_key_value_pair(const guchar *value, gsize length,
                                  LogMessage *msg)
 {
+  if (length == 0)
+    {
+      kmsg_parse_device_unknown(value, length, msg);
+      return;
+    }
+
   switch (value[0])
     {
     case 'b':
@@ -292,8 +312,6 @@ kmsg_parse_key_value_pair(const guchar *data, gsize *pos, gsize length,
 
   while (*pos < length && data[*pos] != '\n')
     (*pos)++;
-  if (data[*pos] != '\n')
-    return FALSE;
   value_len = *pos - value_start;
 
   if (kmsg_is_key_value_pair_device(data + name_start, name_len))
