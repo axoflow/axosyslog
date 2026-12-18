@@ -141,15 +141,18 @@ http_sd_parse_message(LogReaderOptions *reader_options, LogProtoServer *proto, c
   const LogProtoServerOptions *proto_options = &reader_options->proto_options.super;
   gsize trimmed_length = http_sd_trimmed_length(proto_options, length);
 
+  LogMessage *msg = msg_format_parse(&reader_options->parse_options, data, trimmed_length);
+
   if (G_UNLIKELY(trimmed_length < length))
     {
       msg_debug("http: incoming message larger than log-msg-size(), trimming",
                 evt_tag_int("log_msg_size", proto_options->max_msg_size),
                 evt_tag_long("message_size", length));
       stats_counter_inc(proto->metrics.message_truncated);
+      log_msg_set_tag_by_id(msg, LM_T_MSG_TRUNCATED);
     }
 
-  return msg_format_parse(&reader_options->parse_options, data, trimmed_length);
+  return msg;
 }
 
 static LogProtoServer *
