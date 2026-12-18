@@ -127,6 +127,17 @@ fx_jit_emit_expr_make_typed_object(FilterXJIT *jit, FilterXExpr *expr, FilterXIR
   return result;
 }
 
+void
+fx_jit_emit_exit_if(FilterXJIT *jit, FilterXIRValue condition, FilterXIRSequence exit_seq)
+{
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+  FilterXIRSequence continue_seq = filterx_jit_ir_add_new_sequence_to_block(jit, "continue",
+                                   filterx_jit_ir_get_current_block(jit));
+
+  LLVMBuildCondBr(ir, filterx_jit_ir_unlikely(jit, condition), exit_seq, continue_seq);
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, continue_seq);
+}
+
 FilterXIRValue
 fx_jit_emit_expr_propagate_to_error_if_null(FilterXJIT *jit, FilterXExpr *expr, FilterXIRValue result)
 {
@@ -138,7 +149,7 @@ fx_jit_emit_expr_propagate_to_error_if_null(FilterXJIT *jit, FilterXExpr *expr, 
   FilterXIRSequence continue_seq = filterx_jit_ir_create_sequence(jit, "continue", block);
 
   FilterXIRValue is_null = LLVMBuildIsNull(ir, result, "is_null");
-  LLVMBuildCondBr(ir, is_null, propagate_seq, continue_seq);
+  LLVMBuildCondBr(ir, filterx_jit_ir_unlikely(jit, is_null), propagate_seq, continue_seq);
 
   filterx_jit_ir_add_sequence_to_block(jit, propagate_seq, block);
   filterx_jit_ir_set_insert_point_to_sequence_tail(jit, propagate_seq);
@@ -152,27 +163,61 @@ fx_jit_emit_expr_propagate_to_error_if_null(FilterXJIT *jit, FilterXExpr *expr, 
   return result;
 }
 
+static FilterXObject *
+_get_preserved_constant(FilterXIRValue obj)
+{
+  if (!LLVMIsAConstantExpr(obj) || LLVMGetConstOpcode(obj) != LLVMIntToPtr)
+    return NULL;
+
+  FilterXObject *constant = (FilterXObject *) (guintptr) LLVMConstIntGetZExtValue(LLVMGetOperand(obj, 0));
+  return filterx_object_is_preserved(constant) ? constant : NULL;
+}
+
+static FilterXObject *
+_get_immutable_constant(FilterXIRValue obj)
+{
+  FilterXObject *constant = _get_preserved_constant(obj);
+
+  if (!constant || constant->type->is_mutable || filterx_object_is_ref(constant))
+    return NULL;
+  return constant;
+}
+
 FilterXIRValue
 fx_jit_emit_object_ref(FilterXJIT *jit, LLVMValueRef obj)
 {
+  if (_get_preserved_constant(obj))
+    return obj;
+
   return _emit_call(jit, jit->ffi.object_ref, &obj, 1);
 }
 
 void
 fx_jit_emit_object_unref(FilterXJIT *jit, LLVMValueRef obj)
 {
+  if (_get_preserved_constant(obj))
+    return;
+
   _emit_call(jit, jit->ffi.object_unref, &obj, 1);
 }
 
 FilterXIRValue
 fx_jit_emit_object_cow_fork2(FilterXJIT *jit, LLVMValueRef obj)
 {
+  if (_get_immutable_constant(obj))
+    return obj;
+
   return _emit_call(jit, jit->ffi.object_cow_fork2, &obj, 1);
 }
 
 FilterXIRValue
 fx_jit_emit_object_truthy(FilterXJIT *jit, LLVMValueRef obj)
 {
+  FilterXObject *constant = _get_immutable_constant(obj);
+
+  if (constant)
+    return LLVMConstInt(jit->ffi.i32_ty, filterx_object_truthy(constant), FALSE);
+
   return _emit_call(jit, jit->ffi.object_truthy, &obj, 1);
 }
 
@@ -182,6 +227,12 @@ fx_jit_emit_boolean_new(FilterXJIT *jit, gboolean value)
   FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
   FilterXIRValue args[] = { LLVMConstInt(ffi->i32_ty, value, FALSE) };
   return _emit_call(jit, jit->ffi.boolean_new, args, 1);
+}
+
+FilterXIRValue
+fx_jit_emit_boolean_from_truthy(FilterXJIT *jit, FilterXIRValue truthy)
+{
+  return _emit_call(jit, jit->ffi.boolean_new, &truthy, 1);
 }
 
 void

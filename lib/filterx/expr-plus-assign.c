@@ -28,11 +28,8 @@ typedef struct FilterXOperatorPlusAssign
 } FilterXOperatorPlusAssign;
 
 static FilterXObject *
-_eval_plus_assign(FilterXExpr *s)
+_do_plus_assign(FilterXOperatorPlusAssign *self, FilterXObject *rhs_object)
 {
-  FilterXOperatorPlusAssign *self = (FilterXOperatorPlusAssign *) s;
-
-  FilterXObject *rhs_object = filterx_expr_eval_typed(self->super.rhs);
   if (!rhs_object)
     {
       return NULL;
@@ -43,7 +40,40 @@ _eval_plus_assign(FilterXExpr *s)
   return res;
 }
 
+static FilterXObject *
+_eval_plus_assign(FilterXExpr *s)
+{
+  FilterXOperatorPlusAssign *self = (FilterXOperatorPlusAssign *) s;
+
+  return _do_plus_assign(self, filterx_expr_eval_typed(self->super.rhs));
+}
+
 #if SYSLOG_NG_ENABLE_JIT
+
+#include "filterx/jit/jit.h"
+#include "filterx/jit/ffi.h"
+
+__attribute__((used))
+FilterXObject *
+fx_jit_plus_assign(FilterXOperatorPlusAssign *self, FilterXObject *rhs_object)
+{
+  return _do_plus_assign(self, rhs_object);
+}
+
+static FilterXIRValue
+_plus_assign_compile(FilterXExpr *s, FilterXJIT *jit)
+{
+  FilterXOperatorPlusAssign *self = (FilterXOperatorPlusAssign *) s;
+  FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
+
+  FilterXIRValue args[] = { fx_jit_emit_const_ptr(jit, self), filterx_expr_compile_or_eval_typed(self->super.rhs, jit) };
+  FilterXIRType param_tys[] = { ffi->ptr_ty, ffi->ptr_ty };
+  FilterXIRValue result = fx_jit_emit_extern_call(jit, "fx_jit_plus_assign", ffi->ptr_ty, param_tys, args, 2);
+
+  filterx_jit_ir_clear_variables(jit);
+  return result;
+}
+
 static void
 _plus_assign_infer_types(FilterXExpr *s, FilterXTypeEnv *env)
 {
@@ -65,6 +95,7 @@ filterx_operator_plus_assign_new(FilterXExpr *lhs, FilterXExpr *rhs)
   self->super.super.eval = _eval_plus_assign;
 #if SYSLOG_NG_ENABLE_JIT
   self->super.super.infer_types = _plus_assign_infer_types;
+  self->super.super.compile = _plus_assign_compile;
 #endif
   self->super.super.ignore_falsy_result = TRUE;
 

@@ -33,18 +33,10 @@ typedef struct _FilterXGetSubscript
 } FilterXGetSubscript;
 
 static FilterXObject *
-_eval_get_subscript(FilterXExpr *s)
+_do_get_subscript(FilterXObject *variable, FilterXObject *key)
 {
-  FilterXGetSubscript *self = (FilterXGetSubscript *) s;
   FilterXObject *result = NULL;
 
-  FilterXObject *variable = filterx_expr_eval_typed(self->operand);
-  if (!variable)
-    {
-      return NULL;
-    }
-
-  FilterXObject *key = filterx_expr_eval_typed(self->key);
   if (!key)
     {
       goto exit;
@@ -59,6 +51,66 @@ exit:
   filterx_object_unref(variable);
   return result;
 }
+
+static FilterXObject *
+_eval_get_subscript(FilterXExpr *s)
+{
+  FilterXGetSubscript *self = (FilterXGetSubscript *) s;
+
+  FilterXObject *variable = filterx_expr_eval_typed(self->operand);
+  if (!variable)
+    {
+      return NULL;
+    }
+
+  return _do_get_subscript(variable, filterx_expr_eval_typed(self->key));
+}
+
+#if SYSLOG_NG_ENABLE_JIT
+
+#include "filterx/jit/jit.h"
+#include "filterx/jit/ffi.h"
+
+__attribute__((used))
+FilterXObject *
+fx_jit_do_get_subscript(FilterXObject *variable, FilterXObject *key)
+{
+  return _do_get_subscript(variable, key);
+}
+
+static FilterXIRValue
+_get_subscript_compile(FilterXExpr *s, FilterXJIT *jit)
+{
+  FilterXGetSubscript *self = (FilterXGetSubscript *) s;
+  FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+  FilterXIRValue block = filterx_jit_ir_get_current_block(jit);
+  FilterXIRValue failed_result = LLVMConstNull(ffi->ptr_ty);
+
+  FilterXIRSequence failed = filterx_jit_ir_add_new_sequence_to_block(jit, "get_subscript_failed", block);
+  FilterXIRSequence finish = filterx_jit_ir_add_new_sequence_to_block(jit, "get_subscript_finish", block);
+
+  FilterXIRValue variable = filterx_expr_compile_or_eval_typed(self->operand, jit);
+  fx_jit_emit_exit_if(jit, LLVMBuildIsNull(ir, variable, "variable_is_null"), failed);
+
+  FilterXIRValue args[] = { variable, filterx_expr_compile_or_eval_typed(self->key, jit) };
+  FilterXIRType param_tys[] = { ffi->ptr_ty, ffi->ptr_ty };
+  FilterXIRValue element = fx_jit_emit_extern_call(jit, "fx_jit_do_get_subscript", ffi->ptr_ty, param_tys, args, 2);
+  FilterXIRSequence element_seq = LLVMGetInsertBlock(ir);
+  LLVMBuildBr(ir, finish);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, failed);
+  LLVMBuildBr(ir, finish);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, finish);
+  FilterXIRValue result = LLVMBuildPhi(ir, ffi->ptr_ty, "get_subscript_result");
+  FilterXIRValue incoming_values[] = { failed_result, element };
+  FilterXIRSequence incoming_blocks[] = { failed, element_seq };
+  LLVMAddIncoming(result, incoming_values, incoming_blocks, 2);
+  return result;
+}
+
+#endif
 
 static gboolean
 _assign(FilterXExpr *s, FilterXObject **new_value)
@@ -231,6 +283,7 @@ filterx_get_subscript_new(FilterXExpr *operand, FilterXExpr *key)
   self->super.get_path = _get_subscript_get_path;
 #if SYSLOG_NG_ENABLE_JIT
   self->super.infer_types = filterx_expr_infer_types_from_path;
+  self->super.compile = _get_subscript_compile;
 #endif
   self->operand = operand;
   self->key = key;

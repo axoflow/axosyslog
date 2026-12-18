@@ -39,43 +39,55 @@ typedef struct _FilterXCompoundExpr
   gboolean return_value_of_last_expr;
 } FilterXCompoundExpr;
 
-static inline gboolean
-_process_expr_result(FilterXExpr *expr, FilterXObject *result)
+static void
+_trace_expr_result(FilterXExpr *expr, FilterXObject *result, gboolean success)
 {
-  gboolean success = expr->ignore_falsy_result || filterx_object_truthy(result);
+  ScratchBuffersMarker mark;
+  GString *buf = scratch_buffers_alloc_and_mark(&mark);
 
-  if (((!success && debug_flag) || trace_flag) && !expr->suppress_from_trace)
+  if (!filterx_object_repr(result, buf))
     {
-      ScratchBuffersMarker mark;
-      GString *buf = scratch_buffers_alloc_and_mark(&mark);
-
-      if (!filterx_object_repr(result, buf))
-        {
-          LogMessageValueType t;
-          if (!filterx_object_marshal(result, buf, &t))
-            g_assert_not_reached();
-        }
-
-      if (!success)
-        msg_debug("FILTERX FALSY",
-                  filterx_expr_format_location_tag(expr),
-                  evt_tag_mem("value", buf->str, buf->len),
-                  evt_tag_str("type", filterx_object_get_type_name(result)));
-      else
-        msg_trace("FILTERX ESTEP",
-                  filterx_expr_format_location_tag(expr),
-                  evt_tag_mem("value", buf->str, buf->len),
-                  evt_tag_int("truthy", filterx_object_truthy(result)),
-                  evt_tag_str("type", filterx_object_get_type_name(result)));
-      scratch_buffers_reclaim_marked(mark);
+      LogMessageValueType t;
+      if (!filterx_object_marshal(result, buf, &t))
+        g_assert_not_reached();
     }
+
+  if (!success)
+    msg_debug("FILTERX FALSY",
+              filterx_expr_format_location_tag(expr),
+              evt_tag_mem("value", buf->str, buf->len),
+              evt_tag_str("type", filterx_object_get_type_name(result)));
+  else
+    msg_trace("FILTERX ESTEP",
+              filterx_expr_format_location_tag(expr),
+              evt_tag_mem("value", buf->str, buf->len),
+              evt_tag_int("truthy", filterx_object_truthy(result)),
+              evt_tag_str("type", filterx_object_get_type_name(result)));
+  scratch_buffers_reclaim_marked(mark);
+}
+
+static __attribute__((noinline, cold)) gboolean
+_report_expr_result(FilterXExpr *expr, FilterXObject *result, gboolean success)
+{
+  if (((!success && debug_flag) || trace_flag) && !expr->suppress_from_trace)
+    _trace_expr_result(expr, result, success);
 
   if (!success)
     {
       filterx_eval_push_falsy_error("bailing out due to a falsy expr", result);
       filterx_eval_update_error_location_from_expr(expr);
-      return FALSE;
     }
+
+  return success;
+}
+
+static inline gboolean
+_process_expr_result(FilterXExpr *expr, FilterXObject *result)
+{
+  gboolean success = expr->ignore_falsy_result || filterx_object_truthy(result);
+
+  if (G_UNLIKELY(!success || trace_flag))
+    return _report_expr_result(expr, result, success);
 
   return TRUE;
 }
@@ -251,50 +263,11 @@ _compound_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 #include "filterx/jit/jit.h"
 #include "filterx/jit/ffi.h"
 
-typedef enum
-{
-  FXC_STEP_CONTINUE = 0,
-  FXC_STEP_STOP_FALSE = 1,
-  FXC_STEP_STOP_TRUE = 2,
-} FXCompoundExprStepAction;
-
 __attribute__((used))
-gint32
-fx_jit_process_expr_result(FilterXObject *current_result, FilterXExpr *child,
-                           FilterXEvalContext *context, FilterXObject **last_result)
+void
+fx_jit_report_expr_result(FilterXExpr *expr, FilterXObject *result, gboolean success)
 {
-  /* unref() previous child */
-  filterx_object_unref(*last_result);
-
-  if (!current_result)
-    {
-      *last_result = NULL;
-      return FXC_STEP_STOP_FALSE;
-    }
-
-  if (!_process_expr_result(child, current_result))
-    {
-      filterx_object_unref(current_result);
-      *last_result = NULL;
-      return FXC_STEP_STOP_FALSE;
-    }
-
-  if (_is_control_modifier_set(context))
-    {
-      filterx_object_unref(current_result);
-      *last_result = NULL;
-      return FXC_STEP_STOP_TRUE;
-    }
-
-  *last_result = current_result;
-  return FXC_STEP_CONTINUE;
-}
-
-__attribute__((used))
-FilterXObject *
-fx_jit_process_compound_result(FilterXCompoundExpr *self, gint32 success, FilterXObject *result)
-{
-  return _process_compound_result(self, success, result);
+  _report_expr_result(expr, result, success);
 }
 
 static void
@@ -323,88 +296,218 @@ _compound_infer_types(FilterXExpr *s, FilterXTypeEnv *env)
     s->static_type = FILTERX_STATIC_TYPE_BOOLEAN;
 }
 
-static inline FilterXIRValue
-_emit_process_compound_result(FilterXJIT *jit, FilterXCompoundExpr *self, FilterXIRValue success, FilterXIRValue result)
+typedef struct _FXCompoundExprExit
+{
+  FilterXIRSequence seq;
+  FilterXIRValue result;
+} FXCompoundExprExit;
+
+static FXCompoundExprExit
+_add_exit_releasing_result(FilterXJIT *jit, const gchar *name)
 {
   FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
-  LLVMTypeRef param_tys[] = { ffi->ptr_ty, ffi->i32_ty, ffi->ptr_ty };
-  FilterXIRValue args[] = { fx_jit_emit_const_ptr(jit, self), success, result };
-  return fx_jit_emit_extern_call(jit, "fx_jit_process_compound_result", ffi->ptr_ty, param_tys, args, 3);
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+  FXCompoundExprExit self;
+
+  self.seq = filterx_jit_ir_add_new_sequence_to_block(jit, name, filterx_jit_ir_get_current_block(jit));
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, self.seq);
+  self.result = LLVMBuildPhi(ir, ffi->ptr_ty, "result");
+
+  return self;
 }
 
-static inline FilterXIRValue
-_emit_process_expr_result(FilterXJIT *jit, FilterXIRValue result, FilterXExpr *child, FilterXIRValue eval_ctx,
-                          FilterXIRValue result_slot)
+static void
+_emit_exit_releasing_result(FilterXJIT *jit, FXCompoundExprExit *self, FilterXIRSequence next)
+{
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, self->seq);
+  fx_jit_emit_object_unref(jit, self->result);
+  LLVMBuildBr(filterx_jit_get_ir_builder(jit), next);
+}
+
+static void
+_emit_report_expr_result(FilterXJIT *jit, FilterXExpr *child, FilterXIRValue result, gboolean success)
 {
   FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
-  LLVMTypeRef param_tys[] = { ffi->ptr_ty, ffi->ptr_ty, ffi->ptr_ty, ffi->ptr_ty };
-  FilterXIRValue args[] = { result, fx_jit_emit_const_ptr(jit, child), eval_ctx, result_slot };
-  return fx_jit_emit_extern_call(jit, "fx_jit_process_expr_result", ffi->i32_ty, param_tys, args, 4);
+  LLVMTypeRef param_tys[] = { ffi->ptr_ty, ffi->ptr_ty, ffi->i32_ty };
+  FilterXIRValue args[] =
+  {
+    fx_jit_emit_const_ptr(jit, child),
+    result,
+    LLVMConstInt(ffi->i32_ty, success, FALSE),
+  };
+
+  fx_jit_emit_extern_call(jit, "fx_jit_report_expr_result", ffi->void_ty, param_tys, args, 3);
+}
+
+static void
+_emit_falsy_exit(FilterXJIT *jit, FilterXExpr *child, FilterXIRValue result, FXCompoundExprExit *falsy)
+{
+  FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+  FilterXIRSequence report = filterx_jit_ir_add_new_sequence_to_block(jit, "falsy",
+                             filterx_jit_ir_get_current_block(jit));
+
+  FilterXIRValue truthy = fx_jit_emit_object_truthy(jit, result);
+  FilterXIRValue is_falsy = LLVMBuildICmp(ir, LLVMIntEQ, truthy, LLVMConstInt(ffi->i32_ty, 0, FALSE), "is_falsy");
+  fx_jit_emit_exit_if(jit, is_falsy, report);
+  FilterXIRSequence continue_seq = LLVMGetInsertBlock(ir);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, report);
+  _emit_report_expr_result(jit, child, result, FALSE);
+  LLVMAddIncoming(falsy->result, &result, &report, 1);
+  LLVMBuildBr(ir, falsy->seq);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, continue_seq);
+}
+
+static void
+_emit_trace(FilterXJIT *jit, FilterXExpr *child, FilterXIRValue result)
+{
+  FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+  FilterXIRSequence trace = filterx_jit_ir_add_new_sequence_to_block(jit, "trace",
+                            filterx_jit_ir_get_current_block(jit));
+
+  FilterXIRValue tracing = LLVMBuildLoad2(ir, ffi->i32_ty, fx_jit_emit_const_ptr(jit, &trace_flag), "trace_flag");
+  FilterXIRValue is_tracing = LLVMBuildICmp(ir, LLVMIntNE, tracing, LLVMConstInt(ffi->i32_ty, 0, FALSE), "is_tracing");
+  fx_jit_emit_exit_if(jit, is_tracing, trace);
+  FilterXIRSequence continue_seq = LLVMGetInsertBlock(ir);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, trace);
+  _emit_report_expr_result(jit, child, result, TRUE);
+  LLVMBuildBr(ir, continue_seq);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, continue_seq);
+}
+
+static void
+_emit_control_modifier_exit(FilterXJIT *jit, FilterXIRValue result, FXCompoundExprExit *stopped)
+{
+  FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+  FilterXIRSequence origin = LLVMGetInsertBlock(ir);
+
+  FilterXIRValue modifier = filterx_jit_ir_load_member(jit, filterx_jit_ir_get_eval_context(jit),
+                                                       G_STRUCT_OFFSET(FilterXEvalContext, eval_control_modifier),
+                                                       ffi->i32_ty, "eval_control_modifier");
+  FilterXIRValue is_set = LLVMBuildICmp(ir, LLVMIntNE, modifier, LLVMConstInt(ffi->i32_ty, FXC_UNSET, FALSE),
+                                        "is_control_modifier_set");
+  LLVMAddIncoming(stopped->result, &result, &origin, 1);
+  fx_jit_emit_exit_if(jit, is_set, stopped->seq);
+}
+
+static void
+_emit_statement(FilterXJIT *jit, FilterXExpr *child, FilterXIRValue result, FilterXIRSequence failed,
+                FXCompoundExprExit *falsy, FXCompoundExprExit *stopped)
+{
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+
+  fx_jit_emit_exit_if(jit, LLVMBuildIsNull(ir, result, "is_null"), failed);
+  if (!child->ignore_falsy_result)
+    _emit_falsy_exit(jit, child, result, falsy);
+  _emit_trace(jit, child, result);
+  _emit_control_modifier_exit(jit, result, stopped);
+}
+
+static void
+_emit_entry(FilterXJIT *jit, FilterXIRValue start_index, FilterXIRSequence *statements, gsize n,
+            FilterXIRSequence past_the_end)
+{
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+
+  if (!start_index)
+    {
+      LLVMBuildBr(ir, n > 0 ? statements[0] : past_the_end);
+      return;
+    }
+
+  FilterXIRValue entry = LLVMBuildSwitch(ir, start_index, past_the_end, n);
+  for (gsize i = 0; i < n; i++)
+    LLVMAddCase(entry, LLVMConstInt(LLVMTypeOf(start_index), i, FALSE), statements[i]);
 }
 
 static FilterXIRValue
-_compound_compile(FilterXExpr *s, FilterXJIT *jit)
+_compile_statements(FilterXCompoundExpr *self, FilterXJIT *jit, FilterXIRValue start_index)
 {
-  FilterXCompoundExpr *self = (FilterXCompoundExpr *) s;
   FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
   FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
   FilterXIRValue block = filterx_jit_ir_get_current_block(jit);
+  FilterXIRSequence entry = LLVMGetInsertBlock(ir);
 
-  FilterXIRValue eval_ctx = filterx_jit_ir_get_eval_context(jit);
-  FilterXIRValue result_slot = LLVMBuildAlloca(ir, ffi->ptr_ty, "result");
-  FilterXIRValue success_slot = LLVMBuildAlloca(ir, ffi->i32_ty, "success");
+  FilterXIRSequence finish = filterx_jit_ir_add_new_sequence_to_block(jit, "finish", block);
+  FilterXIRSequence failed = filterx_jit_ir_add_new_sequence_to_block(jit, "failed", block);
+  FilterXIRSequence succeeded = filterx_jit_ir_add_new_sequence_to_block(jit, "succeeded", block);
+  FXCompoundExprExit falsy = _add_exit_releasing_result(jit, "falsy_exit");
+  FXCompoundExprExit stopped = _add_exit_releasing_result(jit, "stopped");
 
-  LLVMBuildStore(ir, LLVMConstNull(ffi->ptr_ty), result_slot);
-  LLVMBuildStore(ir, LLVMConstInt(ffi->i32_ty, TRUE, FALSE), success_slot);
-
-  FilterXIRSequence mark_failure = filterx_jit_ir_create_sequence(jit, "mark_failure", block);
-  FilterXIRSequence finish = filterx_jit_ir_create_sequence(jit, "finish", block);
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, finish);
+  FilterXIRValue compound_result = LLVMBuildPhi(ir, ffi->ptr_ty, "compound_result");
 
   gsize n = filterx_expr_list_get_length(&self->exprs);
-  if (n == 0)
-    {
-      LLVMBuildBr(ir, finish);
-      goto exit;
-    }
-
-  FilterXIRValue prev_switch = NULL;
+  FilterXIRSequence *statements = g_newa(FilterXIRSequence, n);
   for (gsize i = 0; i < n; i++)
     {
       FilterXExpr *child = filterx_expr_list_index_fast(&self->exprs, i);
-      FilterXIRSequence stmt_seq = filterx_jit_ir_add_new_sequence_to_block(jit, filterx_expr_get_text(child), block);
+      statements[i] = filterx_jit_ir_add_new_sequence_to_block(jit, filterx_expr_get_text(child), block);
+    }
 
-      if (prev_switch)
-        LLVMAddCase(prev_switch, LLVMConstInt(ffi->i32_ty, FXC_STEP_CONTINUE, FALSE), stmt_seq);
-      else
-        LLVMBuildBr(ir, stmt_seq);
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, entry);
+  _emit_entry(jit, start_index, statements, n, succeeded);
 
-      filterx_jit_ir_set_insert_point_to_sequence_tail(jit, stmt_seq);
+  for (gsize i = 0; i < n; i++)
+    {
+      FilterXExpr *child = filterx_expr_list_index_fast(&self->exprs, i);
+      gboolean is_last = i == n - 1;
+
+      filterx_jit_ir_set_insert_point_to_sequence_tail(jit, statements[i]);
 
       if (child->lloc)
         filterx_jit_ir_set_source_location(jit, child->lloc->name ? : "<filterx>",
                                            child->lloc->first_line, child->lloc->first_column);
 
       FilterXIRValue result = filterx_expr_compile_or_eval(child, jit);
-      FilterXIRValue action = _emit_process_expr_result(jit, result, child, eval_ctx, result_slot);
+      _emit_statement(jit, child, result, failed, &falsy, &stopped);
 
-      prev_switch = LLVMBuildSwitch(ir, action, mark_failure, 2);
-      LLVMAddCase(prev_switch, LLVMConstInt(ffi->i32_ty, FXC_STEP_STOP_TRUE, FALSE), finish);
+      if (is_last && self->return_value_of_last_expr)
+        {
+          FilterXIRSequence completed = LLVMGetInsertBlock(ir);
+          LLVMAddIncoming(compound_result, &result, &completed, 1);
+          LLVMBuildBr(ir, finish);
+        }
+      else
+        {
+          fx_jit_emit_object_unref(jit, result);
+          LLVMBuildBr(ir, is_last ? succeeded : statements[i + 1]);
+        }
     }
-  LLVMAddCase(prev_switch, LLVMConstInt(ffi->i32_ty, FXC_STEP_CONTINUE, FALSE), finish);
 
-exit:
-  /* mark failure */
-  filterx_jit_ir_add_sequence_to_block(jit, mark_failure, block);
-  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, mark_failure);
-  LLVMBuildStore(ir, LLVMConstInt(ffi->i32_ty, FALSE, FALSE), success_slot);
+  _emit_exit_releasing_result(jit, &falsy, failed);
+  _emit_exit_releasing_result(jit, &stopped, succeeded);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, failed);
+  FilterXIRValue no_result = LLVMConstNull(ffi->ptr_ty);
+  LLVMAddIncoming(compound_result, &no_result, &failed, 1);
   LLVMBuildBr(ir, finish);
 
-  /* finish */
-  filterx_jit_ir_add_sequence_to_block(jit, finish, block);
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, succeeded);
+  FilterXIRValue implicit_result = fx_jit_emit_boolean_new(jit, TRUE);
+  LLVMAddIncoming(compound_result, &implicit_result, &succeeded, 1);
+  LLVMBuildBr(ir, finish);
+
   filterx_jit_ir_set_insert_point_to_sequence_tail(jit, finish);
-  FilterXIRValue result_val = LLVMBuildLoad2(ir, ffi->ptr_ty, result_slot, "result");
-  FilterXIRValue success_val = LLVMBuildLoad2(ir, ffi->i32_ty, success_slot, "success");
-  return _emit_process_compound_result(jit, self, success_val, result_val);
+  return compound_result;
+}
+
+static FilterXIRValue
+_compound_compile(FilterXExpr *s, FilterXJIT *jit)
+{
+  return _compile_statements((FilterXCompoundExpr *) s, jit, NULL);
+}
+
+FilterXIRValue
+filterx_compound_expr_compile_ext(FilterXExpr *s, FilterXJIT *jit, FilterXIRValue start_index)
+{
+  return _compile_statements((FilterXCompoundExpr *) s, jit, start_index);
 }
 
 #endif

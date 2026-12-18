@@ -218,7 +218,7 @@ _compile_conditional(FilterXExpr *s, FilterXJIT *jit)
 
   /* if (!condition_value) { push_error; goto finish; } */
   FilterXIRValue is_null = LLVMBuildIsNull(ir, condition_value, "is_null");
-  LLVMBuildCondBr(ir, is_null, cond_null, cond_check);
+  LLVMBuildCondBr(ir, filterx_jit_ir_unlikely(jit, is_null), cond_null, cond_check);
   filterx_jit_ir_add_sequence_to_block(jit, cond_null, block);
   filterx_jit_ir_set_insert_point_to_sequence_tail(jit, cond_null);
   LLVMBuildBr(ir, finish);

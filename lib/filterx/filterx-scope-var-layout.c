@@ -62,6 +62,13 @@ _compare_handles(gconstpointer a, gconstpointer b)
 }
 
 static void
+_build_handle_bloom_filter(FilterXScopeVariableLayout *self)
+{
+  for (guint32 i = 0; i < self->num_variables; i++)
+    self->handle_bloom_filter |= filterx_scope_variable_layout_bloom_bit(self->handles[i]);
+}
+
+static void
 _build_layout(FilterXScopeVariableLayout *self, LayoutBuilder *b)
 {
   self->num_variables = g_hash_table_size(b->handles_seen);
@@ -80,6 +87,7 @@ _build_layout(FilterXScopeVariableLayout *self, LayoutBuilder *b)
 
   /* scope variable lookup requires sorted array */
   qsort(self->handles, self->num_variables, sizeof(FilterXVariableHandle), _compare_handles);
+  _build_handle_bloom_filter(self);
 
   GHashTable *handle_to_idx = g_hash_table_new(g_direct_hash, g_direct_equal);
 
@@ -141,6 +149,7 @@ filterx_scope_variable_layout_new_from_handles(FilterXVariableHandle *handles, g
   memcpy(self->handles, handles, self->num_variables * sizeof(FilterXVariableHandle));
 
   qsort(self->handles, self->num_variables, sizeof(FilterXVariableHandle), _compare_handles);
+  _build_handle_bloom_filter(self);
 
   return self;
 }

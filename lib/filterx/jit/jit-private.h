@@ -50,6 +50,7 @@ struct _FilterXJIT
   FilterXIRValue current_ir_block;
   LLVMMetadataRef current_debug_info_block;
   FilterXIRValue current_eval_context;
+  FilterXIRValue current_scope;
 
   FilterXIRValue current_block_variables;
   guint32 current_block_variables_size;

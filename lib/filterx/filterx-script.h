@@ -24,6 +24,7 @@
 #define FILTERX_SCRIPT_H_INCLUDED
 
 #include "cfg.h"
+#include "filterx/filterx-eval.h"
 
 /* For filterx-tool */
 
@@ -34,6 +35,8 @@ gboolean filterx_script_load_file(FilterXScript *self, const gchar *fname);
 gboolean filterx_script_load_buffer(FilterXScript *self, const gchar *buffer, gsize length);
 gboolean filterx_script_init(FilterXScript *self);
 gboolean filterx_script_deinit(FilterXScript *self);
+gboolean filterx_script_setup_jit_exec(FilterXScript *self, GError **error);
+FilterXEvalResult filterx_script_exec(FilterXScript *self, LogMessage *msg);
 void filterx_script_format_ast_json(FilterXScript *self, GString *json);
 void filterx_script_free(FilterXScript *self);
 

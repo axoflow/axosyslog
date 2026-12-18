@@ -34,25 +34,81 @@ struct _FilterXNullCoalesce
   FilterXBinaryOp super;
 };
 
+static inline gboolean
+_is_missing(FilterXObject *lhs_object)
+{
+  if (!lhs_object)
+    {
+      filterx_eval_dump_errors("FilterX: null coalesce suppressing error");
+      return TRUE;
+    }
+
+  return filterx_object_is_type(lhs_object, &FILTERX_TYPE_NAME(null))
+         || (filterx_object_is_type(lhs_object, &FILTERX_TYPE_NAME(message_value))
+             && filterx_message_value_get_type(lhs_object) == LM_VT_NULL);
+}
+
 static FilterXObject *
 _eval_null_coalesce(FilterXExpr *s)
 {
   FilterXNullCoalesce *self = (FilterXNullCoalesce *) s;
 
   FilterXObject *lhs_object = filterx_expr_eval(self->super.lhs);
-  if (!lhs_object || filterx_object_is_type(lhs_object, &FILTERX_TYPE_NAME(null))
-      || (filterx_object_is_type(lhs_object, &FILTERX_TYPE_NAME(message_value))
-          && filterx_message_value_get_type(lhs_object) == LM_VT_NULL))
+  if (_is_missing(lhs_object))
     {
-      if (!lhs_object)
-        filterx_eval_dump_errors("FilterX: null coalesce suppressing error");
-
       FilterXObject *rhs_object = filterx_expr_eval(self->super.rhs);
       filterx_object_unref(lhs_object);
       return rhs_object;
     }
   return lhs_object;
 }
+
+#if SYSLOG_NG_ENABLE_JIT
+
+#include "filterx/jit/jit.h"
+#include "filterx/jit/ffi.h"
+
+__attribute__((used))
+gboolean
+fx_jit_null_coalesce_is_missing(FilterXObject *lhs_object)
+{
+  return _is_missing(lhs_object);
+}
+
+static FilterXIRValue
+_null_coalesce_compile(FilterXExpr *s, FilterXJIT *jit)
+{
+  FilterXNullCoalesce *self = (FilterXNullCoalesce *) s;
+  FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+  FilterXIRValue block = filterx_jit_ir_get_current_block(jit);
+
+  FilterXIRValue lhs = filterx_expr_compile_or_eval(self->super.lhs, jit);
+  FilterXIRType param_tys[] = { ffi->ptr_ty };
+  FilterXIRValue missing = fx_jit_emit_extern_call(jit, "fx_jit_null_coalesce_is_missing", ffi->i32_ty,
+                                                   param_tys, &lhs, 1);
+  FilterXIRValue is_missing = LLVMBuildICmp(ir, LLVMIntNE, missing, LLVMConstInt(ffi->i32_ty, 0, FALSE),
+                                            "is_missing");
+  FilterXIRSequence lhs_seq = LLVMGetInsertBlock(ir);
+  FilterXIRSequence eval_rhs = filterx_jit_ir_add_new_sequence_to_block(jit, "null_coalesce_rhs", block);
+  FilterXIRSequence finish = filterx_jit_ir_add_new_sequence_to_block(jit, "null_coalesce_finish", block);
+  LLVMBuildCondBr(ir, is_missing, eval_rhs, finish);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, eval_rhs);
+  FilterXIRValue rhs = filterx_expr_compile_or_eval(self->super.rhs, jit);
+  fx_jit_emit_object_unref(jit, lhs);
+  FilterXIRSequence rhs_seq = LLVMGetInsertBlock(ir);
+  LLVMBuildBr(ir, finish);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, finish);
+  FilterXIRValue result = LLVMBuildPhi(ir, ffi->ptr_ty, "null_coalesce_result");
+  FilterXIRValue incoming_values[] = { lhs, rhs };
+  FilterXIRSequence incoming_blocks[] = { lhs_seq, rhs_seq };
+  LLVMAddIncoming(result, incoming_values, incoming_blocks, 2);
+  return result;
+}
+
+#endif
 
 static FilterXExpr *
 _optimize(FilterXExpr *s)
@@ -80,5 +136,8 @@ filterx_null_coalesce_new(FilterXExpr *lhs, FilterXExpr *rhs)
   filterx_binary_op_init_instance(&self->super, "null_coalesce", FXE_READ, lhs, rhs);
   self->super.super.eval = _eval_null_coalesce;
   self->super.super.optimize = _optimize;
+#if SYSLOG_NG_ENABLE_JIT
+  self->super.super.compile = _null_coalesce_compile;
+#endif
   return &self->super.super;
 }

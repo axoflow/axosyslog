@@ -100,53 +100,57 @@ _object_to_string(FilterXObject *obj)
 }
 
 static gboolean
+_store_value(FilterXObject *dict, FilterXObject *key, FilterXObject *value_obj)
+{
+  if (!value_obj)
+    {
+      filterx_eval_dump_errors("FilterX: set_fields(): eval error, skipping");
+      return FALSE;
+    }
+
+  if (filterx_object_extract_null(value_obj))
+    {
+      msg_debug("FilterX: set_fields(): null value, skipping",
+                evt_tag_str("key", _object_to_string(key)));
+      filterx_object_unref(value_obj);
+      return FALSE;
+    }
+
+  FilterXObject *value_obj_cloned = filterx_object_copy(value_obj);
+  filterx_object_unref(value_obj);
+
+  if (!filterx_object_set_subscript(dict, key, &value_obj_cloned))
+    {
+      msg_debug("FilterX: set_fields(): object set-subscript error, skipping",
+                evt_tag_str("key", _object_to_string(key)),
+                evt_tag_str("value", _object_to_string(value_obj_cloned)));
+      filterx_object_unref(value_obj_cloned);
+      return FALSE;
+    }
+
+  msg_trace("FilterX: set_fields(): setting value",
+            evt_tag_str("key", _object_to_string(key)),
+            evt_tag_str("value", _object_to_string(value_obj_cloned)));
+
+  filterx_object_unref(value_obj_cloned);
+  return TRUE;
+}
+
+static gboolean
 _set_with_fallbacks(FilterXObject *dict, FilterXObject *key, GPtrArray *values)
 {
-  gboolean changed = FALSE;
-
-  if (!values || values->len == 0)
-    return changed;
+  if (!values)
+    return FALSE;
 
   for (guint i = 0; i < values->len; i++)
     {
       FilterXExpr *value = g_ptr_array_index(values, i);
-      FilterXObject *value_obj = filterx_expr_eval(value);
-      if (!value_obj)
-        {
-          filterx_eval_dump_errors("FilterX: set_fields(): eval error, skipping");
-          continue;
-        }
 
-      if (filterx_object_extract_null(value_obj))
-        {
-          msg_debug("FilterX: set_fields(): null value, skipping",
-                    evt_tag_str("key", _object_to_string(key)));
-          filterx_object_unref(value_obj);
-          continue;
-        }
-
-      FilterXObject *value_obj_cloned = filterx_object_copy(value_obj);
-      filterx_object_unref(value_obj);
-
-      if (!filterx_object_set_subscript(dict, key, &value_obj_cloned))
-        {
-          msg_debug("FilterX: set_fields(): object set-subscript error, skipping",
-                    evt_tag_str("key", _object_to_string(key)),
-                    evt_tag_str("value", _object_to_string(value_obj_cloned)));
-          filterx_object_unref(value_obj_cloned);
-          continue;
-        }
-
-      msg_trace("FilterX: set_fields(): setting value",
-                evt_tag_str("key", _object_to_string(key)),
-                evt_tag_str("value", _object_to_string(value_obj_cloned)));
-
-      filterx_object_unref(value_obj_cloned);
-      changed = TRUE;
-      break;
+      if (_store_value(dict, key, filterx_expr_eval(value)))
+        return TRUE;
     }
 
-  return changed;
+  return FALSE;
 }
 
 static void
@@ -163,20 +167,30 @@ _process_field(Field *field, FilterXObject *dict)
 }
 
 static FilterXObject *
-_eval_fx_set_fields(FilterXExpr *s)
+_check_dict(FilterXObject *dict)
 {
-  FilterXFunctionSetFields *self = (FilterXFunctionSetFields *) s;
-
-  FilterXObject *dict = filterx_expr_eval(self->dict);
   if (!dict)
-    goto error;
+    return NULL;
 
   FilterXObject *dict_unwrapped = filterx_ref_unwrap_ro(dict);
   if (!filterx_object_is_type(dict_unwrapped, &FILTERX_TYPE_NAME(mapping)))
     {
       filterx_eval_push_error("First argument must be a dict. " FILTERX_FUNC_SET_FIELDS_USAGE, NULL);
-      goto error;
+      filterx_object_unref(dict);
+      return NULL;
     }
+
+  return dict;
+}
+
+static FilterXObject *
+_eval_fx_set_fields(FilterXExpr *s)
+{
+  FilterXFunctionSetFields *self = (FilterXFunctionSetFields *) s;
+
+  FilterXObject *dict = _check_dict(filterx_expr_eval(self->dict));
+  if (!dict)
+    return NULL;
 
   for (guint i = 0; i < self->fields->len; i++)
     {
@@ -185,11 +199,134 @@ _eval_fx_set_fields(FilterXExpr *s)
     }
 
   return dict;
-
-error:
-  filterx_object_unref(dict);
-  return NULL;
 }
+
+#if SYSLOG_NG_ENABLE_JIT
+
+#include "filterx/jit/jit.h"
+#include "filterx/jit/ffi.h"
+
+__attribute__((used))
+FilterXObject *
+fx_jit_set_fields_check_dict(FilterXObject *dict)
+{
+  return _check_dict(dict);
+}
+
+__attribute__((used))
+gboolean
+fx_jit_set_fields_store_value(FilterXObject *dict, FilterXObject *key, FilterXObject *value_obj)
+{
+  return _store_value(dict, key, value_obj);
+}
+
+__attribute__((used))
+gboolean
+fx_jit_set_fields_is_key_set(FilterXObject *dict, FilterXObject *key)
+{
+  return filterx_object_is_key_set(dict, key);
+}
+
+static FilterXIRValue
+_emit_is_true(FilterXJIT *jit, FilterXIRValue value)
+{
+  FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
+
+  return LLVMBuildICmp(filterx_jit_get_ir_builder(jit), LLVMIntNE, value, LLVMConstInt(ffi->i32_ty, 0, FALSE), "");
+}
+
+static void
+_emit_set_with_fallbacks(FilterXJIT *jit, FilterXIRValue dict, FilterXObject *key, GPtrArray *values,
+                         FilterXIRSequence changed)
+{
+  FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+  FilterXIRValue block = filterx_jit_ir_get_current_block(jit);
+
+  if (!values)
+    return;
+
+  for (guint i = 0; i < values->len; i++)
+    {
+      FilterXExpr *value = g_ptr_array_index(values, i);
+      FilterXIRValue args[] = { dict, fx_jit_emit_const_ptr(jit, key), filterx_expr_compile_or_eval(value, jit) };
+      FilterXIRType param_tys[] = { ffi->ptr_ty, ffi->ptr_ty, ffi->ptr_ty };
+      FilterXIRValue stored = fx_jit_emit_extern_call(jit, "fx_jit_set_fields_store_value", ffi->i32_ty,
+                                                      param_tys, args, 3);
+
+      FilterXIRSequence next_value = filterx_jit_ir_add_new_sequence_to_block(jit, "set_fields_next_value", block);
+      LLVMBuildCondBr(ir, _emit_is_true(jit, stored), changed, next_value);
+      filterx_jit_ir_set_insert_point_to_sequence_tail(jit, next_value);
+    }
+}
+
+static void
+_emit_process_field(FilterXJIT *jit, FilterXIRValue dict, Field *field)
+{
+  FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+  FilterXIRValue block = filterx_jit_ir_get_current_block(jit);
+  FilterXIRSequence done = filterx_jit_ir_add_new_sequence_to_block(jit, "set_fields_field_done", block);
+
+  _emit_set_with_fallbacks(jit, dict, field->key, field->overrides, done);
+
+  if (field->replacements || field->defaults)
+    {
+      FilterXIRSequence replace = filterx_jit_ir_add_new_sequence_to_block(jit, "set_fields_replace", block);
+      FilterXIRSequence set_default = filterx_jit_ir_add_new_sequence_to_block(jit, "set_fields_default", block);
+      FilterXIRValue args[] = { dict, fx_jit_emit_const_ptr(jit, field->key) };
+      FilterXIRType param_tys[] = { ffi->ptr_ty, ffi->ptr_ty };
+      FilterXIRValue is_key_set = fx_jit_emit_extern_call(jit, "fx_jit_set_fields_is_key_set", ffi->i32_ty,
+                                                          param_tys, args, 2);
+      LLVMBuildCondBr(ir, _emit_is_true(jit, is_key_set), replace, set_default);
+
+      filterx_jit_ir_set_insert_point_to_sequence_tail(jit, replace);
+      _emit_set_with_fallbacks(jit, dict, field->key, field->replacements, done);
+      LLVMBuildBr(ir, done);
+
+      filterx_jit_ir_set_insert_point_to_sequence_tail(jit, set_default);
+      _emit_set_with_fallbacks(jit, dict, field->key, field->defaults, done);
+    }
+
+  LLVMBuildBr(ir, done);
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, done);
+}
+
+static FilterXIRValue
+_set_fields_compile(FilterXExpr *s, FilterXJIT *jit)
+{
+  FilterXFunctionSetFields *self = (FilterXFunctionSetFields *) s;
+  FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+  FilterXIRValue block = filterx_jit_ir_get_current_block(jit);
+  FilterXIRValue failed_result = LLVMConstNull(ffi->ptr_ty);
+
+  FilterXIRSequence failed = filterx_jit_ir_add_new_sequence_to_block(jit, "set_fields_failed", block);
+  FilterXIRSequence finish = filterx_jit_ir_add_new_sequence_to_block(jit, "set_fields_finish", block);
+
+  FilterXIRValue evaluated = filterx_expr_compile_or_eval(self->dict, jit);
+  FilterXIRType param_tys[] = { ffi->ptr_ty };
+  FilterXIRValue dict = fx_jit_emit_extern_call(jit, "fx_jit_set_fields_check_dict", ffi->ptr_ty,
+                                                param_tys, &evaluated, 1);
+  fx_jit_emit_exit_if(jit, LLVMBuildIsNull(ir, dict, "dict_is_null"), failed);
+
+  for (guint i = 0; i < self->fields->len; i++)
+    _emit_process_field(jit, dict, &g_array_index(self->fields, Field, i));
+  FilterXIRSequence processed = LLVMGetInsertBlock(ir);
+  LLVMBuildBr(ir, finish);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, failed);
+  LLVMBuildBr(ir, finish);
+
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, finish);
+  FilterXIRValue result = LLVMBuildPhi(ir, ffi->ptr_ty, "set_fields_result");
+  FilterXIRValue incoming_values[] = { failed_result, dict };
+  FilterXIRSequence incoming_blocks[] = { failed, processed };
+  LLVMAddIncoming(result, incoming_values, incoming_blocks, 2);
+  return result;
+}
+
+#endif
 
 static void
 _free(FilterXExpr *s)
@@ -514,6 +651,9 @@ filterx_function_set_fields_new(FilterXFunctionArgs *args, GError **error)
   filterx_function_init_instance(&self->super, "set_fields", FXE_WRITE);
 
   self->super.super.eval = _eval_fx_set_fields;
+#if SYSLOG_NG_ENABLE_JIT
+  self->super.super.compile = _set_fields_compile;
+#endif
   self->super.super.walk_children = _set_fields_walk;
   self->super.super.free_fn = _free;
   self->super.super.ignore_falsy_result = TRUE;
