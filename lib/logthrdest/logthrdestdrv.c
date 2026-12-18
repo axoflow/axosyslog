@@ -1025,7 +1025,7 @@ _register_worker_stats(LogThreadedDestWorker *self)
 static void
 _unregister_worker_stats(LogThreadedDestWorker *self)
 {
-  stats_byte_counter_deinit(&self->metrics.written_bytes, self->metrics.output_event_bytes_key);
+  stats_byte_counter_deinit(&self->metrics.written_bytes);
 
   stats_lock();
   {

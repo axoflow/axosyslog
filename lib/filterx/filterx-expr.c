@@ -182,17 +182,7 @@ filterx_expr_init_method(FilterXExpr *self, GlobalConfig *cfg)
 void
 filterx_expr_deinit_method(FilterXExpr *self, GlobalConfig *cfg)
 {
-  gchar buf[64];
-
-  _init_sc_key_name(self, buf, sizeof(buf));
   stats_lock();
-  StatsClusterKey sc_key;
-  StatsClusterLabel labels[1];
-  gint labels_len = 0;
-
-  if (self->name)
-    labels[labels_len++] = stats_cluster_label("name", self->name);
-  stats_cluster_single_key_set(&sc_key, buf, labels, labels_len);
   stats_unregister_counter(&self->eval_count);
   stats_unlock();
 }

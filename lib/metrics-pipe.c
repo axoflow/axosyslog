@@ -81,10 +81,6 @@ _deinit(LogPipe *s)
 {
   MetricsPipe *self = (MetricsPipe *) s;
 
-  StatsClusterKey ingress_sc_key;
-  StatsClusterKey egress_sc_key;
-  _init_stats_keys(self, &ingress_sc_key, &egress_sc_key);
-
   stats_lock();
   {
     stats_unregister_counter(&self->ingress_counter);

@@ -145,7 +145,7 @@ _register(StatsAggregator *s)
 }
 
 static void
-_unregister_CPS(CPSLogic *self, StatsClusterKey *sc_key, gint type)
+_unregister_CPS(CPSLogic *self)
 {
   stats_unregister_counter(&self->output_counter);
   self->output_counter = NULL;
@@ -155,26 +155,15 @@ static void
 _unregister_CPSs(StatsAggregatorCPS *self)
 {
   stats_lock();
-  StatsClusterKey sc_key;
-
-  stats_cluster_single_key_legacy_set_with_name(&sc_key, self->super.key.legacy.component, self->super.key.legacy.id,
-                                                self->super.key.legacy.instance,
-                                                self->hour.name);
-  _unregister_CPS(&self->hour, &sc_key, SC_TYPE_SINGLE_VALUE);
+  _unregister_CPS(&self->hour);
   g_free(self->hour.name);
   self->hour.name = NULL;
 
-  stats_cluster_single_key_legacy_set_with_name(&sc_key, self->super.key.legacy.component, self->super.key.legacy.id,
-                                                self->super.key.legacy.instance,
-                                                self->day.name);
-  _unregister_CPS(&self->day, &sc_key, SC_TYPE_SINGLE_VALUE);
+  _unregister_CPS(&self->day);
   g_free(self->day.name);
   self->day.name = NULL;
 
-  stats_cluster_single_key_legacy_set_with_name(&sc_key, self->super.key.legacy.component, self->super.key.legacy.id,
-                                                self->super.key.legacy.instance,
-                                                self->start.name);
-  _unregister_CPS(&self->start, &sc_key, SC_TYPE_SINGLE_VALUE);
+  _unregister_CPS(&self->start);
   g_free(self->start.name);
   self->start.name = NULL;
 

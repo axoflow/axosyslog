@@ -1449,7 +1449,7 @@ _register_raw_bytes_stats(LogWriter *self, gint stats_level)
 static void
 _unregister_raw_bytes_stats(LogWriter *self)
 {
-  stats_byte_counter_deinit(&self->metrics.written_bytes, self->metrics.written_bytes_key);
+  stats_byte_counter_deinit(&self->metrics.written_bytes);
 }
 
 static void
@@ -1527,24 +1527,8 @@ _unregister_counters(LogWriter *self)
     stats_unregister_counter(&self->metrics.dropped_messages);
     stats_unregister_counter(&self->metrics.suppressed_messages);
     stats_unregister_counter(&self->metrics.written_messages);
-
-    gchar stats_instance[1024];
-    stats_cluster_key_builder_format_legacy_stats_instance(self->metrics.stats_kb, stats_instance,
-                                                           sizeof(stats_instance));
-
-    StatsClusterKey sc_legacy_processed;
-    stats_cluster_single_key_legacy_set_with_name(&sc_legacy_processed, self->options->stats_source | SCS_DESTINATION,
-                                                  self->stats_id, stats_instance, "processed");
     stats_unregister_counter(&self->metrics.processed_messages);
-
-    StatsClusterKey sc_key_truncated_count;
-    stats_cluster_single_key_legacy_set_with_name(&sc_key_truncated_count, self->options->stats_source | SCS_DESTINATION,
-                                                  self->stats_id, stats_instance, "truncated_count");
     stats_unregister_counter(&self->metrics.truncated.count);
-
-    StatsClusterKey sc_key_truncated_bytes;
-    stats_cluster_single_key_legacy_set_with_name(&sc_key_truncated_bytes, self->options->stats_source | SCS_DESTINATION,
-                                                  self->stats_id, stats_instance, "truncated_bytes");
     stats_unregister_counter(&self->metrics.truncated.bytes);
   }
   stats_unlock();

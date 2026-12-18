@@ -103,11 +103,6 @@ _register_counters(HealthCheckStats *self)
 static void
 _unregister_counters(HealthCheckStats *self)
 {
-  StatsClusterKey sc_key_io_worker_latency, sc_key_mainloop_iow_rt_latency;
-  stats_cluster_single_key_set(&sc_key_io_worker_latency, METRIC(io_worker_latency_seconds), NULL, 0);
-  stats_cluster_single_key_set(&sc_key_mainloop_iow_rt_latency,
-                               METRIC(mainloop_io_worker_roundtrip_latency_seconds), NULL, 0);
-
   stats_lock();
   stats_unregister_counter(&self->io_worker_latency);
   stats_unregister_counter(&self->mainloop_io_worker_roundtrip_latency);
