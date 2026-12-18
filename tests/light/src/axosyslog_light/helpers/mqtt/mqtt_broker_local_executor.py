@@ -24,7 +24,6 @@ import logging
 
 from axosyslog_light.common.blocking import wait_until_true
 from axosyslog_light.executors.process_executor import ProcessExecutor
-from axosyslog_light.helpers.mqtt.mqtt_broker_executor import CONFIG_FILE
 from axosyslog_light.helpers.mqtt.mqtt_broker_executor import MqttBrokerExecutor
 
 logger = logging.getLogger(__name__)
@@ -32,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 class MqttBrokerLocalExecutor(MqttBrokerExecutor):
     def _start_server(self):
-        command = ["mosquitto", "-c", CONFIG_FILE]
+        command = ["mosquitto", "-p", str(self.port)]
         return ProcessExecutor().start(command, "mqtt_broker.stdout", "mqtt_broker.stderr")
 
     def stop(self) -> None:
