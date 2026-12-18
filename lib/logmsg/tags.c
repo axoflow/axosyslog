@@ -76,7 +76,7 @@ _tag_update_counter_registration(LogTag *tag, gboolean enable)
     }
   else
     {
-      stats_unregister_counter_item(&tag->counter);
+      stats_unregister_counter(&tag->counter);
     }
 }
 

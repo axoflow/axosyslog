@@ -109,8 +109,8 @@ _unregister_counters(HealthCheckStats *self)
                                METRIC(mainloop_io_worker_roundtrip_latency_seconds), NULL, 0);
 
   stats_lock();
-  stats_unregister_counter_item(&self->io_worker_latency);
-  stats_unregister_counter_item(&self->mainloop_io_worker_roundtrip_latency);
+  stats_unregister_counter(&self->io_worker_latency);
+  stats_unregister_counter(&self->mainloop_io_worker_roundtrip_latency);
   stats_unlock();
 }
 

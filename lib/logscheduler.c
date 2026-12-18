@@ -258,8 +258,8 @@ _partition_clear(LogSchedulerPartition *partition)
   g_assert(iv_list_empty(&partition->batches));
   stats_lock();
   {
-    stats_unregister_counter_item(&partition->metrics.assigned_events_total);
-    stats_unregister_counter_item(&partition->metrics.processed_events_total);
+    stats_unregister_counter(&partition->metrics.assigned_events_total);
+    stats_unregister_counter(&partition->metrics.processed_events_total);
     stats_cluster_key_cloned_free(&partition->metrics.assigned_events_total_key);
     stats_cluster_key_cloned_free(&partition->metrics.processed_events_total_key);
   }
@@ -524,7 +524,7 @@ _deinit_scheduler_metrics(LogScheduler *self)
   {
     StatsClusterKey sc_key;
     stats_cluster_single_key_set(&sc_key, METRIC(parallelize_failed_events_total), NULL, 0);
-    stats_unregister_counter_item(&self->parallelize_failed_events_total);
+    stats_unregister_counter(&self->parallelize_failed_events_total);
   }
   stats_unlock();
 

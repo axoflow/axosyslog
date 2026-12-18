@@ -55,7 +55,7 @@ _unregister(StatsCounterItem **counter)
 {
   stats_lock();
   {
-    stats_unregister_counter_item(counter);
+    stats_unregister_counter(counter);
   }
   stats_unlock();
   cr_assert_null(*counter);

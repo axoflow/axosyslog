@@ -236,7 +236,7 @@ filterx_metrics_free(FilterXMetrics *self)
   stats_lock();
   {
     StatsCounterItem *counter = stats_cluster_single_get_counter(self->const_cluster);
-    stats_unregister_counter_item(&counter);
+    stats_unregister_counter(&counter);
   }
   stats_unlock();
 

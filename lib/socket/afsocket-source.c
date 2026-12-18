@@ -887,13 +887,13 @@ _unregister_packet_stats(AFSocketSourceDriver *self, StatsClusterLabel *labels, 
   StatsClusterKey sc_key;
 
   stats_cluster_single_key_set(&sc_key, METRIC(socket_receive_dropped_packets_total), labels, labels_len);
-  stats_unregister_counter_item(&self->metrics.socket_dropped_packets);
+  stats_unregister_counter(&self->metrics.socket_dropped_packets);
 
   stats_cluster_single_key_set(&sc_key, METRIC(socket_receive_buffer_max_bytes), labels, labels_len);
-  stats_unregister_counter_item(&self->metrics.socket_receive_buffer_max);
+  stats_unregister_counter(&self->metrics.socket_receive_buffer_max);
 
   stats_cluster_single_key_set(&sc_key, METRIC(socket_receive_buffer_used_bytes), labels, labels_len);
-  stats_unregister_counter_item(&self->metrics.socket_receive_buffer_used);
+  stats_unregister_counter(&self->metrics.socket_receive_buffer_used);
 }
 
 #else
@@ -1265,7 +1265,7 @@ _unregister_stream_stats(AFSocketSourceDriver *self, StatsClusterLabel *labels, 
   stats_unregister_external_counter(&sc_key, SC_TYPE_SINGLE_VALUE, &self->max_connections);
 
   stats_cluster_single_key_set(&sc_key, METRIC(socket_rejected_connections_total), labels, labels_len);
-  stats_unregister_counter_item(&self->metrics.rejected_connections);
+  stats_unregister_counter(&self->metrics.rejected_connections);
 }
 
 static void

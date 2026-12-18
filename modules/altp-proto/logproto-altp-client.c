@@ -262,15 +262,15 @@ _unregister_metrics(LogProtoAltpClient *self)
 {
   stats_lock();
   if (self->metrics.acknowledgements_key)
-    stats_unregister_counter_item(&self->metrics.acknowledgements);
+    stats_unregister_counter(&self->metrics.acknowledgements);
   if (self->metrics.frames_rewound_key)
-    stats_unregister_counter_item(&self->metrics.frames_rewound);
+    stats_unregister_counter(&self->metrics.frames_rewound);
   if (self->metrics.frames_dropped_key)
-    stats_unregister_counter_item(&self->metrics.frames_dropped);
+    stats_unregister_counter(&self->metrics.frames_dropped);
   for (guint i = 0; i < G_N_ELEMENTS(ALTP_SENDER_REPLY_CODES); i++)
     {
       if (self->metrics.replies_key[i])
-        stats_unregister_counter_item(&self->metrics.replies[i]);
+        stats_unregister_counter(&self->metrics.replies[i]);
     }
   stats_unlock();
 

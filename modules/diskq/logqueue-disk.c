@@ -112,21 +112,21 @@ _unregister_counters(LogQueueDisk *self)
   {
     if (self->metrics.capacity_sc_key)
       {
-        stats_unregister_counter_item(&self->metrics.capacity);
+        stats_unregister_counter(&self->metrics.capacity);
 
         stats_cluster_key_free(self->metrics.capacity_sc_key);
       }
 
     if (self->metrics.disk_usage_sc_key)
       {
-        stats_unregister_counter_item(&self->metrics.disk_usage);
+        stats_unregister_counter(&self->metrics.disk_usage);
 
         stats_cluster_key_free(self->metrics.disk_usage_sc_key);
       }
 
     if (self->metrics.disk_allocated_sc_key)
       {
-        stats_unregister_counter_item(&self->metrics.disk_allocated);
+        stats_unregister_counter(&self->metrics.disk_allocated);
 
         stats_cluster_key_free(self->metrics.disk_allocated_sc_key);
       }

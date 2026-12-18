@@ -152,8 +152,8 @@ _unregister_stats(LogParser *self)
   StatsClusterLabel labels[] = { stats_cluster_label("id", self->name) };
   stats_cluster_logpipe_key_set(&sc_key, METRIC(parsed_events_total), labels, G_N_ELEMENTS(labels));
   stats_cluster_logpipe_key_add_legacy_alias(&sc_key, SCS_PARSER, self->name, NULL );
-  stats_unregister_counter_item(&self->super.discarded_messages);
-  stats_unregister_counter_item(&self->processed_messages);
+  stats_unregister_counter(&self->super.discarded_messages);
+  stats_unregister_counter(&self->processed_messages);
   stats_unlock();
 }
 

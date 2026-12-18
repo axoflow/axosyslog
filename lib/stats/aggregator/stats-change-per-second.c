@@ -147,7 +147,7 @@ _register(StatsAggregator *s)
 static void
 _unregister_CPS(CPSLogic *self, StatsClusterKey *sc_key, gint type)
 {
-  stats_unregister_counter_item(&self->output_counter);
+  stats_unregister_counter(&self->output_counter);
   self->output_counter = NULL;
 }
 

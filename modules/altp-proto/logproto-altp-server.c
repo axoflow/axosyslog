@@ -403,18 +403,18 @@ _unregister_metrics(LogProtoAltpServer *self)
   for (gint i = 0; i < ALTP_ACK_RESULTS; i++)
     {
       if (self->metrics.acknowledgements_key[i])
-        stats_unregister_counter_item(&self->metrics.acknowledgements[i]);
+        stats_unregister_counter(&self->metrics.acknowledgements[i]);
     }
   if (self->metrics.takeovers_key)
-    stats_unregister_counter_item(&self->metrics.takeovers);
+    stats_unregister_counter(&self->metrics.takeovers);
   if (self->metrics.sessions_refused_key)
-    stats_unregister_counter_item(&self->metrics.sessions_refused);
+    stats_unregister_counter(&self->metrics.sessions_refused);
   if (self->metrics.sessions_cluster)
     stats_unregister_external_counter(self->metrics.sessions_key, SC_TYPE_SINGLE_VALUE, self->metrics.sessions);
   for (guint i = 0; i < G_N_ELEMENTS(ALTP_REPLY_CODES); i++)
     {
       if (self->metrics.replies_key[i])
-        stats_unregister_counter_item(&self->metrics.replies[i]);
+        stats_unregister_counter(&self->metrics.replies[i]);
     }
   stats_unlock();
 
