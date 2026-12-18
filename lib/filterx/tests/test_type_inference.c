@@ -1425,6 +1425,138 @@ Test(filterx_type_inference, switch_meet_keeps_agreement_with_preswitch_state)
   filterx_expr_unref(block);
 }
 
+static FilterXExpr *
+_assign_string(const gchar *var, const gchar *value)
+{
+  return filterx_assign_new(filterx_floating_variable_expr_new(var),
+                            filterx_literal_new(filterx_string_new(value, -1)));
+}
+
+static FilterXExpr *
+_assign_integer(const gchar *var, gint64 value)
+{
+  return filterx_assign_new(filterx_floating_variable_expr_new(var), filterx_literal_new(filterx_integer_new(value)));
+}
+
+static FilterXExpr *
+_string_case(const gchar *value)
+{
+  return filterx_switch_case_new(filterx_literal_new(filterx_string_new(value, -1)));
+}
+
+static FilterXExpr *
+_integer_case(gint64 value)
+{
+  return filterx_switch_case_new(filterx_literal_new(filterx_integer_new(value)));
+}
+
+Test(filterx_type_inference, switch_break_leaves_the_switch_with_its_own_state)
+{
+  /* x = "s"; switch (c) { case "a": x = 1; break; case "b": x = "t"; break; } x
+   * ->  UNKNOWN: case "a" leaves with x an integer, which the body's end never sees. */
+  GList *body = NULL;
+  body = g_list_append(body, _string_case("a"));
+  body = g_list_append(body, _assign_integer("x", 1));
+  body = g_list_append(body, filterx_expr_break());
+  body = g_list_append(body, _string_case("b"));
+  body = g_list_append(body, _assign_string("x", "t"));
+  body = g_list_append(body, filterx_expr_break());
+  FilterXExpr *sw = filterx_switch_new(filterx_floating_variable_expr_new("c"), body);
+
+  FilterXExpr *read_x = filterx_floating_variable_expr_new("x");
+  FilterXExpr *block = filterx_compound_expr_new_va(TRUE, _assign_string("x", "s"), sw, read_x, NULL);
+  block = _optimize_and_infer(block);
+
+  cr_assert(eq(int, read_x->static_type, FILTERX_STATIC_TYPE_UNKNOWN));
+  filterx_expr_unref(block);
+}
+
+Test(filterx_type_inference, switch_break_inside_a_conditional_leaves_the_switch)
+{
+  /* x = "s"; switch (c) { case "a": x = 1; if (d) { break; } x = "t"; break; } x
+   * ->  UNKNOWN: the nested break leaves with x an integer. */
+  FilterXExpr *iff = filterx_conditional_new(filterx_floating_variable_expr_new("d"));
+  filterx_conditional_set_true_branch(iff, filterx_expr_break());
+
+  GList *body = NULL;
+  body = g_list_append(body, _string_case("a"));
+  body = g_list_append(body, _assign_integer("x", 1));
+  body = g_list_append(body, iff);
+  body = g_list_append(body, _assign_string("x", "t"));
+  body = g_list_append(body, filterx_expr_break());
+  FilterXExpr *sw = filterx_switch_new(filterx_floating_variable_expr_new("c"), body);
+
+  FilterXExpr *read_x = filterx_floating_variable_expr_new("x");
+  FilterXExpr *block = filterx_compound_expr_new_va(TRUE, _assign_string("x", "s"), sw, read_x, NULL);
+  block = _optimize_and_infer(block);
+
+  cr_assert(eq(int, read_x->static_type, FILTERX_STATIC_TYPE_UNKNOWN));
+  filterx_expr_unref(block);
+}
+
+/* y = "q"; x = 1; switch (c) { case <a>: x = "s"; case <b>: y = x; break; } y
+ * ->  the x read and y are UNKNOWN: a jump to <b> skips the string write into x. */
+static void
+_assert_case_label_is_entered_with_the_switch_state(FilterXExpr *case_a, FilterXExpr *case_b)
+{
+  FilterXExpr *read_x_in_case_b = filterx_floating_variable_expr_new("x");
+
+  GList *body = NULL;
+  body = g_list_append(body, case_a);
+  body = g_list_append(body, _assign_string("x", "s"));
+  body = g_list_append(body, case_b);
+  body = g_list_append(body, filterx_assign_new(filterx_floating_variable_expr_new("y"), read_x_in_case_b));
+  body = g_list_append(body, filterx_expr_break());
+  FilterXExpr *sw = filterx_switch_new(filterx_floating_variable_expr_new("c"), body);
+
+  FilterXExpr *read_y = filterx_floating_variable_expr_new("y");
+  FilterXExpr *block = filterx_compound_expr_new_va(TRUE, _assign_string("y", "q"), _assign_integer("x", 1),
+                                                    sw, read_y, NULL);
+  block = _optimize_and_infer(block);
+
+  cr_assert(eq(int, read_x_in_case_b->static_type, FILTERX_STATIC_TYPE_UNKNOWN));
+  cr_assert(eq(int, read_y->static_type, FILTERX_STATIC_TYPE_UNKNOWN));
+  filterx_expr_unref(block);
+}
+
+Test(filterx_type_inference, switch_string_case_label_is_entered_with_the_switch_state)
+{
+  /* literal string cases move into the switch's hash table in _optimize() */
+  _assert_case_label_is_entered_with_the_switch_state(_string_case("a"), _string_case("b"));
+}
+
+Test(filterx_type_inference, switch_integer_case_label_is_entered_with_the_switch_state)
+{
+  _assert_case_label_is_entered_with_the_switch_state(_integer_case(1), _integer_case(2));
+}
+
+Test(filterx_type_inference, switch_default_label_is_entered_with_the_switch_state)
+{
+  _assert_case_label_is_entered_with_the_switch_state(_string_case("a"), filterx_switch_case_new(NULL));
+}
+
+Test(filterx_type_inference, switch_keeps_a_type_every_exit_agrees_on)
+{
+  /* x = "s"; switch (c) { case "a": x = "t"; break; case "b": x = "u"; break; case "z": } x
+   * ->  STRING */
+  GList *body = NULL;
+  body = g_list_append(body, _string_case("a"));
+  body = g_list_append(body, _assign_string("x", "t"));
+  body = g_list_append(body, filterx_expr_break());
+  body = g_list_append(body, _string_case("b"));
+  body = g_list_append(body, _assign_string("x", "u"));
+  body = g_list_append(body, filterx_expr_break());
+  body = g_list_append(body, _string_case("z"));
+  FilterXExpr *sw = filterx_switch_new(filterx_floating_variable_expr_new("c"), body);
+
+  FilterXExpr *read_x = filterx_floating_variable_expr_new("x");
+  FilterXExpr *block = filterx_compound_expr_new_va(TRUE, _assign_string("x", "s"), sw, read_x, NULL);
+  block = _optimize_and_infer(block);
+
+  cr_assert(eq(int, read_x->static_type, FILTERX_STATIC_TYPE_STRING));
+  filterx_expr_unref(block);
+}
+
 Test(filterx_type_inference, macro_variable_is_always_unknown)
 {
   /* a hard macro is computed straight from the message rather than through the scope, so the read

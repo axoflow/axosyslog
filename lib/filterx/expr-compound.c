@@ -37,6 +37,8 @@ typedef struct _FilterXCompoundExpr
   FilterXExprList exprs;
   /* whether this is a statement expression */
   gboolean return_value_of_last_expr;
+  /* gsize indexes filterx_compound_expr_eval_ext() may start at, NULL if none */
+  GArray *jump_targets;
 } FilterXCompoundExpr;
 
 static inline gboolean
@@ -194,6 +196,8 @@ _free(FilterXExpr *s)
   FilterXCompoundExpr *self = (FilterXCompoundExpr *) s;
 
   filterx_expr_list_clear(&self->exprs);
+  if (self->jump_targets)
+    g_array_free(self->jump_targets, TRUE);
   filterx_expr_free_method(s);
 }
 
@@ -213,6 +217,18 @@ filterx_compound_expr_add_ref(FilterXExpr *s, FilterXExpr *expr)
 
   filterx_expr_list_add_ref(&self->exprs, expr);
   expr->statement = TRUE;
+}
+
+void
+filterx_compound_expr_mark_jump_target(FilterXExpr *s)
+{
+  FilterXCompoundExpr *self = (FilterXCompoundExpr *) s;
+
+  if (!self->jump_targets)
+    self->jump_targets = g_array_new(FALSE, FALSE, sizeof(gsize));
+
+  gsize index = filterx_expr_list_get_length(&self->exprs);
+  g_array_append_val(self->jump_targets, index);
 }
 
 /* Takes reference of expr_list */
@@ -297,15 +313,38 @@ fx_jit_process_compound_result(FilterXCompoundExpr *self, gint32 success, Filter
   return _process_compound_result(self, success, result);
 }
 
+static gboolean
+_is_jump_target(FilterXCompoundExpr *self, gsize index)
+{
+  for (guint i = 0; i < self->jump_targets->len; i++)
+    {
+      if (g_array_index(self->jump_targets, gsize, i) == index)
+        return TRUE;
+    }
+  return FALSE;
+}
+
+/* a jump skips the statements before its target, so the target also sees the state the block was
+ * entered with */
+static void
+_meet_jump_into(FilterXCompoundExpr *self, FilterXTypeEnv *env, const FilterXTypeEnv *entry_env, gsize index)
+{
+  if (entry_env && _is_jump_target(self, index))
+    filterx_type_env_meet_into(env, entry_env);
+}
+
 static void
 _compound_infer_types(FilterXExpr *s, FilterXTypeEnv *env)
 {
   FilterXCompoundExpr *self = (FilterXCompoundExpr *) s;
   gsize exprs_len = filterx_expr_list_get_length(&self->exprs);
+  FilterXTypeEnv *entry_env = self->jump_targets ? filterx_type_env_clone(env) : NULL;
 
   FilterXStaticType last_expr_type = FILTERX_STATIC_TYPE_UNKNOWN;
   for (gsize i = 0; i < exprs_len; i++)
     {
+      _meet_jump_into(self, env, entry_env, i);
+
       FilterXExpr *child = filterx_expr_list_index(&self->exprs, i);
       const gchar *trace_label = child && child->expr_text ? child->expr_text : "(statement)";
 
@@ -314,6 +353,8 @@ _compound_infer_types(FilterXExpr *s, FilterXTypeEnv *env)
       filterx_type_env_trace_dump(env, trace_label);
       last_expr_type = child ? child->static_type : FILTERX_STATIC_TYPE_UNKNOWN;
     }
+  _meet_jump_into(self, env, entry_env, exprs_len);
+  filterx_type_env_free(entry_env);
 
   /* a break/done/drop short-circuit yields the implicit TRUE instead, see
    * _process_compound_result() */

@@ -27,7 +27,7 @@
 #include "filterx/filterx-expr.h"
 
 FilterXExpr *filterx_expr_break(void);
-void filterx_expr_break_set_in_switch(FilterXExpr *s);
+void filterx_expr_break_set_switch(FilterXExpr *s, FilterXExpr *switch_expr);
 
 FILTERX_EXPR_DECLARE_TYPE(break);
 

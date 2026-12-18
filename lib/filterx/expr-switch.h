@@ -33,6 +33,9 @@ FilterXExpr *filterx_switch_new(FilterXExpr *selector, GList *body);
 FilterXExpr *filterx_switch_case_new(FilterXExpr *value);
 FilterXExpr *filterx_switch_case_range_new(FilterXExpr *lower, FilterXExpr *upper);
 
+/* a break leaves the switch with @env, see expr-break.c */
+void filterx_switch_add_break_exit_types(FilterXExpr *s, const FilterXTypeEnv *env);
+
 FILTERX_EXPR_DECLARE_TYPE(switch);
 FILTERX_EXPR_DECLARE_TYPE(switch_case);
 
