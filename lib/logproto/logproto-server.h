@@ -97,6 +97,8 @@ struct _LogProtoServer
     /* a message larger than log-msg-size() was cut, either trimmed or split */
     StatsCounterItem *message_truncated;
   } metrics;
+  /* the message returned by the last fetch() was cut */
+  gboolean fetched_message_truncated;
 
   /* NOTE: a proto that requests write-only readiness while the window is
    * exhausted promises that the fetch() which follows returns no message.  A
@@ -147,9 +149,25 @@ static inline LogProtoStatus
 log_proto_server_fetch(LogProtoServer *s, const guchar **msg, gsize *msg_len, gboolean *may_read,
                        LogTransportAuxData *aux, Bookmark *bookmark)
 {
+  s->fetched_message_truncated = FALSE;
   if (s->status == LPS_SUCCESS)
     return s->fetch(s, msg, msg_len, may_read, aux, bookmark);
   return s->status;
+}
+
+/* To be called by fetch() when the message it returns was cut at
+ * log-msg-size(), either trimmed or split. */
+static inline void
+log_proto_server_mark_message_truncated(LogProtoServer *s)
+{
+  stats_counter_inc(s->metrics.message_truncated);
+  s->fetched_message_truncated = TRUE;
+}
+
+static inline gboolean
+log_proto_server_is_fetched_message_truncated(LogProtoServer *s)
+{
+  return s->fetched_message_truncated;
 }
 
 static inline void

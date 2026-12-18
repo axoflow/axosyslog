@@ -595,6 +595,8 @@ log_reader_fetch_log(LogReader *self)
         {
           if (!(msg = log_reader_construct_message(self, line, line_len)))
             continue;
+          if (log_proto_server_is_fetched_message_truncated(self->proto))
+            log_msg_set_tag_by_id(msg, LM_T_MSG_TRUNCATED);
         }
 
       if (!log_reader_post_message(self, msg, aux))

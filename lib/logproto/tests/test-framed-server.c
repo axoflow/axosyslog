@@ -332,8 +332,10 @@ Test(log_proto, test_log_proto_framed_server_counts_trimmed_messages)
   log_proto_server_register_stats(proto, kb);
 
   assert_proto_server_fetch(&proto, "0123456789", 10);
+  cr_assert_not(log_proto_server_is_fetched_message_truncated(proto));
   cr_assert_eq(get_transport_error_count("message-truncated"), 0);
   assert_proto_server_fetch(&proto, "0123456789ABCDEF0123456789ABCDEF", 32);
+  cr_assert(log_proto_server_is_fetched_message_truncated(proto));
   cr_assert_eq(get_transport_error_count("message-truncated"), 1);
   cr_assert_eq(get_transport_error_count("invalid-frame-header"), 0);
 
