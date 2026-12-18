@@ -33,6 +33,8 @@ from pathlib import Path
 from axosyslog_light.common.blocking import wait_until_true_custom
 
 
+# Without fetch-no-data-delay(0), one empty 1 s receive pauses the source for
+# time-reopen() (60 s), longer than the tests wait for their messages.
 def _mqtt_source_config(version, *, address, topic, extra=""):
     return f"""@version: {version}
 
@@ -41,6 +43,7 @@ source s_mqtt {{
     address("{address}")
     topic("{topic}")
     qos(1)
+    fetch-no-data-delay(0)
     {extra}
   );
 }};
