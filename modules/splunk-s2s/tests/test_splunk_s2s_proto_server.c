@@ -654,6 +654,7 @@ Test(splunk_s2s_proto_server, no_acknowledgements_without_the_capability)
 Test(splunk_s2s_proto_server, oversized_event_fails_loud)
 {
   proto_server_options.max_msg_size = 16;
+  proto_server_options.trim_large_messages = FALSE;
 
   GString *stream = g_string_new(NULL);
   _append_signature(stream, SPLUNK_S2S_CAPABILITIES_SIGNATURE);
@@ -1053,6 +1054,7 @@ _append_unterminated_chunk_line_twice_the_log_msg_size(GString *stream)
 Test(splunk_s2s_proto_server, oversized_chunk_line_fails_loud_before_it_ends)
 {
   proto_server_options.max_msg_size = strlen(LINE_OF_LOG_MSG_SIZE);
+  proto_server_options.trim_large_messages = FALSE;
 
   GString *stream = g_string_new(NULL);
   _append_signature(stream, SPLUNK_S2S_CAPABILITIES_SIGNATURE);
