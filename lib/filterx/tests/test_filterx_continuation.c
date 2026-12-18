@@ -1,0 +1,920 @@
+/*
+ * Copyright (c) 2026 Axoflow
+ * Copyright (c) 2026 Balazs Scheidler <balazs.scheidler@axoflow.com>
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * As an additional exemption you are allowed to compile & link against the
+ * OpenSSL libraries as published by the OpenSSL project. See the file
+ * COPYING for details.
+ *
+ */
+
+#include <criterion/criterion.h>
+#include <criterion/new/assert.h>
+
+#include "syslog-ng.h"
+#include "apphook.h"
+#include "cfg.h"
+#include "scratch-buffers.h"
+#include "logpipe.h"
+
+#include "filterx/filterx-eval.h"
+#include "filterx/filterx-config.h"
+#include "filterx/filterx-pipe.h"
+#include "filterx/expr-compound.h"
+#include "filterx/expr-literal.h"
+#include "filterx/object-primitive.h"
+#include "filterx/object-string.h"
+#include "libtest/filterx-lib.h"
+#include "libtest/grab-logging.h"
+
+/*
+ * Test expressions
+ *
+ * trace: appends its name to a global trace, so a test can tell which
+ *        statements ran and in what order.  Returns a boolean of its
+ *        choosing and optionally sets a control modifier (e.g. drop).
+ *
+ * suspend: what a real user of continuations (e.g. aggregate()) would do:
+ *          copies the continuation it was initialized under, and on
+ *          resume consumes the resume value and returns it.
+ */
+
+static GString *trace;
+
+static void
+_trace_append(const gchar *name)
+{
+  if (trace->len)
+    g_string_append_c(trace, ',');
+  g_string_append(trace, name);
+}
+
+static gboolean
+_leaf_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
+{
+  return TRUE;
+}
+
+typedef struct _TraceExpr
+{
+  FilterXExpr super;
+  gchar *name;
+  gboolean result;
+  FilterXEvalControl control;
+} TraceExpr;
+
+static FilterXObject *
+_trace_eval(FilterXExpr *s)
+{
+  TraceExpr *self = (TraceExpr *) s;
+
+  _trace_append(self->name);
+  if (self->control != FXC_UNSET)
+    filterx_eval_set_control_modifier(filterx_eval_get_context(), self->control);
+  return filterx_boolean_new(self->result);
+}
+
+static void
+_trace_free(FilterXExpr *s)
+{
+  TraceExpr *self = (TraceExpr *) s;
+
+  g_free(self->name);
+  filterx_expr_free_method(s);
+}
+
+static FilterXExpr *
+_trace_new_ext(const gchar *name, gboolean result, FilterXEvalControl control)
+{
+  TraceExpr *self = g_new0(TraceExpr, 1);
+
+  filterx_expr_init_instance(&self->super, "test-trace", FXE_READ);
+  self->super.eval = _trace_eval;
+  self->super.walk_children = _leaf_walk;
+  self->super.free_fn = _trace_free;
+  self->name = g_strdup(name);
+  self->result = result;
+  self->control = control;
+  return &self->super;
+}
+
+static FilterXExpr *
+_trace_new(const gchar *name)
+{
+  return _trace_new_ext(name, TRUE, FXC_UNSET);
+}
+
+typedef struct _SuspendExpr
+{
+  FilterXExpr super;
+  gchar *name;
+  gboolean captured;
+  FilterXEvalContinuation continuation;
+  FilterXObject *resumed_with;
+} SuspendExpr;
+
+static gboolean
+_suspend_init(FilterXExpr *s, GlobalConfig *cfg)
+{
+  SuspendExpr *self = (SuspendExpr *) s;
+
+  /* borrowed and only valid during init: copy it */
+  FilterXEvalContinuation *continuation = filterx_eval_get_continuation();
+  if (continuation)
+    {
+      self->continuation = *continuation;
+      self->captured = TRUE;
+    }
+  return filterx_expr_init_method(s, cfg);
+}
+
+static FilterXObject *
+_suspend_eval(FilterXExpr *s)
+{
+  SuspendExpr *self = (SuspendExpr *) s;
+
+  _trace_append(self->name);
+
+  FilterXObject *resume_value = filterx_eval_take_resume_value();
+  if (resume_value)
+    {
+      filterx_object_unref(self->resumed_with);
+      self->resumed_with = filterx_object_ref(resume_value);
+      return resume_value;
+    }
+  return filterx_boolean_new(TRUE);
+}
+
+static void
+_suspend_free(FilterXExpr *s)
+{
+  SuspendExpr *self = (SuspendExpr *) s;
+
+  filterx_object_unref(self->resumed_with);
+  g_free(self->name);
+  filterx_expr_free_method(s);
+}
+
+static FilterXExpr *
+_suspend_new(const gchar *name)
+{
+  SuspendExpr *self = g_new0(SuspendExpr, 1);
+
+  filterx_expr_init_instance(&self->super, "test-suspend", FXE_READ);
+  self->super.init = _suspend_init;
+  self->super.eval = _suspend_eval;
+  self->super.walk_children = _leaf_walk;
+  self->super.free_fn = _suspend_free;
+  self->name = g_strdup(name);
+  return &self->super;
+}
+
+static SuspendExpr *
+_as_suspend(FilterXExpr *expr)
+{
+  return (SuspendExpr *) expr;
+}
+
+static void
+_free_expr(FilterXExpr *expr)
+{
+  filterx_expr_deinit(expr, configuration);
+  filterx_expr_unref(expr);
+}
+
+/* resume @continuation in a fresh eval context of its own, the way the
+ * framework would do it on a dup of the original context */
+static FilterXEvalResult
+_resume_in_new_context(const FilterXEvalContinuation *continuation, FilterXObject *resume_value)
+{
+  LogMessage *msg = log_msg_new_empty();
+  FilterXEvalContext eval_context, *prev_eval_context = NULL;
+  FilterXEvalResult result = FXE_FAILURE;
+
+  FILTERX_EVAL_BEGIN_CONTEXT(eval_context, prev_eval_context, msg, NULL)
+  {
+    result = filterx_eval_resume_continuation(&eval_context, continuation, resume_value);
+  }
+  FILTERX_EVAL_END_CONTEXT(eval_context);
+
+  log_msg_unref(msg);
+  return result;
+}
+
+static FilterXEvalResult
+_resume_suspend_in_new_context(FilterXExpr *suspend)
+{
+  FilterXObject *resume_value = filterx_boolean_new(TRUE);
+  FilterXEvalResult result = _resume_in_new_context(&_as_suspend(suspend)->continuation, resume_value);
+  filterx_object_unref(resume_value);
+  return result;
+}
+
+static FilterXExpr *
+_break_target(FilterXExpr *compound)
+{
+  filterx_compound_expr_set_break_target(compound);
+  return compound;
+}
+
+/*
+ * Capturing the continuation at init time
+ */
+
+Test(filterx_continuation, test_each_statement_of_a_compound_gets_its_own_continuation)
+{
+  FilterXExpr *s0 = _suspend_new("s0");
+  FilterXExpr *s1 = _suspend_new("s1");
+  FilterXExpr *s2 = _suspend_new("s2");
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, s0, s1, s2, NULL);
+
+  cr_assert(filterx_expr_init(block, configuration));
+
+  FilterXExpr *statements[] = { s0, s1, s2 };
+  for (gsize i = 0; i < G_N_ELEMENTS(statements); i++)
+    {
+      SuspendExpr *s = _as_suspend(statements[i]);
+      cr_assert(s->captured, "statement %" G_GSIZE_FORMAT " captured no continuation", i);
+      cr_assert_eq(s->continuation.parent_compound, block);
+      cr_assert_eq(s->continuation.statement_expr, statements[i]);
+      cr_assert_eq(s->continuation.statement_index, i);
+      cr_assert_null(s->continuation.outer);
+    }
+
+  _free_expr(block);
+}
+
+Test(filterx_continuation, test_non_compound_parent_inherits_the_enclosing_statement)
+{
+  /* the suspend point is buried in an expression: resuming re-runs the
+   * whole statement, not just the suspend point */
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *statement = filterx_expr_wrapper_new(filterx_expr_wrapper_new(suspend));
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, _trace_new("a"), statement, NULL);
+
+  cr_assert(filterx_expr_init(block, configuration));
+
+  SuspendExpr *s = _as_suspend(suspend);
+  cr_assert(s->captured);
+  cr_assert_eq(s->continuation.parent_compound, block);
+  cr_assert_eq(s->continuation.statement_expr, statement);
+  cr_assert_eq(s->continuation.statement_index, 1);
+
+  _free_expr(block);
+}
+
+Test(filterx_continuation, test_nested_compound_links_to_the_enclosing_statement)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *inner = filterx_compound_expr_new_va(FALSE, _trace_new("b"), suspend, NULL);
+  FilterXExpr *if_like = filterx_expr_wrapper_new(inner);
+  FilterXExpr *outer = filterx_compound_expr_new_va(FALSE, _trace_new("a"), if_like, _trace_new("c"), NULL);
+
+  cr_assert(filterx_expr_init(outer, configuration));
+
+  const FilterXEvalContinuation *c = &_as_suspend(suspend)->continuation;
+  cr_assert_eq(c->parent_compound, inner);
+  cr_assert_eq(c->statement_expr, suspend);
+  cr_assert_eq(c->statement_index, 1);
+
+  /* the statement of the outer block the inner one is nested in */
+  cr_assert_not_null(c->outer);
+  cr_assert_eq(c->outer->parent_compound, outer);
+  cr_assert_eq(c->outer->statement_expr, if_like);
+  cr_assert_eq(c->outer->statement_index, 1);
+  cr_assert_null(c->outer->outer);
+
+  _free_expr(outer);
+}
+
+Test(filterx_continuation, test_continuations_outlive_init_and_compile_continuation_is_restored)
+{
+  FilterXEvalContext *compile_context = filterx_eval_get_context();
+  const FilterXEvalContinuation top = { 0 };
+  compile_context->continuation = &top;
+
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *inner = filterx_compound_expr_new_va(FALSE, suspend, NULL);
+  FilterXExpr *outer = filterx_compound_expr_new_va(FALSE, inner, NULL);
+
+  cr_assert(filterx_expr_init(outer, configuration));
+  cr_assert_eq(compile_context->continuation, &top);
+  compile_context->continuation = NULL;
+
+  /* the chain is owned by the compounds, not by the stack of init: it
+   * still reads the same after init returned */
+  const FilterXEvalContinuation *c = &_as_suspend(suspend)->continuation;
+  cr_assert_eq(c->outer->parent_compound, outer);
+  cr_assert_eq(c->outer->outer, &top);
+  cr_assert_eq(c->outer->outer->outer, NULL);
+
+  _free_expr(outer);
+}
+
+Test(filterx_continuation, test_compound_can_be_initialized_without_an_eval_context)
+{
+  FilterXEvalContext *outer_context = filterx_eval_get_context();
+
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, suspend, NULL);
+
+  filterx_eval_set_context(NULL);
+  gboolean ok = filterx_expr_init(block, configuration);
+  filterx_eval_set_context(outer_context);
+
+  cr_assert(ok);
+  cr_assert_not(_as_suspend(suspend)->captured);
+
+  _free_expr(block);
+}
+
+/*
+ * Resuming
+ */
+
+Test(filterx_continuation, test_resume_starts_at_the_suspended_statement)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, _trace_new("a"), suspend, _trace_new("b"), NULL);
+  cr_assert(filterx_expr_init(block, configuration));
+
+  FilterXObject *resume_value = filterx_string_new("resumed", -1);
+
+  cr_assert_eq(_resume_in_new_context(&_as_suspend(suspend)->continuation, resume_value), FXE_SUCCESS);
+  cr_assert_str_eq(trace->str, "s,b");
+  assert_object_str_equals(_as_suspend(suspend)->resumed_with, "resumed");
+
+  filterx_object_unref(resume_value);
+  _free_expr(block);
+}
+
+Test(filterx_continuation, test_resume_in_nested_compound_continues_the_enclosing_block)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *inner = filterx_compound_expr_new_va(FALSE, _trace_new("a"), suspend, _trace_new("b"), NULL);
+  FilterXExpr *outer = filterx_compound_expr_new_va(FALSE, _trace_new("pre"), filterx_expr_wrapper_new(inner),
+                                                    _trace_new("c"), NULL);
+  cr_assert(filterx_expr_init(outer, configuration));
+
+  cr_assert_eq(_resume_suspend_in_new_context(suspend), FXE_SUCCESS);
+  cr_assert_str_eq(trace->str, "s,b,c");
+
+  _free_expr(outer);
+}
+
+Test(filterx_continuation, test_resume_continues_through_several_levels)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *l2 = filterx_compound_expr_new_va(FALSE, suspend, _trace_new("l2"), NULL);
+  FilterXExpr *l1 = filterx_compound_expr_new_va(FALSE, l2, _trace_new("l1"), NULL);
+  FilterXExpr *l0 = filterx_compound_expr_new_va(FALSE, l1, _trace_new("l0"), NULL);
+  cr_assert(filterx_expr_init(l0, configuration));
+
+  cr_assert_eq(_resume_suspend_in_new_context(suspend), FXE_SUCCESS);
+  cr_assert_str_eq(trace->str, "s,l2,l1,l0");
+
+  _free_expr(l0);
+}
+
+Test(filterx_continuation, test_drop_in_nested_compound_ends_the_whole_block)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *inner = filterx_compound_expr_new_va(FALSE, suspend, _trace_new_ext("drop", TRUE, FXC_DROP),
+                                                    _trace_new("b"), NULL);
+  FilterXExpr *outer = filterx_compound_expr_new_va(FALSE, inner, _trace_new("c"), NULL);
+  cr_assert(filterx_expr_init(outer, configuration));
+
+  cr_assert_eq(_resume_suspend_in_new_context(suspend), FXE_DROP);
+  cr_assert_str_eq(trace->str, "s,drop");
+
+  _free_expr(outer);
+}
+
+Test(filterx_continuation, test_failure_in_nested_compound_fails_the_whole_block)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *inner = filterx_compound_expr_new_va(FALSE, suspend, _trace_new_ext("falsy", FALSE, FXC_UNSET),
+                                                    _trace_new("b"), NULL);
+  FilterXExpr *outer = filterx_compound_expr_new_va(FALSE, inner, _trace_new("c"), NULL);
+  cr_assert(filterx_expr_init(outer, configuration));
+
+  cr_assert_eq(_resume_suspend_in_new_context(suspend), FXE_FAILURE);
+  cr_assert_str_eq(trace->str, "s,falsy");
+
+  _free_expr(outer);
+}
+
+Test(filterx_continuation, test_break_ends_the_switch_body_and_continues_after_it)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *body = _break_target(filterx_compound_expr_new_va(FALSE, suspend,
+                                                                 _trace_new_ext("break", TRUE, FXC_BREAK),
+                                                                 _trace_new("after-break"), NULL));
+  FilterXExpr *outer = filterx_compound_expr_new_va(FALSE, filterx_expr_wrapper_new(body), _trace_new("c"), NULL);
+  cr_assert(filterx_expr_init(outer, configuration));
+
+  cr_assert_eq(_resume_suspend_in_new_context(suspend), FXE_SUCCESS);
+  cr_assert_str_eq(trace->str, "s,break,c");
+
+  _free_expr(outer);
+}
+
+Test(filterx_continuation, test_break_in_a_block_nested_in_a_switch_body_ends_the_switch)
+{
+  /* switch (...) { case ...: if (...) { s; break; y; } z; } c; */
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *if_body = filterx_compound_expr_new_va(FALSE, suspend, _trace_new_ext("break", TRUE, FXC_BREAK),
+                                                      _trace_new("y"), NULL);
+  FilterXExpr *switch_body = _break_target(filterx_compound_expr_new_va(FALSE, filterx_expr_wrapper_new(if_body),
+                                           _trace_new("z"), NULL));
+  FilterXExpr *outer = filterx_compound_expr_new_va(FALSE, filterx_expr_wrapper_new(switch_body), _trace_new("c"),
+                                                    NULL);
+  cr_assert(filterx_expr_init(outer, configuration));
+
+  cr_assert_eq(_resume_suspend_in_new_context(suspend), FXE_SUCCESS);
+  cr_assert_str_eq(trace->str, "s,break,c");
+
+  _free_expr(outer);
+}
+
+Test(filterx_continuation, test_resume_value_is_one_shot)
+{
+  /* two suspend points after one another: only the first one, the one
+   * we resume, may see the value */
+  FilterXExpr *s0 = _suspend_new("s0");
+  FilterXExpr *s1 = _suspend_new("s1");
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, s0, s1, NULL);
+  cr_assert(filterx_expr_init(block, configuration));
+
+  FilterXObject *resume_value = filterx_string_new("resumed", -1);
+
+  cr_assert_eq(_resume_in_new_context(&_as_suspend(s0)->continuation, resume_value), FXE_SUCCESS);
+  cr_assert_str_eq(trace->str, "s0,s1");
+  cr_assert_not_null(_as_suspend(s0)->resumed_with);
+  cr_assert_null(_as_suspend(s1)->resumed_with);
+  cr_assert_null(filterx_eval_take_resume_value());
+
+  filterx_object_unref(resume_value);
+  _free_expr(block);
+}
+
+Test(filterx_continuation, test_unconsumed_resume_value_is_released)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, _trace_new("a"), suspend, _trace_new("b"), NULL);
+  cr_assert(filterx_expr_init(block, configuration));
+
+  /* resume past the suspend point: nobody takes the value */
+  FilterXEvalContinuation continuation = _as_suspend(suspend)->continuation;
+  continuation.statement_index = 2;
+  continuation.statement_expr = NULL;
+
+  FilterXObject *resume_value = filterx_string_new("resumed", -1);
+  guint32 ref_cnt_before = resume_value->ref_cnt;
+
+  cr_assert_eq(_resume_in_new_context(&continuation, resume_value), FXE_SUCCESS);
+  cr_assert_str_eq(trace->str, "b");
+  cr_assert_eq(resume_value->ref_cnt, ref_cnt_before);
+
+  filterx_object_unref(resume_value);
+  _free_expr(block);
+}
+
+Test(filterx_continuation, test_resume_without_parent_compound_runs_the_statement_alone)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  cr_assert(filterx_expr_init(suspend, configuration));
+
+  FilterXEvalContinuation continuation = { .statement_expr = suspend };
+  FilterXObject *resume_value = filterx_boolean_new(TRUE);
+
+  cr_assert_eq(_resume_in_new_context(&continuation, resume_value), FXE_SUCCESS);
+  cr_assert_str_eq(trace->str, "s");
+  cr_assert_not_null(_as_suspend(suspend)->resumed_with);
+
+  filterx_object_unref(resume_value);
+  _free_expr(suspend);
+}
+
+Test(filterx_continuation, test_falsy_resume_value_fails_the_resumed_block)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, suspend, _trace_new("b"), NULL);
+  cr_assert(filterx_expr_init(block, configuration));
+
+  FilterXObject *resume_value = filterx_boolean_new(FALSE);
+
+  cr_assert_eq(_resume_in_new_context(&_as_suspend(suspend)->continuation, resume_value), FXE_FAILURE);
+  cr_assert_str_eq(trace->str, "s");
+
+  filterx_object_unref(resume_value);
+  _free_expr(block);
+}
+
+Test(filterx_continuation, test_failing_statement_after_resume_point_fails)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, suspend, _trace_new_ext("falsy", FALSE, FXC_UNSET),
+                                                    _trace_new("c"), NULL);
+  cr_assert(filterx_expr_init(block, configuration));
+
+  cr_assert_eq(_resume_suspend_in_new_context(suspend), FXE_FAILURE);
+  cr_assert_str_eq(trace->str, "s,falsy");
+
+  _free_expr(block);
+}
+
+Test(filterx_continuation, test_drop_after_resume_point_drops)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, suspend, _trace_new_ext("drop", TRUE, FXC_DROP),
+                                                    _trace_new("c"), NULL);
+  cr_assert(filterx_expr_init(block, configuration));
+
+  cr_assert_eq(_resume_suspend_in_new_context(suspend), FXE_DROP);
+  cr_assert_str_eq(trace->str, "s,drop");
+
+  _free_expr(block);
+}
+
+/* a resume ends like filterx_eval_exec() does, and does not start with
+ * what a previous evaluation of the same context left behind */
+Test(filterx_continuation, test_resume_cleans_up_like_exec)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, suspend, _trace_new_ext("falsy", FALSE, FXC_UNSET),
+                                                    NULL);
+  cr_assert(filterx_expr_init(block, configuration));
+
+  LogMessage *msg = log_msg_new_empty();
+  FilterXEvalContext eval_context, *prev_eval_context = NULL;
+
+  FILTERX_EVAL_BEGIN_CONTEXT(eval_context, prev_eval_context, msg, NULL)
+  {
+    filterx_eval_enable_failure_info(&eval_context, TRUE);
+    /* left over by an earlier evaluation */
+    eval_context.eval_control_modifier = FXC_DROP;
+
+    cr_assert_eq(filterx_eval_resume_continuation(&eval_context, &_as_suspend(suspend)->continuation, NULL),
+                 FXE_FAILURE);
+    cr_assert_str_eq(trace->str, "s,falsy");
+    cr_assert_eq(eval_context.error_count, 0);
+    cr_assert_eq(filterx_eval_get_failure_info(&eval_context)->len, 1);
+    cr_assert(filterx_scope_is_dirty(eval_context.scope));
+  }
+  FILTERX_EVAL_END_CONTEXT(eval_context);
+
+  log_msg_unref(msg);
+  _free_expr(block);
+}
+
+/*
+ * Resuming on a snapshot of the original context
+ */
+
+typedef struct _VarProbeExpr
+{
+  FilterXExpr super;
+  FilterXVariableHandle handle;
+  FilterXObject *seen;
+} VarProbeExpr;
+
+static FilterXObject *
+_var_probe_eval(FilterXExpr *s)
+{
+  VarProbeExpr *self = (VarProbeExpr *) s;
+
+  _trace_append("probe");
+  FilterXVariable *v = filterx_scope_lookup_variable(filterx_eval_get_scope(), self->handle, 0);
+  if (v)
+    {
+      filterx_object_unref(self->seen);
+      self->seen = filterx_variable_get_value(v);
+    }
+  return filterx_boolean_new(TRUE);
+}
+
+static void
+_var_probe_free(FilterXExpr *s)
+{
+  VarProbeExpr *self = (VarProbeExpr *) s;
+
+  filterx_object_unref(self->seen);
+  filterx_expr_free_method(s);
+}
+
+static FilterXExpr *
+_var_probe_new(FilterXVariableHandle handle)
+{
+  VarProbeExpr *self = g_new0(VarProbeExpr, 1);
+
+  filterx_expr_init_instance(&self->super, "test-var-probe", FXE_READ);
+  self->super.eval = _var_probe_eval;
+  self->super.walk_children = _leaf_walk;
+  self->super.free_fn = _var_probe_free;
+  self->handle = handle;
+  return &self->super;
+}
+
+Test(filterx_continuation, test_resume_on_snapshot_sees_state_from_before_the_suspension)
+{
+  FilterXVariableHandle handles[] = { filterx_map_varname_to_handle("before", FX_VAR_DECLARED_FLOATING) };
+  FilterXScopeVariableLayout *layout = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *probe = _var_probe_new(handles[0]);
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, suspend, probe, NULL);
+  cr_assert(filterx_expr_init(block, configuration));
+
+  FilterXEvalContext *outer_context = filterx_eval_get_context();
+  LogMessage *msg = log_msg_new_empty();
+  FilterXEvalContext eval_context, *prev_eval_context = NULL;
+  FilterXEvalContext *snapshot = NULL;
+
+  FILTERX_EVAL_BEGIN_CONTEXT(eval_context, prev_eval_context, msg, layout)
+  {
+    FilterXVariable *v = filterx_scope_register_variable(eval_context.scope, FX_VAR_DECLARED_FLOATING, handles[0], 0);
+    FilterXObject *o = filterx_string_new("set-before-suspend", -1);
+    filterx_scope_set_variable(eval_context.scope, v, &o, TRUE);
+    filterx_object_unref(o);
+
+    snapshot = filterx_eval_context_dup(&eval_context, filterx_config_get(configuration)->global_env);
+  }
+  FILTERX_EVAL_END_CONTEXT(eval_context);
+
+  /* the original evaluation is completely gone by now */
+  log_msg_unref(msg);
+
+  filterx_eval_set_context(snapshot);
+  FilterXObject *resume_value = filterx_boolean_new(TRUE);
+  cr_assert_eq(filterx_eval_resume_continuation(snapshot, &_as_suspend(suspend)->continuation, resume_value),
+               FXE_SUCCESS);
+  filterx_object_unref(resume_value);
+  filterx_eval_set_context(outer_context);
+
+  cr_assert_str_eq(trace->str, "s,probe");
+  VarProbeExpr *p = (VarProbeExpr *) probe;
+  cr_assert_not_null(p->seen);
+  assert_object_str_equals(p->seen, "set-before-suspend");
+
+  /* release what came from the snapshot's arena before the snapshot */
+  filterx_object_unref(p->seen);
+  p->seen = NULL;
+  filterx_eval_context_free_dup(snapshot);
+  filterx_scope_variable_layout_free(layout);
+  _free_expr(block);
+}
+
+/*
+ * log_filterx_pipe_resume_and_forward()
+ */
+
+typedef struct _CapturePipe
+{
+  LogPipe super;
+  gint count;
+  FilterXEvalContext *seen_context;
+  gboolean seen_fork_point;
+  LogMessage *last_msg;
+} CapturePipe;
+
+static void
+_capture_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_options)
+{
+  CapturePipe *self = (CapturePipe *) s;
+
+  self->count++;
+  self->seen_context = path_options->filterx_context;
+  self->seen_fork_point = filterx_scope_is_fork_point(path_options->filterx_context->scope);
+  /* while the message is forwarded, the snapshot is still the active context */
+  cr_assert_eq(filterx_eval_get_context(), path_options->filterx_context);
+  log_msg_unref(self->last_msg);
+  self->last_msg = log_msg_ref(msg);
+  log_msg_drop(msg, path_options, AT_PROCESSED);
+}
+
+/* a filterx pipe (whose own block is irrelevant here) followed by @capture */
+static LogPipe *
+_new_filterx_pipe_into(CapturePipe *capture)
+{
+  LogPipe *pipe = log_filterx_pipe_new(filterx_literal_new(filterx_boolean_new(TRUE)), configuration);
+  cr_assert(log_pipe_init(pipe));
+
+  log_pipe_init_instance(&capture->super, configuration);
+  capture->super.queue = _capture_queue;
+  capture->super.flags |= PIF_INITIALIZED;
+  log_pipe_append(pipe, &capture->super);
+  return pipe;
+}
+
+static void
+_free_filterx_pipe(LogPipe *pipe, CapturePipe *capture)
+{
+  log_msg_unref(capture->last_msg);
+  log_pipe_deinit(pipe);
+  log_pipe_unref(pipe);
+}
+
+/* snapshot an evaluation of a fresh message that went through @pipe */
+static FilterXEvalContext *
+_snapshot_in_pipe(LogPipe *pipe)
+{
+  LogMessage *msg = log_msg_new_empty();
+  FilterXEvalContext eval_context, *prev_eval_context = NULL;
+  FilterXEvalContext *snapshot = NULL;
+
+  FILTERX_EVAL_BEGIN_CONTEXT(eval_context, prev_eval_context, msg, NULL)
+  {
+    eval_context.pipe = pipe;
+    snapshot = filterx_eval_context_dup(&eval_context, filterx_config_get(configuration)->global_env);
+  }
+  FILTERX_EVAL_END_CONTEXT(eval_context);
+  log_msg_unref(msg);
+  return snapshot;
+}
+
+static void
+_resume_and_forward(FilterXEvalContext *snapshot, FilterXExpr *suspend)
+{
+  FilterXEvalContext *outer_context = filterx_eval_get_context();
+  FilterXObject *resume_value = filterx_boolean_new(TRUE);
+
+  /* resuming happens from an async event, outside of any evaluation */
+  filterx_eval_set_context(NULL);
+  log_filterx_pipe_resume_and_forward(snapshot, &_as_suspend(suspend)->continuation, resume_value);
+  cr_assert_null(filterx_eval_get_context());
+  cr_assert_null(snapshot->path_options);
+  filterx_eval_set_context(outer_context);
+
+  filterx_object_unref(resume_value);
+}
+
+Test(filterx_continuation, test_resume_and_forward_forwards_on_success)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, _trace_new("a"), suspend, _trace_new("b"), NULL);
+  cr_assert(filterx_expr_init(block, configuration));
+
+  CapturePipe capture = { 0 };
+  LogPipe *pipe = _new_filterx_pipe_into(&capture);
+  FilterXEvalContext *snapshot = _snapshot_in_pipe(pipe);
+
+  _resume_and_forward(snapshot, suspend);
+
+  cr_assert_str_eq(trace->str, "s,b");
+  cr_assert_eq(capture.count, 1);
+  cr_assert_eq(capture.seen_context, snapshot);
+  /* evaluations downstream must not move the snapshot's variables or leave
+   * their allocations in its arena */
+  cr_assert(capture.seen_fork_point);
+
+  filterx_eval_context_free_dup(snapshot);
+  _free_filterx_pipe(pipe, &capture);
+  _free_expr(block);
+}
+
+Test(filterx_continuation, test_resume_and_forward_goes_to_the_pipe_the_message_went_through)
+{
+  /* the same block, shared by two pipes, as log_filterx_pipe_clone() does */
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, suspend, NULL);
+  cr_assert(filterx_expr_init(block, configuration));
+
+  CapturePipe capture1 = { 0 }, capture2 = { 0 };
+  LogPipe *pipe1 = _new_filterx_pipe_into(&capture1);
+  LogPipe *pipe2 = _new_filterx_pipe_into(&capture2);
+  FilterXEvalContext *snapshot = _snapshot_in_pipe(pipe2);
+
+  _resume_and_forward(snapshot, suspend);
+
+  cr_assert_eq(capture1.count, 0);
+  cr_assert_eq(capture2.count, 1);
+
+  filterx_eval_context_free_dup(snapshot);
+  _free_filterx_pipe(pipe1, &capture1);
+  _free_filterx_pipe(pipe2, &capture2);
+  _free_expr(block);
+}
+
+static FilterXObject *
+_write_msg_eval(FilterXExpr *s)
+{
+  LogMessage *msg = filterx_eval_make_message_writable(filterx_eval_get_context());
+  log_msg_set_value(msg, LM_V_MESSAGE, "written", -1);
+  return filterx_boolean_new(TRUE);
+}
+
+static FilterXExpr *
+_write_msg_new(void)
+{
+  FilterXExpr *self = g_new0(FilterXExpr, 1);
+
+  filterx_expr_init_instance(self, "test-write-msg", FXE_WRITE);
+  self->eval = _write_msg_eval;
+  self->walk_children = _leaf_walk;
+  return self;
+}
+
+Test(filterx_continuation, test_resumed_block_can_write_a_write_protected_message)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, suspend, _write_msg_new(), NULL);
+  cr_assert(filterx_expr_init(block, configuration));
+
+  CapturePipe capture = { 0 };
+  LogPipe *pipe = _new_filterx_pipe_into(&capture);
+  FilterXEvalContext *snapshot = _snapshot_in_pipe(pipe);
+
+  /* e.g. the message was forked after the snapshot was taken */
+  LogMessage *original = log_msg_ref(snapshot->msg);
+  log_msg_write_protect(original);
+
+  _resume_and_forward(snapshot, suspend);
+
+  cr_assert_eq(capture.count, 1);
+  cr_assert_neq(capture.last_msg, original);
+  cr_assert_str_eq(log_msg_get_value(capture.last_msg, LM_V_MESSAGE, NULL), "written");
+
+  log_msg_unref(original);
+  filterx_eval_context_free_dup(snapshot);
+  _free_filterx_pipe(pipe, &capture);
+  _free_expr(block);
+}
+
+Test(filterx_continuation, test_resume_and_forward_does_not_forward_a_dropped_message)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, suspend, _trace_new_ext("drop", TRUE, FXC_DROP), NULL);
+  cr_assert(filterx_expr_init(block, configuration));
+
+  CapturePipe capture = { 0 };
+  LogPipe *pipe = _new_filterx_pipe_into(&capture);
+  FilterXEvalContext *snapshot = _snapshot_in_pipe(pipe);
+
+  _resume_and_forward(snapshot, suspend);
+
+  cr_assert_str_eq(trace->str, "s,drop");
+  cr_assert_eq(capture.count, 0);
+
+  filterx_eval_context_free_dup(snapshot);
+  _free_filterx_pipe(pipe, &capture);
+  _free_expr(block);
+}
+
+Test(filterx_continuation, test_resume_and_forward_does_not_forward_a_failed_message)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, suspend, _trace_new_ext("falsy", FALSE, FXC_UNSET), NULL);
+  cr_assert(filterx_expr_init(block, configuration));
+
+  CapturePipe capture = { 0 };
+  LogPipe *pipe = _new_filterx_pipe_into(&capture);
+  FilterXEvalContext *snapshot = _snapshot_in_pipe(pipe);
+
+  _resume_and_forward(snapshot, suspend);
+
+  cr_assert_str_eq(trace->str, "s,falsy");
+  cr_assert_eq(capture.count, 0);
+
+  filterx_eval_context_free_dup(snapshot);
+  _free_filterx_pipe(pipe, &capture);
+  _free_expr(block);
+}
+
+static void
+setup(void)
+{
+  app_startup();
+  configuration = cfg_new_snippet();
+  configuration->log_level = 3;
+  cfg_init(configuration);
+  init_libtest_filterx();
+  start_grabbing_messages();
+  trace = g_string_new("");
+}
+
+static void
+teardown(void)
+{
+  g_string_free(trace, TRUE);
+  stop_grabbing_messages();
+  deinit_libtest_filterx();
+  cfg_free(configuration);
+  scratch_buffers_explicit_gc();
+  app_shutdown();
+}
+
+TestSuite(filterx_continuation, .init = setup, .fini = teardown);
