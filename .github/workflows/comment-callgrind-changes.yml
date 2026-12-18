@@ -18,7 +18,7 @@ jobs:
     if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
-      pull-requests: write  # post/update/delete callgrind diff comment on PR
+      pull-requests: write  # post/update callgrind diff comment on PR (it is never removed)
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
@@ -94,33 +94,36 @@ jobs:
               /repos/${REPO}/issues/${PR_ID}/comments \
               --jq '.[] | select(.user.login=="github-actions[bot]") | select(.user.type=="Bot") | select(.user.id==41898282) | select(.body | startswith("#### Callgrind instruction count changes")) | .id')
 
-          if [[ -s "${GITHUB_WORKSPACE}/callgrind-comment.json" ]]; then
-            if [[ -n "${EXISTING_COMMENT_ID}" ]]; then
-              gh api \
-                -H "Accept: application/vnd.github+json" \
-                -H "X-GitHub-Api-Version: 2022-11-28" \
-                --method PATCH \
-                /repos/${REPO}/issues/comments/${EXISTING_COMMENT_ID} \
-                --input ${GITHUB_WORKSPACE}/callgrind-comment.json
-              echo -e "\n::notice::Updated comment: ${EXISTING_COMMENT_ID}"
-            else
-              gh api \
-                -H "Accept: application/vnd.github+json" \
-                -H "X-GitHub-Api-Version: 2022-11-28" \
-                --method POST \
-                /repos/${REPO}/issues/${PR_ID}/comments \
-                --input ${GITHUB_WORKSPACE}/callgrind-comment.json
-              echo -e "\n::notice::Created new comment"
-            fi
+          COMMENT_FILE="${GITHUB_WORKSPACE}/callgrind-comment.json"
+          REQUEST_FILE="${GITHUB_WORKSPACE}/callgrind-comment-request.json"
+
+          if [[ ! -s "${COMMENT_FILE}" ]]; then
+            echo -e "\n::notice::No callgrind results, nothing to do"
+            exit 0
+          fi
+
+          # Create the comment only if something triggered it, but once it
+          # exists keep it up to date and never remove it.  Producers that
+          # predate the "triggered" field only wrote a body when it was.
+          TRIGGERED=$(jq -r 'if has("triggered") then .triggered else true end' "${COMMENT_FILE}")
+          jq '{body}' "${COMMENT_FILE}" > "${REQUEST_FILE}"
+
+          if [[ -n "${EXISTING_COMMENT_ID}" ]]; then
+            gh api \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              --method PATCH \
+              /repos/${REPO}/issues/comments/${EXISTING_COMMENT_ID} \
+              --input "${REQUEST_FILE}"
+            echo -e "\n::notice::Updated comment: ${EXISTING_COMMENT_ID}"
+          elif [[ "${TRIGGERED}" == "true" ]]; then
+            gh api \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              --method POST \
+              /repos/${REPO}/issues/${PR_ID}/comments \
+              --input "${REQUEST_FILE}"
+            echo -e "\n::notice::Created new comment"
           else
-            if [[ -n "${EXISTING_COMMENT_ID}" ]]; then
-              gh api \
-                -H "Accept: application/vnd.github+json" \
-                -H "X-GitHub-Api-Version: 2022-11-28" \
-                --method DELETE \
-                /repos/${REPO}/issues/comments/${EXISTING_COMMENT_ID}
-              echo -e "\n::notice::Removed comment: ${EXISTING_COMMENT_ID}"
-            else
-              echo -e "\n::notice::Nothing to do"
-            fi
+            echo -e "\n::notice::Nothing triggered a comment, nothing to do"
           fi

@@ -1,0 +1,99 @@
+#!/bin/bash
+#
+# Measure the per-message cost of plain routing under callgrind:
+#
+#   4 tcp connections x N messages --> tcp() source --> file("/dev/null")
+#
+# Collection is limited to the reader and writer work functions with
+# --toggle-collect, so startup, shutdown and idle polling are not counted.
+# The input side is everything that runs in log_reader_work_perform() (read,
+# parse, route, queue) and log_reader_work_finished(), the output side is
+# log_writer_work_perform() (format, write) and log_writer_work_finished().
+#
+# Cycles are the KCachegrind estimate:
+#   CEst = Ir + 10 * L1 misses + 100 * LL misses
+
+set -e
+
+. /dbld/callgrind-functions.sh
+
+# arguments
+prof="${1:-}"
+dbld_root="${2:-/}"
+connections="${CALLGRIND_CONNECTIONS:-4}"
+messages="${CALLGRIND_MESSAGES:-100}"
+port=2001
+
+callgrind_setup_outdir callgrind-routing "$prof"
+
+# instrument everything once startup has finished, see lib/compat/valgrind.h
+export SYSLOG_NG_VALGRIND_INSTRUMENTATION=running
+
+# one input file per connection, with the same deterministic content
+for c in $(seq "$connections"); do
+	for i in $(seq "$messages"); do
+		printf '<38>Dec  3 10:00:00 localhost prg%05d[1234]: seq: %010d, thread: %04d, runid: 1764756000, stamp: 2026-12-03T10:00:00 PADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADD\n' \
+			"$c" "$i" "$c"
+	done > "$outdir/input-$c.log"
+done
+expected=$((connections * messages))
+
+callgrind_start /dbld/callgrind-routing.conf \
+	--collect-atstart=no \
+	--toggle-collect=log_reader_work_perform \
+	--toggle-collect=log_reader_work_finished \
+	--toggle-collect=log_writer_work_perform \
+	--toggle-collect=log_writer_work_finished
+callgrind_wait_for_startup
+
+senders=()
+for c in $(seq "$connections"); do
+	nc -q0 127.0.0.1 "$port" < "$outdir/input-$c.log" &
+	senders+=($!)
+done
+wait "${senders[@]}"
+
+delivered() {
+	local processed
+
+	processed=$(callgrind_ctl stats 2>/dev/null \
+		| awk -F';' '$1 == "dst.file" && $5 == "processed" { sum += $6 } END { print sum + 0 }')
+	[ "$processed" -ge "$expected" ]
+}
+callgrind_wait_until 10 delivered || callgrind_abort "Not all of the $expected messages were delivered"
+
+callgrind_stop
+
+callgrind_annotate --auto=no --inclusive=yes --threshold=100 "$outdir/callgrind.out" > "$outdir/callgrind_annotate_inclusive.txt"
+callgrind_annotate_tree
+
+# Per-message Ir and estimated cycles of each side, from the inclusive costs
+# of the toggled functions.  Only these functions collect, so their sum must
+# match the program total.
+awk -v n="$expected" '
+	function add(side) {
+		gsub(/\([^)]*\)/, "")
+		gsub(/,/, "")
+		for (i = 1; i <= nev; i++) v[ev[i]] = $i
+		ir[side] += v["Ir"]
+		cyc[side] += v["Ir"] + 10 * (v["I1mr"] + v["D1mr"] + v["D1mw"]) + 100 * (v["ILmr"] + v["DLmr"] + v["DLmw"])
+	}
+	/^Ir / && nev == 0 { nev = NF; for (i = 1; i <= NF; i++) ev[i] = $i; next }
+	nev == 0 { next }
+	/ PROGRAM TOTALS$/ && !("total" in ir) { add("total"); next }
+	/:log_reader_work_(perform|finished) \[/ { add("input"); next }
+	/:log_writer_work_(perform|finished) \[/ { add("output"); next }
+	END {
+		print "messages=" n
+		split("input output total", sides, " ")
+		for (s = 1; s <= 3; s++)
+			printf "%s_ir_per_msg=%d\n%s_cycles_per_msg=%d\n", sides[s], ir[sides[s]] / n, sides[s], cyc[sides[s]] / n
+		if (ir["input"] + ir["output"] != ir["total"]) {
+			printf "collected outside of the reader and writer: total %d != input %d + output %d\n", ir["total"], ir["input"], ir["output"] > "/dev/stderr"
+			exit 1
+		}
+	}
+' "$outdir/callgrind_annotate_inclusive.txt" > "$outdir/results.txt"
+
+cat "$outdir/results.txt"
+callgrind_print_hint "$dbld_root"
