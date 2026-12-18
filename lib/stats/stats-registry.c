@@ -163,7 +163,6 @@ _register_counter(gint stats_level, const StatsClusterKey *sc_key, gint type,
       if (ctr && ctr->external)
         return sc;
       (*counter)->external = FALSE;
-      (*counter)->type = type;
       _update_counter_name_if_needed(*counter, sc, type);
     }
   else
@@ -201,7 +200,6 @@ _register_external_counter(gint stats_level, const StatsClusterKey *sc_key, gint
       StatsCounterItem *ctr = stats_cluster_track_counter(sc, type);
       ctr->external = TRUE;
       ctr->value_ref = external_counter;
-      ctr->type = type;
       _update_counter_name_if_needed(ctr, sc, type);
     }
 
