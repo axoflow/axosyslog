@@ -39,13 +39,11 @@ _is_valid_key_character(gchar c)
 }
 
 static inline const gchar *
-_locate_separator(KVScanner *self, const gchar *start)
+_locate_separator(KVScanner *self, const gchar *start, const gchar *input_end)
 {
-  /* a NUL separator makes strchr() match the input's terminator, so the scan
-   * runs past it */
-  if (G_UNLIKELY(self->value_separator == 0))
+  if (G_UNLIKELY(self->value_separator == 0) || start >= input_end)
     return NULL;
-  return strchr(start, self->value_separator);
+  return memchr(start, self->value_separator, input_end - start);
 }
 
 static inline void
@@ -117,20 +115,21 @@ _extract_stray_word(KVScanner *self, const gchar *stray_word, gssize len)
 }
 
 static gboolean
-_should_stop(KVScanner *self)
+_should_stop(KVScanner *self, const gchar *input_end)
 {
-  const gchar *input = &self->input[self->input_pos];
-  return *input == self->stop_char;
+  if (&self->input[self->input_pos] >= input_end)
+    return TRUE;
+  return self->input[self->input_pos] == self->stop_char;
 }
 
 static gboolean
-_extract_key(KVScanner *self)
+_extract_key(KVScanner *self, const gchar *input_end)
 {
   const gchar *input = &self->input[self->input_pos];
   const gchar *start_of_key, *end_of_key;
   const gchar *separator;
 
-  separator = _locate_separator(self, input);
+  separator = _locate_separator(self, input, input_end);
   while (separator)
     {
       _locate_end_of_key(self, separator, &end_of_key);
@@ -144,54 +143,55 @@ _extract_key(KVScanner *self)
           self->input_pos = separator - self->input + 1;
           return TRUE;
         }
-      separator = _locate_separator(self, separator + 1);
+      separator = _locate_separator(self, separator + 1, input_end);
     }
 
   if (self->stray_words_mode == KVSSWM_COLLECT)
-    _extract_stray_word(self, input, -1);
+    _extract_stray_word(self, input, input_end - input);
 
   return FALSE;
 }
 
 static gboolean
-_is_quoted(const gchar *input)
+_is_quoted(const gchar *input, const gchar *input_end)
 {
-  return *input == '\'' || *input == '\"';
+  return input < input_end && (*input == '\'' || *input == '\"');
 }
 
 static gboolean
-_key_follows(KVScanner *self, const gchar *cur)
+_key_follows(KVScanner *self, const gchar *cur, const gchar *input_end)
 {
   const gchar *key = cur;
 
-  while (self->is_valid_key_character(*key))
+  while (key < input_end && self->is_valid_key_character(*key))
     key++;
 
-  while (*key == ' ')
+  while (key < input_end && *key == ' ')
     key++;
-  return (key != cur) && (*key == self->value_separator);
+  return (key != cur) && key < input_end && (*key == self->value_separator);
 }
 
 static inline void
-_skip_spaces(const gchar **input)
+_skip_spaces(const gchar **input, const gchar *input_end)
 {
   const gchar *cur = *input;
 
-  while (*cur == ' ')
+  while (cur < input_end && *cur == ' ')
     cur++;
   *input = cur;
 }
 
 static inline gboolean
-_end_of_string(const gchar *cur)
+_end_of_string(const gchar *cur, const gchar *input_end)
 {
-  return *cur == 0;
+  return cur >= input_end || *cur == 0;
 }
 
 static inline gboolean
-_pair_separator(KVScanner *self, const gchar *cur, const gchar **new_cur)
+_pair_separator(KVScanner *self, const gchar *cur, const gchar *input_end, const gchar **new_cur)
 {
-  if (self->pair_separator && (strncmp(cur, self->pair_separator, self->pair_separator_len) == 0))
+  if (self->pair_separator && cur + self->pair_separator_len <= input_end &&
+      (strncmp(cur, self->pair_separator, self->pair_separator_len) == 0))
     {
       *new_cur = cur + self->pair_separator_len;
       return TRUE;
@@ -211,25 +211,34 @@ _match_delimiter(const gchar *cur, const gchar **new_cur, gpointer user_data)
   KVScanner *self = (gpointer) user_data;
   gboolean result = FALSE;
 
+  /* NOTE: the bound is taken from the scanner rather than from the
+   * str-repr decoder invoking this callback; the two are equal because
+   * _decode_value_until_next_pair_separator() passes the remaining
+   * scanner input (input_end - input) as the decoder input length. */
+  const gchar *input_end = self->input_end;
+
+  if (cur >= input_end)
+    return FALSE;
+
   if (!self->value_was_quoted &&
       *cur == ' ')
     {
       if (_pair_separator_starts_with_a_space(self) &&
-          _pair_separator(self, cur, new_cur))
+          _pair_separator(self, cur, input_end, new_cur))
         {
           result = TRUE;
         }
       else
         {
-          _skip_spaces(&cur);
+          _skip_spaces(&cur, input_end);
 
-          if (_end_of_string(cur) ||
-              _key_follows(self, cur))
+          if (_end_of_string(cur, input_end) ||
+              _key_follows(self, cur, input_end))
             {
               *new_cur = cur;
               result = TRUE;
             }
-          else if (_pair_separator(self, cur, new_cur))
+          else if (_pair_separator(self, cur, input_end, new_cur))
             {
               result = TRUE;
             }
@@ -247,26 +256,26 @@ _match_delimiter(const gchar *cur, const gchar **new_cur, gpointer user_data)
     }
   else
     {
-      result = _pair_separator(self, cur, new_cur);
+      result = _pair_separator(self, cur, input_end, new_cur);
     }
   return result;
 }
 
 static inline void
-_skip_initial_spaces(KVScanner *self)
+_skip_initial_spaces(KVScanner *self, const gchar *input_end)
 {
   const gchar *input = &self->input[self->input_pos];
   const gchar *end;
 
-  while (*input == ' ' && !_match_delimiter(input, &end, self))
+  while (input < input_end && *input == ' ' && !_match_delimiter(input, &end, self))
     input++;
   self->input_pos = input - self->input;
 }
 
 static inline void
-_decode_value_until_next_key(KVScanner *self, const gchar *input)
+_decode_value_until_next_key(KVScanner *self, const gchar *input, const gchar *input_end)
 {
-  const gchar *separator = _locate_separator(self, input);
+  const gchar *separator = _locate_separator(self, input, input_end);
   while (separator)
     {
       const gchar *start_of_key, *end_of_key;
@@ -275,7 +284,7 @@ _decode_value_until_next_key(KVScanner *self, const gchar *input)
 
       if (start_of_key == input || start_of_key[-1] != self->pair_separator[0])
         {
-          separator = _locate_separator(self, separator + 1);
+          separator = _locate_separator(self, separator + 1, input_end);
           continue;
         }
 
@@ -287,12 +296,12 @@ _decode_value_until_next_key(KVScanner *self, const gchar *input)
       return;
     }
 
-  g_string_assign(self->value, input);
+  g_string_assign_len(self->value, input, input_end - input);
   self->input_pos += self->value->len;
 }
 
 static inline void
-_decode_value_until_next_pair_separator(KVScanner *self, const gchar *input)
+_decode_value_until_next_pair_separator(KVScanner *self, const gchar *input, const gchar *input_end)
 {
   const gchar *end;
   StrReprDecodeOptions options =
@@ -302,8 +311,9 @@ _decode_value_until_next_pair_separator(KVScanner *self, const gchar *input)
     .delimiter_chars = { ' ', self->pair_separator[0], self->stop_char },
   };
 
-  self->value_was_quoted = _is_quoted(input);
-  gboolean success = str_repr_decode_with_options(self->value, input, &end, &options);
+  self->value_was_quoted = _is_quoted(input, input_end);
+  gboolean success = str_repr_decode_with_options(self->value, input, input_end - input,
+                                                  &end, &options);
   if (!success)
     {
       /* quotation error, set was_quoted to FALSE */
@@ -313,14 +323,14 @@ _decode_value_until_next_pair_separator(KVScanner *self, const gchar *input)
 }
 
 static inline void
-_decode_value(KVScanner *self)
+_decode_value(KVScanner *self, const gchar *input_end)
 {
   const gchar *input = &self->input[self->input_pos];
 
   if (self->stray_words_mode == KVSSWM_APPEND_TO_LAST_VALUE)
-    _decode_value_until_next_key(self, input);
+    _decode_value_until_next_key(self, input, input_end);
   else
-    _decode_value_until_next_pair_separator(self, input);
+    _decode_value_until_next_pair_separator(self, input, input_end);
 }
 
 static void
@@ -331,11 +341,11 @@ _extract_optional_annotation(KVScanner *self)
 }
 
 static void
-_extract_value(KVScanner *self)
+_extract_value(KVScanner *self, const gchar *input_end)
 {
   self->value_was_quoted = FALSE;
-  _skip_initial_spaces(self);
-  _decode_value(self);
+  _skip_initial_spaces(self, input_end);
+  _decode_value(self, input_end);
 }
 
 static inline void
@@ -354,15 +364,17 @@ kv_scanner_scan_next(KVScanner *s)
 {
   KVScanner *self = (KVScanner *)s;
 
-  if (_should_stop(self))
+  const gchar *input_end = self->input_end;
+
+  if (_should_stop(self, input_end))
     return FALSE;
 
-  if (!_extract_key(self))
+  if (!_extract_key(self, input_end))
     return FALSE;
 
   _extract_optional_annotation(self);
 
-  _extract_value(self);
+  _extract_value(self, input_end);
   _transform_value(s);
 
   return TRUE;
