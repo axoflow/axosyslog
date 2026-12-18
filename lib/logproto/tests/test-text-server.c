@@ -730,16 +730,26 @@ test_log_proto_text_server_counts_split_messages(LogTransportMockConstructor log
   proto = construct_test_proto(
             log_transport_mock_new(
               "short\n"
-              "0123456789ABCDEF0123456789ABCDEF0123456789\n", -1,
+              "0123456789ABCDEF0123456789ABCDEF0123456789\n"
+              "after\n", -1,
               LTM_EOF));
   log_proto_server_register_stats(proto, kb);
 
   assert_proto_server_fetch(&proto, "short", -1);
+  cr_assert_not(log_proto_server_is_fetched_message_truncated(proto));
   cr_assert_eq(get_transport_error_count("message-truncated"), 0);
+
+  /* both pieces of the split line are incomplete */
   assert_proto_server_fetch(&proto, "0123456789ABCDEF0123456789ABCDEF", 32);
+  cr_assert(log_proto_server_is_fetched_message_truncated(proto));
   cr_assert_eq(get_transport_error_count("message-truncated"), 1);
   assert_proto_server_fetch(&proto, "0123456789", -1);
-  cr_assert_eq(get_transport_error_count("message-truncated"), 1);
+  cr_assert(log_proto_server_is_fetched_message_truncated(proto));
+  cr_assert_eq(get_transport_error_count("message-truncated"), 2);
+
+  assert_proto_server_fetch(&proto, "after", -1);
+  cr_assert_not(log_proto_server_is_fetched_message_truncated(proto));
+  cr_assert_eq(get_transport_error_count("message-truncated"), 2);
   assert_proto_server_fetch_failure(&proto, LPS_EOF, NULL);
 
   log_proto_server_free(proto);

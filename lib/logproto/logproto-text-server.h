@@ -35,6 +35,8 @@ struct _LogProtoTextServer
   const guchar *(*find_eom)(const guchar *s, gsize n);
   gint32 consumed_len;
   gint32 cached_eol_pos;
+  /* the last message was cut from a line longer than log-msg-size() */
+  gboolean line_split;
 };
 
 void log_proto_text_server_set_multi_line(LogProtoServer *s, MultiLineLogic *multi_line);

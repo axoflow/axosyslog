@@ -109,6 +109,8 @@ enum
 {
   /* means that the message is not valid utf8 */
   LM_T_MSG_UTF8_SANITIZED,
+  /* the message was larger than log-msg-size(), it was trimmed or split */
+  LM_T_MSG_TRUNCATED,
   /* missing <pri> value */
   LM_T_SYSLOG_MISSING_PRI,
   /* invalid <pri> value */

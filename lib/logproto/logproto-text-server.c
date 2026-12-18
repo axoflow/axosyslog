@@ -245,12 +245,13 @@ _fetch_msg_from_buffer(LogProtoTextServer *self, LogProtoBufferedServerState *st
                        const guchar **msg, gsize *msg_len)
 {
   const guchar *eol = log_proto_text_server_locate_next_eol(self, state, buffer_start, buffer_bytes);
+  gboolean cut = FALSE;
 
   if (!eol)
     {
       if (log_proto_text_server_message_size_too_large(self, buffer_bytes))
         {
-          stats_counter_inc(self->super.super.metrics.message_truncated);
+          cut = TRUE;
           log_proto_text_server_yield_whole_buffer_as_message(self, state, buffer_start, buffer_bytes, msg, msg_len);
           goto success;
         }
@@ -268,7 +269,7 @@ _fetch_msg_from_buffer(LogProtoTextServer *self, LogProtoBufferedServerState *st
 
   if (log_proto_text_server_message_size_too_large(self, buffer_bytes))
     {
-      stats_counter_inc(self->super.super.metrics.message_truncated);
+      cut = TRUE;
       log_proto_text_server_yield_whole_buffer_as_message(self, state, buffer_start, buffer_bytes, msg, msg_len);
       goto success;
     }
@@ -276,6 +277,11 @@ _fetch_msg_from_buffer(LogProtoTextServer *self, LogProtoBufferedServerState *st
   return FALSE;
 
 success:
+  /* every piece of a split line is incomplete, the last one included */
+  if (cut || self->line_split)
+    log_proto_server_mark_message_truncated(&self->super.super);
+  self->line_split = cut;
+
   log_proto_text_server_trim_message_boundaries(msg, msg_len);
   return TRUE;
 }
@@ -298,6 +304,7 @@ log_proto_text_server_flush(LogProtoBufferedServer *s)
 {
   LogProtoTextServer *self = (LogProtoTextServer *) s;
   self->consumed_len = -1;
+  self->line_split = FALSE;
   self->cached_eol_pos = 0;
 }
 

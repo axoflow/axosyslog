@@ -31,6 +31,7 @@ from axosyslog_light.syslog_ng_ctl.prometheus_stats_handler import MetricFilter
 
 #  Only for TCP/TLS transport errors, not for UDP
 METRIC_NAME = "syslogng_input_transport_errors_total"
+TAGS_TEMPLATE = r'"${TAGS}\n"'
 
 
 def _get_samples(config, reason):
@@ -164,7 +165,7 @@ def test_message_truncated_metric_framed(config, syslog_ng, port_allocator, test
         port=port_allocator(),
         transport="tcp",
     )
-    file_destination = config.create_file_destination(file_name="output.log")
+    file_destination = config.create_file_destination(file_name="output.log", template=TAGS_TEMPLATE)
     config.create_logpath(statements=[source, file_destination])
 
     syslog_ng.start(config)
@@ -174,6 +175,7 @@ def test_message_truncated_metric_framed(config, syslog_ng, port_allocator, test
 
     assert wait_until_true(lambda: _get_metric_value(config, "message-truncated") == 1)
     assert _get_metric_value(config, "invalid-frame-header") == 0
+    assert "message.truncated" in file_destination.read_log().strip().split(",")
 
 
 def test_too_large_frame_counts_as_invalid_frame_header(config, syslog_ng, port_allocator, testcase_parameters):
@@ -204,11 +206,14 @@ def test_message_truncated_metric_text(config, syslog_ng, port_allocator, testca
         port=port_allocator(),
         transport="tcp",
     )
-    file_destination = config.create_file_destination(file_name="output.log")
+    file_destination = config.create_file_destination(file_name="output.log", template=TAGS_TEMPLATE)
     config.create_logpath(statements=[source, file_destination])
 
     syslog_ng.start(config)
 
     _send_raw(source.options["port"], b"<13>short message\n<13>" + b"x" * 100 + b"\n")
 
-    assert wait_until_true(lambda: _get_metric_value(config, "message-truncated") == 1)
+    # the long line is split in two, both pieces are incomplete
+    assert wait_until_true(lambda: _get_metric_value(config, "message-truncated") == 2)
+    tags = [line.strip().split(",") for line in file_destination.read_logs(3)]
+    assert ["message.truncated" in t for t in tags] == [False, True, True]
