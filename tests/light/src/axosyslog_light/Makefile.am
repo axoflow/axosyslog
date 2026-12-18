@@ -61,6 +61,9 @@ EXTRA_DIST += \
 	tests/light/src/axosyslog_light/helpers/loggen/loggen_executor.py \
 	tests/light/src/axosyslog_light/helpers/loggen/loggen_local_executor.py \
 	tests/light/src/axosyslog_light/helpers/loggen/loggen.py \
+	tests/light/src/axosyslog_light/helpers/mqtt/mqtt_broker_docker_executor.py \
+	tests/light/src/axosyslog_light/helpers/mqtt/mqtt_broker_executor.py \
+	tests/light/src/axosyslog_light/helpers/mqtt/mqtt_broker_local_executor.py \
 	tests/light/src/axosyslog_light/helpers/s3/s3_server_executor.py \
 	tests/light/src/axosyslog_light/helpers/secure_logging/conftest.py \
 	tests/light/src/axosyslog_light/helpers/secure_logging/__init__.py \

@@ -37,3 +37,5 @@ add_module(
   DEPENDS mqtt-source
   SOURCES ${MQTT_SOURCES} ${MQTT_COMMON}
 )
+
+add_test_subdirectory(tests)

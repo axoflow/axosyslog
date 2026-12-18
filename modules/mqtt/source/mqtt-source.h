@@ -36,11 +36,16 @@ struct _MQTTSourceDriver
   MQTTClientOptions options;
   MQTTClient client;
   gchar *topic;
+  gint log_msg_size;
 };
 
 
 LogDriver *mqtt_sd_new(GlobalConfig *cfg);
 MQTTClientOptions *mqtt_sd_get_options(LogDriver *s);
 void mqtt_sd_set_topic(LogDriver *s, const gchar *topic);
+void mqtt_sd_set_log_msg_size(LogDriver *s, gint log_msg_size);
+
+LogMessage *mqtt_sd_construct_message(MQTTSourceDriver *self, const gchar *payload, gsize payload_length,
+                                      const gchar *topic, gsize topic_length);
 
 #endif /* MQTT_SOURCE_H_INCLUDE */

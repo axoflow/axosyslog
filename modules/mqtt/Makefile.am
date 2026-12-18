@@ -44,3 +44,5 @@ EXTRA_DIST += modules/mqtt/CMakeLists.txt \
               modules/mqtt/mqtt-grammar.ym
 
 .PHONY: modules/mqtt/ mod-mqtt
+
+include modules/mqtt/tests/Makefile.am

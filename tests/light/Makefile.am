@@ -21,6 +21,7 @@ PYTEST_OPTS ?=
 PYTEST_WORKERS ?= -n auto
 
 LIGHT_CLICKHOUSE_IMAGE ?= clickhouse/clickhouse-server:latest
+LIGHT_MQTT_IMAGE ?= eclipse-mosquitto:latest
 LIGHT_SNMPTRAPD_IMAGE ?= axosyslog-light-snmptrapd:latest
 
 LIGHT_SRC_DIR=$(abs_top_srcdir)/tests/light
@@ -34,6 +35,7 @@ light-venv:
 light-third-party-deps:
 	docker build -t $(LIGHT_SNMPTRAPD_IMAGE) -f $(LIGHT_SRC_DIR)/docker/snmptrapd.dockerfile $(LIGHT_SRC_DIR)/docker
 	docker pull $(LIGHT_CLICKHOUSE_IMAGE)
+	docker pull $(LIGHT_MQTT_IMAGE)
 	$(prefix)/bin/syslog-ng-update-virtualenv -y
 
 light-self-check pytest-self-check: light-venv
