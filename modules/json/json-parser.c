@@ -340,7 +340,8 @@ json_parser_process(LogParser *s, LogMessage **pmsg, const LogPathOptions *path_
             evt_tag_msg_reference(*pmsg));
   if (self->marker)
     {
-      if (strncmp(input, self->marker, self->marker_len) != 0)
+      if (input_len < (gsize) self->marker_len ||
+          strncmp(input, self->marker, self->marker_len) != 0)
         {
           msg_debug("json-parser(): no marker at the beginning of the message, skipping JSON parsing ",
                     evt_tag_str("input", input),
@@ -348,9 +349,13 @@ json_parser_process(LogParser *s, LogMessage **pmsg, const LogPathOptions *path_
           return FALSE;
         }
       input += self->marker_len;
+      input_len -= self->marker_len;
 
-      while (isspace(*input))
-        input++;
+      while (input_len > 0 && isspace((unsigned char) *input))
+        {
+          input++;
+          input_len--;
+        }
     }
 
   tok = json_tokener_new();
