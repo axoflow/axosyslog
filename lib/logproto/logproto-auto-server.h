@@ -24,7 +24,6 @@
 
 #include "logproto-server.h"
 
-LogProtoServer *log_proto_auto_server_new(LogTransport *transport, const LogProtoServerOptions *options,
-                                          StatsClusterKeyBuilder *kb);
+LogProtoServer *log_proto_auto_server_new(LogTransport *transport, const LogProtoServerOptions *options);
 
 #endif

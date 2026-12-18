@@ -45,6 +45,7 @@ enum
 typedef struct _LogProtoAutoServer
 {
   LogProtoServer super;
+  /* the detected proto registers its counters with this */
   StatsClusterKeyBuilder *kb;
 
   gboolean tls_detected;
@@ -82,7 +83,7 @@ _construct_detected_proto(LogProtoAutoServer *self, const gchar *detect_buffer, 
     case LPAS_SUCCESS:
       msg_debug("Auto-detected octet-counted-framing, using framed protocol",
                 evt_tag_int("fd", fd));
-      return log_proto_framed_server_new(NULL, self->super.options, self->kb);
+      return log_proto_framed_server_new(NULL, self->super.options);
     default:
       break;
     }
@@ -331,7 +332,10 @@ log_proto_auto_server_fetch(LogProtoServer *s, const guchar **msg, gsize *msg_le
       return LPS_ERROR;
     }
 
-  self->super.proto_replacement = _construct_detected_proto(self, detect_buffer, rc);
+  LogProtoServer *replacement = _construct_detected_proto(self, detect_buffer, rc);
+  if (replacement && self->kb)
+    log_proto_server_register_stats(replacement, self->kb);
+  self->super.proto_replacement = replacement;
 
   return LPS_AGAIN;
 }
@@ -347,9 +351,17 @@ log_proto_auto_server_free(LogProtoServer *s)
   log_proto_server_free_method(s);
 }
 
+static void
+log_proto_auto_server_register_stats(LogProtoServer *s, StatsClusterKeyBuilder *kb)
+{
+  LogProtoAutoServer *self = (LogProtoAutoServer *) s;
+
+  g_assert(!self->kb);
+  self->kb = stats_cluster_key_builder_clone(kb);
+}
+
 LogProtoServer *
-log_proto_auto_server_new(LogTransport *transport, const LogProtoServerOptions *options,
-                          StatsClusterKeyBuilder *kb)
+log_proto_auto_server_new(LogTransport *transport, const LogProtoServerOptions *options)
 {
   LogProtoAutoServer *self = g_new0(LogProtoAutoServer, 1);
 
@@ -360,6 +372,6 @@ log_proto_auto_server_new(LogTransport *transport, const LogProtoServerOptions *
   self->super.fetch = log_proto_auto_server_fetch;
   self->super.poll_prepare = log_proto_auto_server_poll_prepare;
   self->super.free_fn = log_proto_auto_server_free;
-  self->kb = kb ? stats_cluster_key_builder_clone(kb) : NULL;
+  self->super.register_stats = log_proto_auto_server_register_stats;
   return &self->super;
 }
