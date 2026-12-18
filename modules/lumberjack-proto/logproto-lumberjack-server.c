@@ -467,11 +467,11 @@ _unregister_metrics(LogProtoLumberjackServer *self)
 
   stats_lock();
   for (gint i = 0; i < LUMBERJACK_VERSIONS; i++)
-    stats_unregister_counter(self->metrics.frames_key[i], SC_TYPE_SINGLE_VALUE, &self->metrics.frames[i]);
-  stats_unregister_counter(self->metrics.acknowledgements_key, SC_TYPE_SINGLE_VALUE, &self->metrics.acknowledgements);
-  stats_unregister_counter(self->metrics.dropped_key, SC_TYPE_SINGLE_VALUE, &self->metrics.dropped);
+    stats_unregister_counter_item(&self->metrics.frames[i]);
+  stats_unregister_counter_item(&self->metrics.acknowledgements);
+  stats_unregister_counter_item(&self->metrics.dropped);
   for (gint i = 0; i < LUMBERJACK_ERR_MAX; i++)
-    stats_unregister_counter(self->metrics.errors_key[i], SC_TYPE_SINGLE_VALUE, &self->metrics.errors[i]);
+    stats_unregister_counter_item(&self->metrics.errors[i]);
   stats_unlock();
 
   for (gint i = 0; i < LUMBERJACK_VERSIONS; i++)

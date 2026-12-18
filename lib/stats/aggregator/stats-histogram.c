@@ -53,10 +53,10 @@ _unregister_aggr(StatsAggregator *s)
   StatsAggregatorHistogram *self = (StatsAggregatorHistogram *) s;
 
   stats_lock();
-  stats_unregister_counter(&s->key, SC_TYPE_HIST_SUM, &self->sum);
-  stats_unregister_counter(&s->key, SC_TYPE_HIST_COUNT, &self->count);
+  stats_unregister_counter_item(&self->sum);
+  stats_unregister_counter_item(&self->count);
   for (gint i = 0; i < self->num_buckets; i++)
-    stats_unregister_counter(&s->key, SC_TYPE_HIST_BUCKET0+i, &self->buckets[i]);
+    stats_unregister_counter_item(&self->buckets[i]);
   stats_unlock();
 }
 

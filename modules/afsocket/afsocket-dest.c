@@ -680,12 +680,12 @@ afsocket_dd_unregister_stats(AFSocketDestDriver *self)
   stats_cluster_single_key_set(&sc_key, METRIC(output_unreachable), labels, reason_label);
 
   stats_lock();
-  stats_unregister_counter(&sc_key, SC_TYPE_SINGLE_VALUE, &self->metrics.output_unreachable);
+  stats_unregister_counter_item(&self->metrics.output_unreachable);
   for (gint i = 0; i < AFSOCKET_DD_CONNECTION_FAILURE_MAX; i++)
     {
       labels[reason_label] = stats_cluster_label("reason", connection_failure_reasons[i]);
       stats_cluster_single_key_set(&sc_key, METRIC(output_connection_failures_total), labels, G_N_ELEMENTS(labels));
-      stats_unregister_counter(&sc_key, SC_TYPE_SINGLE_VALUE, &self->metrics.output_connection_failures[i]);
+      stats_unregister_counter_item(&self->metrics.output_connection_failures[i]);
     }
   stats_unlock();
 }

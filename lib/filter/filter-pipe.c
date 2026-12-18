@@ -105,8 +105,8 @@ log_filter_pipe_free(LogPipe *s)
   StatsClusterLabel labels[] = { stats_cluster_label("id", self->name) };
   stats_cluster_logpipe_key_set(&sc_key, METRIC(filtered_events_total), labels, G_N_ELEMENTS(labels));
   stats_cluster_logpipe_key_add_legacy_alias(&sc_key, SCS_FILTER, self->name, NULL );
-  stats_unregister_counter(&sc_key, SC_TYPE_MATCHED, &self->matched);
-  stats_unregister_counter(&sc_key, SC_TYPE_NOT_MATCHED, &self->not_matched);
+  stats_unregister_counter_item(&self->matched);
+  stats_unregister_counter_item(&self->not_matched);
   stats_unlock();
 
   g_free(self->name);

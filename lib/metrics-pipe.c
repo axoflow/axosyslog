@@ -87,8 +87,8 @@ _deinit(LogPipe *s)
 
   stats_lock();
   {
-    stats_unregister_counter(&ingress_sc_key, SC_TYPE_SINGLE_VALUE, &self->ingress_counter);
-    stats_unregister_counter(&egress_sc_key, SC_TYPE_SINGLE_VALUE, &self->egress_counter);
+    stats_unregister_counter_item(&self->ingress_counter);
+    stats_unregister_counter_item(&self->egress_counter);
   }
   stats_unlock();
 
