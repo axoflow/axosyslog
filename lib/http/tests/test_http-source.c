@@ -74,6 +74,7 @@ _assert_parsed_message(LogReaderOptions *reader_options, LogProtoServer *proto, 
   LogMessage *msg = http_sd_parse_message(reader_options, proto, (const guchar *) payload, strlen(payload));
 
   cr_assert_str_eq(log_msg_get_value(msg, LM_V_MESSAGE, NULL), expected_message);
+  cr_assert_eq(log_msg_is_tag_by_id(msg, LM_T_MSG_TRUNCATED), strlen(expected_message) < strlen(payload));
   log_msg_unref(msg);
 }
 
