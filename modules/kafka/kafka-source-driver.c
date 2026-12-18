@@ -204,7 +204,11 @@ _validate_topic_name(gpointer item, GError **error)
 static void
 _format_stats_key(LogThreadedSourceDriver *d, StatsClusterKeyBuilder *kb)
 {
+  KafkaSourceDriver *self = (KafkaSourceDriver *)d;
+  const gchar *bootstrap_servers = self->options.super.bootstrap_servers;
+
   stats_cluster_key_builder_add_legacy_label(kb, stats_cluster_label("driver", "kafka"));
+  stats_cluster_key_builder_add_legacy_label(kb, stats_cluster_label("bootstrap_servers", bootstrap_servers));
 }
 
 static const gchar *
