@@ -98,6 +98,8 @@ struct _LogProtoServer
   gboolean (*restart_with_state)(LogProtoServer *s, PersistState *state, const gchar *persist_name);
   LogProtoStatus (*fetch)(LogProtoServer *s, const guchar **msg, gsize *msg_len, gboolean *may_read,
                           LogTransportAuxData *aux, Bookmark *bookmark);
+  /* the counters are unregistered by free_fn */
+  void (*register_stats)(LogProtoServer *s, StatsClusterKeyBuilder *kb);
   LogProtoStatus (*fetch_structured)(LogProtoServer *s, LogMessage **msg, LogTransportAuxData *aux, Bookmark *bookmark);
   gboolean (*validate_options)(LogProtoServer *s);
   void (*free_fn)(LogProtoServer *s);
@@ -140,6 +142,13 @@ log_proto_server_fetch(LogProtoServer *s, const guchar **msg, gsize *msg_len, gb
   if (s->status == LPS_SUCCESS)
     return s->fetch(s, msg, msg_len, may_read, aux, bookmark);
   return s->status;
+}
+
+static inline void
+log_proto_server_register_stats(LogProtoServer *s, StatsClusterKeyBuilder *kb)
+{
+  if (s->register_stats)
+    s->register_stats(s, kb);
 }
 
 static inline gint

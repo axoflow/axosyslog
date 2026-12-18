@@ -157,6 +157,7 @@ afsocket_sc_init(LogPipe *s)
         }
 
       log_transport_stack_register_stats(&proto->transport_stack, kb);
+      log_proto_server_register_stats(proto, kb);
 
       /* NOTE: intentionally conditional.  restart_with_state() binds the proto
        * to a single persist entry named after the driver and shared by all of
