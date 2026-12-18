@@ -22,6 +22,7 @@
 #############################################################################
 import typing
 
+from axosyslog_light.common.blocking import process_timeout
 from axosyslog_light.executors.command_executor import CommandExecutor
 from axosyslog_light.syslog_ng_ctl.syslog_ng_ctl_executor import SyslogNgCtlExecutor
 
@@ -45,4 +46,5 @@ class SyslogNgCtlDockerExecutor(SyslogNgCtlExecutor):
             command=ctl_command,
             stdout_path=self.construct_std_file_path(instance_name, command_short_name, "stdout"),
             stderr_path=self.construct_std_file_path(instance_name, command_short_name, "stderr"),
+            timeout=process_timeout(),
         )

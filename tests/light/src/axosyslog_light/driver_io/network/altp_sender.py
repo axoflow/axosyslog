@@ -35,7 +35,7 @@ import ssl
 import typing
 import zlib
 
-from axosyslog_light.common.blocking import DEFAULT_TIMEOUT
+from axosyslog_light.common.blocking import resolve_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -69,8 +69,8 @@ class AltpError(Exception):
 class AltpSender:
     """One ALTP Connection, driven synchronously."""
 
-    def __init__(self, timeout: float = DEFAULT_TIMEOUT) -> None:
-        self.timeout = timeout
+    def __init__(self, timeout: typing.Optional[float] = None) -> None:
+        self.timeout = resolve_timeout(timeout)
         self.banner = ""
         self.__host = "localhost"
         self.__socket: typing.Optional[socket.socket] = None

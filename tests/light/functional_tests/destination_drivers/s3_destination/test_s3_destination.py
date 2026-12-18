@@ -41,7 +41,7 @@ def _generator_source(config, message, num):
 def _run_and_flush(syslog_ng, config, s3_destination, num):
     # the ASan binary importing boto3 during config init regularly overruns the default
     # startup timeout on a loaded CI runner
-    syslog_ng.start(config, startup_timeout=60)
+    syslog_ng.start(config)
     assert wait_until_true_custom(
         lambda: s3_destination.get_stats().get("written", 0) == num,
         timeout=60,
@@ -133,7 +133,7 @@ def test_s3_destination_stops_after_losing_the_server(config, syslog_ng, s3_serv
     config.add_include("scl.conf")
     config.create_logpath(statements=[generator_source, s3_destination])
 
-    syslog_ng.start(config, startup_timeout=60)
+    syslog_ng.start(config)
     assert wait_until_true_custom(
         lambda: s3_destination.get_stats().get("written", 0) == 3,
         timeout=60,

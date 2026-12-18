@@ -23,10 +23,11 @@
 import queue
 import threading
 import time
+import typing
 from http.server import BaseHTTPRequestHandler
 from http.server import HTTPServer
 
-from axosyslog_light.common.blocking import DEFAULT_TIMEOUT
+from axosyslog_light.common.blocking import resolve_timeout
 
 
 class HttpServerIO():
@@ -90,9 +91,9 @@ class HttpServerIO():
             self._server = None
             self._thread = None
 
-    def read_number_of_requests(self, counter: int, timeout: float = DEFAULT_TIMEOUT):
+    def read_number_of_requests(self, counter: int, timeout: typing.Optional[float] = None):
         requests = []
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + resolve_timeout(timeout)
         while len(requests) < counter:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -103,13 +104,13 @@ class HttpServerIO():
                 pass
         return requests
 
-    def read_number_of_messages(self, counter: int, timeout: float = DEFAULT_TIMEOUT):
+    def read_number_of_messages(self, counter: int, timeout: typing.Optional[float] = None):
         return [body for _, body in self.read_number_of_requests(counter, timeout)]
 
-    def read_until_messages(self, expected_messages, timeout: float = DEFAULT_TIMEOUT):
+    def read_until_messages(self, expected_messages, timeout: typing.Optional[float] = None):
         received = []
         to_find = list(expected_messages)
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + resolve_timeout(timeout)
         while to_find:
             remaining = deadline - time.monotonic()
             if remaining <= 0:

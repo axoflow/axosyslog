@@ -48,23 +48,40 @@ def prepare_executable_command(command):
     return executable_command
 
 
-class CommandExecutor(object):
-    def __init__(self):
-        self.__start_timeout = 10
+class CommandTimeoutError(Exception):
+    def __init__(self, command, timeout):
+        super().__init__("Command did not complete in {} seconds: {}".format(timeout, command))
+        self.command = command
+        self.timeout = timeout
 
-    def run(self, command, stdout_path, stderr_path):
+
+class CommandExecutor(object):
+    def __init__(self, timeout=10):
+        self.__start_timeout = timeout
+
+    def run(self, command, stdout_path, stderr_path, timeout=None):
         printable_command = prepare_printable_command(command)
         executable_command = prepare_executable_command(command)
         stdout, stderr = prepare_std_outputs(stdout_path, stderr_path)
         logger.debug("The following command will be executed:\n{}\n".format(printable_command))
-        cmd = psutil.Popen(executable_command, stdout=stdout.open(mode="w"), stderr=stderr.open(mode="w"))
-        exit_code = cmd.wait(timeout=self.__start_timeout)
+        try:
+            cmd = psutil.Popen(executable_command, stdout=stdout.open(mode="w"), stderr=stderr.open(mode="w"))
+            exit_code = self.__wait_for_exit(cmd, printable_command, self.__start_timeout if timeout is None else timeout)
+        finally:
+            stdout.close()
+            stderr.close()
 
-        stdout.close()
-        stderr.close()
         stdout_content, stderr_content = self.__process_std_outputs(stdout, stderr)
         self.__process_exit_code(printable_command, exit_code, stdout_content, stderr_content)
         return {"exit_code": exit_code, "stdout": stdout_content, "stderr": stderr_content}
+
+    def __wait_for_exit(self, cmd, printable_command, timeout):
+        try:
+            return cmd.wait(timeout=timeout)
+        except psutil.TimeoutExpired:
+            cmd.kill()
+            cmd.wait()
+            raise CommandTimeoutError(printable_command.rstrip(), timeout) from None
 
     def __process_std_outputs(self, stdout, stderr):
         stdout.open("r")

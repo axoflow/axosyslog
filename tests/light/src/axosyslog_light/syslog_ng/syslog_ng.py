@@ -26,8 +26,10 @@ from copy import copy
 from pathlib import Path
 from subprocess import Popen
 
-from axosyslog_light.common.blocking import DEFAULT_TIMEOUT
+from axosyslog_light.common.blocking import default_timeout
+from axosyslog_light.common.blocking import process_timeout
 from axosyslog_light.common.blocking import wait_until_false
+from axosyslog_light.common.blocking import wait_until_false_custom
 from axosyslog_light.common.blocking import wait_until_true_custom
 from axosyslog_light.syslog_ng.console_log_reader import ConsoleLogReader
 from axosyslog_light.syslog_ng.syslog_ng_executor import SyslogNgExecutor
@@ -43,6 +45,10 @@ logger = logging.getLogger(__name__)
 
 
 class SyslogNg(object):
+    # The output of "syslog-ng --version". A session tests one binary, so each pytest worker
+    # reads it one time and not for each test.
+    _version_output: typing.Optional[str] = None
+
     def __init__(
         self,
         syslog_ng_executor: SyslogNgExecutor,
@@ -72,7 +78,7 @@ class SyslogNg(object):
             teardown,
         )
 
-    def start(self, config: SyslogNgConfig, startup_timeout: float = DEFAULT_TIMEOUT) -> Popen:
+    def start(self, config: SyslogNgConfig, startup_timeout: typing.Optional[float] = None) -> Popen:
         if self._process:
             raise Exception("syslog-ng has been already started")
 
@@ -113,7 +119,9 @@ class SyslogNg(object):
 
             # wait for stop and check stop result
             self.__validate_crash_returncode(result["exit_code"])
-            if not wait_until_false(self.is_process_running):
+            # If syslog-ng-ctl could not send the request, the daemon has no reason to stop.
+            stop_timeout = process_timeout() if result["exit_code"] == 0 else default_timeout()
+            if not wait_until_false_custom(self.is_process_running, timeout=stop_timeout):
                 self.__error_handling("syslog-ng did not stop")
             if self.start_params.stderr and self.start_params.debug and self.start_params.verbose:
                 if not self._console_log_reader.wait_for_stop_message():
@@ -161,6 +169,15 @@ class SyslogNg(object):
         self.start(config)
 
     def _get_version_info(self, keyword: str) -> str:
+        if SyslogNg._version_output is None:
+            SyslogNg._version_output = self.__read_version_output()
+
+        for line in SyslogNg._version_output.splitlines():
+            if keyword in line:
+                return line.split(":")[1].lstrip()
+        raise Exception(f"Cannot parse '{keyword}' from 'syslog-ng --version'")
+
+    def __read_version_output(self) -> str:
         stdout_path = Path(f"syslog_ng_{self.instance_paths.get_instance_name()}_version_stdout")
         stderr_path = Path(f"syslog_ng_{self.instance_paths.get_instance_name()}_version_stderr")
 
@@ -174,12 +191,9 @@ class SyslogNg(object):
         )
         returncode = process.wait()
         if returncode != 0:
-            raise Exception(f"Cannot get syslog-ng {keyword.lower()}. Process returned with {returncode}. See {stderr_path.absolute()} for details")
+            raise Exception(f"Cannot get the syslog-ng version. Process returned with {returncode}. See {stderr_path.absolute()} for details")
 
-        for line in stdout_path.read_text().splitlines():
-            if keyword in line:
-                return line.split(":")[1].lstrip()
-        raise Exception(f"Cannot parse '{keyword}' from 'syslog-ng --version'")
+        return stdout_path.read_text()
 
     def get_config_version(self) -> str:
         return self._get_version_info("Config version:")
@@ -226,22 +240,39 @@ class SyslogNg(object):
         else:
             self.__validate_crash_returncode(returncode)
 
-    def __wait_for_control_socket_alive(self, timeout: float = DEFAULT_TIMEOUT) -> bool:
+    def __wait_for_control_socket_alive(self, timeout: typing.Optional[float] = None) -> bool:
         def is_alive(s: SyslogNg) -> bool:
             if not s.is_process_running():
                 self.__validate_crash_returncode(self._process.returncode)
                 self.__error_handling("syslog-ng is not running")
             return s._syslog_ng_ctl.is_control_socket_alive()
-        return wait_until_true_custom(is_alive, (self,), timeout=timeout)
+        return wait_until_true_custom(is_alive, (self,), timeout=process_timeout() if timeout is None else timeout)
+
+    def __wait_for_start_message(self, timeout: typing.Optional[float] = None) -> bool:
+        def is_started(s: SyslogNg) -> bool:
+            if not s.is_process_running():
+                self.__validate_crash_returncode(self._process.returncode)
+                self.__error_handling("syslog-ng is not running")
+            return s._console_log_reader.has_start_message_arrived()
+        try:
+            return wait_until_true_custom(is_started, (self,), timeout=process_timeout() if timeout is None else timeout)
+        finally:
+            self._console_log_reader.close_start_scan()
 
     def __wait_for_start(self, startup_timeout: float) -> None:
-        # wait for start and check start result
-        if not self.__wait_for_control_socket_alive(startup_timeout):
-            self.__error_handling("Control socket not alive")
-        if not self._console_log_reader.wait_for_start_message():
+        # The daemon creates the control socket before it prints the start message. The framework
+        # reads its own log file until the message arrives, so a slow start-up costs no syslog-ng-ctl
+        # process. The control socket check after it normally succeeds at the first call.
+        if not self.__wait_for_start_message(startup_timeout):
             self.__error_handling("Start message not arrived")
+        if not self.__wait_for_control_socket_alive():
+            self.__error_handling("Control socket not alive")
+        # Moves the console log reader past the start message, as the tests expect.
+        self._console_log_reader.wait_for_start_message()
 
     def __start_syslog_ng(self, startup_timeout: float) -> None:
+        self._console_log_reader.mark_start()
+
         args = {
             "start_params": self.start_params,
             "stderr_path": self.instance_paths.get_stderr_path(),

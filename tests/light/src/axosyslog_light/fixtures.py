@@ -65,6 +65,10 @@ from axosyslog_light.testcase_parameters.testcase_parameters import TestcasePara
 
 logger = logging.getLogger(__name__)
 
+STDERR_FILENO = 2
+VALGRIND_TIMEOUT_FACTOR = 3
+VALGRIND_POLL_FREQ = 0.5  # seconds
+
 
 class InstallDirAction(argparse.Action):
     def __call__(self, parser, namespace, path, option_string=None):
@@ -116,6 +120,12 @@ def pytest_addoption(parser):
     )
 
     parser.addoption("--disable-filterx-jit", action="store_true", help="Disable JIT compilation in filterx expressions.")
+    parser.addoption(
+        "--timeout-factor",
+        type=float,
+        help="Multiply the default time limits of the framework by this number. "
+        "Default: the LIGHT_TIMEOUT_FACTOR environment variable, else {} under valgrind, else 1.".format(VALGRIND_TIMEOUT_FACTOR),
+    )
 
 
 _test_results = []
@@ -126,6 +136,18 @@ def get_current_date():
 
 
 # Pytest Hooks
+def pytest_configure(config):
+    run_under_valgrind = config.getoption("--run-under") == "valgrind"
+
+    timeout_factor = config.getoption("--timeout-factor")
+    if timeout_factor is None:
+        timeout_factor = float(os.environ.get("LIGHT_TIMEOUT_FACTOR", VALGRIND_TIMEOUT_FACTOR if run_under_valgrind else 1))
+    blocking.set_timeout_factor(timeout_factor)
+
+    if run_under_valgrind:
+        blocking.POLL_FREQ = VALGRIND_POLL_FREQ
+
+
 def pytest_collection_modifyitems(config, items):
     if config.getoption("--runslow"):
         return
@@ -178,30 +200,43 @@ def syslog_ng(request: pytest.FixtureRequest, testcase_parameters: TestcaseParam
 
 
 class TeardownRegistry:
-    teardown_callbacks = []
-    teardown_process_stop_callbacks = []
+    def __init__(self):
+        self.teardown_callbacks = []
+        self.teardown_process_stop_callbacks = []
 
     def register(self, teardown_callback):
-        TeardownRegistry.teardown_callbacks.append(teardown_callback)
+        self.teardown_callbacks.append(teardown_callback)
 
     def register_process_stop_callback(self, teardown_callback):
-        TeardownRegistry.teardown_process_stop_callbacks.append(teardown_callback)
+        self.teardown_process_stop_callbacks.append(teardown_callback)
 
     def execute_teardown_callbacks(self):
-        for teardown_callback in TeardownRegistry.teardown_callbacks:
-            teardown_callback()
+        self.__execute_all(self.teardown_callbacks)
 
     def execute_teardown_process_stop_callbacks(self):
-        for teardown_callback in TeardownRegistry.teardown_process_stop_callbacks:
-            teardown_callback()
+        self.__execute_all(self.teardown_process_stop_callbacks)
+
+    @staticmethod
+    def __execute_all(teardown_callbacks):
+        first_error = None
+        for teardown_callback in teardown_callbacks:
+            try:
+                teardown_callback()
+            except Exception as error:
+                logger.error("Teardown callback failed: {}".format(error))
+                first_error = first_error or error
+        if first_error is not None:
+            raise first_error
 
 
 @pytest.fixture(scope="function")
 def teardown():
     teardown_registry = TeardownRegistry()
     yield teardown_registry
-    teardown_registry.execute_teardown_callbacks()
-    teardown_registry.execute_teardown_process_stop_callbacks()
+    try:
+        teardown_registry.execute_teardown_callbacks()
+    finally:
+        teardown_registry.execute_teardown_process_stop_callbacks()
 
 
 @pytest.fixture
@@ -324,12 +359,18 @@ def pytest_runtest_setup(item):
 _base_number_of_open_fds = None
 
 
+def _count_open_files():
+    # The standard streams are not in the count. If pytest writes to a regular file, they are open
+    # files at the start of the session, but in a test pytest puts its capture files in their place.
+    return len([open_file for open_file in psutil.Process().open_files() if open_file.fd > STDERR_FILENO])
+
+
 def pytest_sessionstart(session):
     if xdist.is_xdist_controller(session):
         return
 
     global _base_number_of_open_fds
-    _base_number_of_open_fds = len(psutil.Process().open_files())
+    _base_number_of_open_fds = _count_open_files()
 
     with get_session_data() as session_data:
         testrunuid = os.environ.get("PYTEST_XDIST_TESTRUNUID", uuid.uuid4().hex)  # generate one if not running in xdist
@@ -397,12 +438,9 @@ def light_extra_files(target_dir):
 
 @pytest.fixture(autouse=True)
 def setup(request):
-    number_of_open_fds = len(psutil.Process().open_files())
+    number_of_open_fds = _count_open_files()
     if request.config.getoption("--run-under") != "valgrind":
         assert _base_number_of_open_fds + 1 == number_of_open_fds, "Previous testcase has unclosed opened fds"
-    else:
-        blocking.DEFAULT_TIMEOUT = 60
-        blocking.POLL_FREQ = 500
     for net_conn in psutil.Process().net_connections(kind="inet"):
         if net_conn.status == "CLOSE_WAIT":
             # This is a workaround for clickhouse-connect not closing connections properly

@@ -20,7 +20,6 @@
 # COPYING for details.
 #
 #############################################################################
-from axosyslog_light.common.blocking import DEFAULT_TIMEOUT
 from axosyslog_light.driver_io.http.http_server_io import HttpServerIO
 from axosyslog_light.syslog_ng_config.statements.destinations.destination_driver import DestinationDriver
 from axosyslog_light.syslog_ng_ctl.legacy_stats_handler import LegacyStatsHandler
@@ -56,11 +55,11 @@ class HttpDestination(DestinationDriver):
     def stop_listener(self):
         self._io.stop_listener()
 
-    def read_logs(self, counter, timeout=DEFAULT_TIMEOUT):
+    def read_logs(self, counter, timeout=None):
         return self._io.read_number_of_messages(counter, timeout)
 
-    def read_requests(self, counter, timeout=DEFAULT_TIMEOUT):
+    def read_requests(self, counter, timeout=None):
         return self._io.read_number_of_requests(counter, timeout)
 
-    def read_until_logs(self, logs, timeout=DEFAULT_TIMEOUT):
+    def read_until_logs(self, logs, timeout=None):
         return self._io.read_until_messages(logs, timeout)
