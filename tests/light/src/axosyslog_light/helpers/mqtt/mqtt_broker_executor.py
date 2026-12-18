@@ -59,6 +59,8 @@ class MqttBrokerExecutor(ABC):
     def start(self, port: int) -> None:
         self.port = port
         self._write_config()
+        config_path = Path(CONFIG_FILE).absolute()
+        logger.info("Mosquitto config: %s, exists: %s", config_path, config_path.is_file())
         self.process = self._start_server()
         self.wait_for_server_start()
         logger.info("Mosquitto broker started with PID: %s on %s", self.process.pid, self.address)
