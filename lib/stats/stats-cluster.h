@@ -86,6 +86,8 @@ struct _StatsCounterGroupInit
     gchar **names;
     const gchar *name;
   } counter;
+  /* the number of counters, allocated together with the cluster */
+  guint16 capacity;
   void (*init)(StatsCounterGroupInit *self, StatsCounterGroup *counter_group);
   gboolean (*equals)(const StatsCounterGroupInit *self, const StatsCounterGroupInit *other);
   void (*clone)(StatsCounterGroupInit *dst, const StatsCounterGroupInit *src);
@@ -168,7 +170,23 @@ struct _StatsCluster
   guint32 use_count;
   gchar *query_key;
   guint8 dynamic:1;
+  /* counter_group.counters points here: each counter is stored at the index
+   * of its type, so the cluster can be found from the counter's address */
+  StatsCounterItem counters[];
 };
+
+/* Only valid while the counter is registered, as the cluster may be freed
+ * once all of its counters are unregistered. */
+static inline StatsCluster *
+stats_counter_get_cluster(StatsCounterItem *counter)
+{
+  StatsCluster *self = (StatsCluster *) ((gchar *) (counter - counter->type) - G_STRUCT_OFFSET(StatsCluster, counters));
+
+#if SYSLOG_NG_ENABLE_DEBUG
+  g_assert(counter->type >= 0 && counter->type < self->counter_group.capacity);
+#endif
+  return self;
+}
 
 typedef void (*StatsForeachCounterFunc)(StatsCluster *sc, gint type, StatsCounterItem *counter, gpointer user_data);
 

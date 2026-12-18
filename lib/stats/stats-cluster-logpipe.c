@@ -38,12 +38,6 @@ static gchar *tag_names[SC_TYPE_MAX] =
   /* [SC_TYPE_REJECTED] = */ "rejected",
 };
 
-static void
-_counter_group_logpipe_free(StatsCounterGroup *counter_group)
-{
-  g_free(counter_group->counters);
-}
-
 static gboolean
 _counter_group_logpipe_get_type_label(StatsCounterGroup *self, StatsCluster *cluster, gint type,
                                       StatsClusterLabel *label)
@@ -63,11 +57,8 @@ _counter_group_logpipe_get_type_label(StatsCounterGroup *self, StatsCluster *clu
 static void
 _counter_group_logpipe_init(StatsCounterGroupInit *self, StatsCounterGroup *counter_group)
 {
-  counter_group->counters = g_new0(StatsCounterItem, SC_TYPE_MAX);
-  counter_group->capacity = SC_TYPE_MAX;
   counter_group->counter_names = self->counter.names;
   counter_group->get_type_label = _counter_group_logpipe_get_type_label;
-  counter_group->free_fn = _counter_group_logpipe_free;
 }
 
 void
@@ -75,7 +66,7 @@ stats_cluster_logpipe_key_set(StatsClusterKey *key, const gchar *name, StatsClus
 {
   stats_cluster_key_set(key, name, labels, labels_len, (StatsCounterGroupInit)
   {
-    .counter.names = tag_names, .init = _counter_group_logpipe_init, .equals = NULL
+    .counter.names = tag_names, .capacity = SC_TYPE_MAX, .init = _counter_group_logpipe_init, .equals = NULL
   });
 }
 
@@ -84,7 +75,7 @@ stats_cluster_logpipe_key_legacy_set(StatsClusterKey *key, guint16 component, co
 {
   stats_cluster_key_legacy_set(key, component, id, instance, (StatsCounterGroupInit)
   {
-    .counter.names = tag_names, .init = _counter_group_logpipe_init, .equals = NULL
+    .counter.names = tag_names, .capacity = SC_TYPE_MAX, .init = _counter_group_logpipe_init, .equals = NULL
   });
 }
 
@@ -94,6 +85,6 @@ stats_cluster_logpipe_key_add_legacy_alias(StatsClusterKey *key, guint16 compone
 {
   stats_cluster_key_add_legacy_alias(key, component, id, instance, (StatsCounterGroupInit)
   {
-    .counter.names = tag_names, .init = _counter_group_logpipe_init, .equals = NULL
+    .counter.names = tag_names, .capacity = SC_TYPE_MAX, .init = _counter_group_logpipe_init, .equals = NULL
   });
 }
