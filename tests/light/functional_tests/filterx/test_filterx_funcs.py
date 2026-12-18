@@ -159,6 +159,20 @@ def test_format_isodate(config, syslog_ng):
     assert file_final.read_log() == """2000-01-02T03:04:05.678901-07:00"""
 
 
+def test_parse_tai64n(config, syslog_ng):
+    (file_final,) = create_config(
+        config, r"""
+    set_timestamp(parse_tai64n("@400000006b12b95d109df994"));
+    $MSG = string(parse_tai64n("400000006b12b95d109df994"));
+    """,
+        template="'$MSG,${S_UNIXTIME}.${S_USEC}\n'",
+    )
+    syslog_ng.start(config)
+
+    assert file_final.get_stats()["processed"] == 1
+    assert file_final.read_log() == """1796389203.278788,1796389203.278788"""
+
+
 def test_startswith_with_various_arguments(config, syslog_ng):
     (file_final,) = create_config(
         config, r"""
