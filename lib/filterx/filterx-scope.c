@@ -841,3 +841,17 @@ filterx_scope_dup(FilterXScope *self, FilterXScopeValueSnapshotFunc snapshot_val
     log_msg_unref(msg);
   return new_scope;
 }
+
+FilterXScope *
+filterx_scope_new_resumed(FilterXScope *snapshot, FilterXScopeVariableLayout *layout)
+{
+  g_assert(snapshot->owns_parent_and_layout);
+
+  FilterXScopeVariableLayout *layout_copy =
+    filterx_scope_variable_layout_new_from_handles(layout ? layout->handles : NULL,
+                                                   layout ? layout->num_variables : 0);
+  FilterXScope *new_scope = _new_dup_scope(snapshot, layout_copy, NULL);
+
+  new_scope->generation = snapshot->generation;
+  return new_scope;
+}

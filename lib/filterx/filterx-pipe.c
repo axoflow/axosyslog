@@ -28,6 +28,7 @@
 #include "filterx/jit/jit.h"
 #include "stats/stats-registry.h"
 #include "filterx/filterx-scope-stats.h"
+#include "cfg.h"
 
 typedef struct _LogFilterXPipe
 {
@@ -38,21 +39,77 @@ typedef struct _LogFilterXPipe
   FilterXJITExecFunc jit_exec;
 } LogFilterXPipe;
 
+static void log_filterx_pipe_free(LogPipe *s);
+
+/* the instance of the block of @current_pipe (an instance itself) at the
+ * place of @old_pipe in the configuration: the same expression path, see
+ * log_pipe_get_clone_path(). The block may be referenced a different
+ * number of times than in the configuration of @old_pipe, so the paths of
+ * single instances count too. @current_pipe if there is no such place
+ * anymore */
+static LogFilterXPipe *
+_find_instance_at_the_place_of(LogFilterXPipe *current_pipe, LogPipe *old_pipe)
+{
+  if (!(current_pipe->super.flags & PIF_CLONED))
+    return current_pipe;
+
+  GPtrArray *pipes = current_pipe->super.cfg->tree.initialized_pipes;
+  for (guint i = 0; i < pipes->len; i++)
+    {
+      LogPipe *pipe = g_ptr_array_index(pipes, i);
+
+      if (pipe->free_fn != log_filterx_pipe_free || ((LogFilterXPipe *) pipe)->block != current_pipe->block)
+        continue;
+      if (g_strcmp0(pipe->expr_path, old_pipe->expr_path) == 0)
+        return (LogFilterXPipe *) pipe;
+    }
+  return current_pipe;
+}
+
+/* @saved_context was taken in an earlier configuration, @self is the
+ * filterx pipe of the running one that the continuation now belongs to:
+ * the variables of the snapshot are laid out for the old compilation of the
+ * block, and the old pipe leads into the old, torn down configuration */
+static void
+_move_snapshot_to_pipe(FilterXEvalContext *saved_context, LogFilterXPipe *self)
+{
+  saved_context->scope = filterx_scope_new_resumed(saved_context->scope, self->scope_var_layout);
+  g_assert(saved_context->scope->msg == saved_context->msg);
+
+  log_pipe_unref(saved_context->pipe);
+  saved_context->pipe = log_pipe_ref(&self->super);
+}
+
 /*
  * Resume @continuation in @saved_context (a snapshot taken with
  * filterx_eval_context_dup()) and pass the message on the way
  * log_filterx_pipe_queue() would have: forwarded by the pipe it went
  * through if the block succeeds, dropped (and marked unmatched on failure)
  * otherwise.
+ *
+ * @current_pipe is the filterx pipe that initialized the block of
+ * @continuation (see FilterXEvalContext.pipe), NULL if unknown. When the
+ * configuration the snapshot was taken in has been replaced since, the
+ * message has not gone through any pipe of the running one, so the block
+ * resumes in the instance of it at the place of the old pipe, or in
+ * @current_pipe if the configuration has none, under its variable layout.
  */
 void
-log_filterx_pipe_resume_and_forward(FilterXEvalContext *saved_context, const FilterXEvalContinuation *continuation,
-                                    FilterXObject *resume_value)
+log_filterx_pipe_resume_and_forward(FilterXEvalContext *saved_context, LogPipe *current_pipe,
+                                    const FilterXEvalContinuation *continuation, FilterXObject *resume_value)
 {
-  LogFilterXPipe *self = (LogFilterXPipe *) saved_context->pipe;
   LogPathOptions path_options = LOG_PATH_OPTIONS_INIT_NOACK;
 
-  g_assert(self);
+  /* the pipe of a configuration that is gone was deinitialized with it (a
+   * GlobalConfig pointer could not tell: a later one may be allocated at the
+   * same address), unlike the one of a configuration restored after a failed
+   * reload */
+  g_assert(saved_context->pipe);
+  if (current_pipe && current_pipe != saved_context->pipe && !(saved_context->pipe->flags & PIF_INITIALIZED))
+    _move_snapshot_to_pipe(saved_context,
+                           _find_instance_at_the_place_of((LogFilterXPipe *) current_pipe, saved_context->pipe));
+
+  LogFilterXPipe *self = (LogFilterXPipe *) saved_context->pipe;
   /* we must not already be in the middle of some other filterx evaluation
    * when a continuation gets resumed, this is assumed to be called from an
    * async event, like a timer */
@@ -173,6 +230,7 @@ log_filterx_pipe_init(LogPipe *s)
 
   FilterXEvalContext compile_context;
   filterx_eval_begin_compile(&compile_context, cfg);
+  compile_context.pipe = s;
 
   gboolean success = _initialize_block(self, &compile_context);
   if (!success)

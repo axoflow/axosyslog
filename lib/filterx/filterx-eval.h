@@ -134,7 +134,9 @@ struct _FilterXEvalContext
 
   /* the filterx pipe evaluating this context: borrowed in a live context,
    * a reference in a snapshot (filterx_eval_context_dup()), so a resumed
-   * evaluation forwards to the pipe the message actually went through */
+   * evaluation forwards to the pipe the message actually went through.  In
+   * a compile context, the pipe initializing the block (borrowed): with
+   * clones sharing the block, the first one */
   LogPipe *pipe;
 
   /* NOTE: only meaningful while resuming a FilterXEvalContinuation */

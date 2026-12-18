@@ -524,6 +524,60 @@ def test_without_id_argument_state_does_not_survive_a_config_reload(config, port
     assert results_after[1] == {"status": "absorbed", "values": {"cnt": 1}}
 
 
+def create_replay_across_reload_config(config, network_source, preamble):
+    file_destination = config.create_file_destination(file_name="output.log", template="'$MSG\n'")
+
+    config.set_raw_config(f"""
+@version: {config.get_version()}
+
+source s_net {{
+    {render_statement(network_source)};
+}};
+
+destination d_file {{
+    {render_statement(file_destination)};
+}};
+
+log {{
+    source(s_net);
+    filterx {{
+        {preamble}
+        input = parse_json($MSG);
+        tag = input["key"];
+        (status, values) = aggregate(key=(input["key"]), values={{"cnt": input["cnt"]}}, id="replay-test", timeout=3);
+        $MSG = json();
+        $MSG.status = status;
+        $MSG.values = values;
+        $MSG.tag = tag;
+    }};
+    destination(d_file);
+}};
+""")
+    return file_destination
+
+
+@pytest.mark.timing
+def test_timeout_replay_after_a_config_reload_runs_in_the_new_config(config, port_allocator, syslog_ng):
+    network_source = config.create_network_source(port=port_allocator(), flags="no-parse")
+
+    # the first variable of the block, by registration order: dropping it
+    # from the new configuration moves every other variable to another slot
+    file_destination_before = create_replay_across_reload_config(config, network_source, 'first = "x";')
+    syslog_ng.start(config)
+
+    send_messages(network_source, [{"key": "host-a", "cnt": 7}])
+    results_before = read_results(file_destination_before, 1)
+    assert results_before[0] == {"status": "absorbed", "values": {"cnt": 7}, "tag": "host-a"}
+
+    file_destination_after = create_replay_across_reload_config(config, network_source, "")
+    syslog_ng.reload(config)
+
+    # the group was snapshotted in the old configuration, but is replayed
+    # through the new one, still seeing what the block set before aggregate()
+    results_after = read_results(file_destination_after, 2)
+    assert results_after[1] == {"status": "timeout", "values": {"cnt": 7}, "tag": "host-a"}
+
+
 @pytest.mark.timing
 def test_timeout_replay_survives_a_junction_after_the_aggregate_block(config, port_allocator, syslog_ng):
     network_source, file_destination = create_junction_config(

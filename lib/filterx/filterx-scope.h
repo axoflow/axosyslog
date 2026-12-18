@@ -147,6 +147,17 @@ void filterx_scope_free(FilterXScope *self);
  * FilterXScopeVariableLayout, filterx_scope_free() releases them too. */
 FilterXScope *filterx_scope_dup(FilterXScope *self, FilterXScopeValueSnapshotFunc snapshot_value);
 
+/* A scope to resume @snapshot (a filterx_scope_dup() result) under
+ * @layout, which is the layout of a different compilation of the same
+ * block, e.g. after a config reload: the scope_var_idx values of the new
+ * expressions are only valid against @layout.  The new scope starts out
+ * empty, and its variables are found in @snapshot through the parent chain
+ * by handle. It has the generation of @snapshot, so the plain floating
+ * variables of the suspended block stay visible, as they would in a resume
+ * without the reload. Takes over @snapshot and copies @layout: the result
+ * is freed along with both by filterx_scope_free(). */
+FilterXScope *filterx_scope_new_resumed(FilterXScope *snapshot, FilterXScopeVariableLayout *layout);
+
 static inline void
 filterx_scope_set_dirty(FilterXScope *self)
 {
