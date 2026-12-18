@@ -62,6 +62,22 @@ typedef struct _FilterXFailureInfo
   gint error_count;
 } FilterXFailureInfo;
 
+/*
+ * FilterXEvalContinuation: describes how to resume evaluation later, e.g.
+ * once some function call within a statement (like aggregate()) decides a
+ * delayed continuation is needed.  Resuming re-enters parent_compound at
+ * statement_index.
+ *
+ * All fields are borrowed: the struct carries no ownership of its own.
+ */
+typedef struct _FilterXEvalContinuation
+{
+  LogPipe *owner_pipe;
+  FilterXExpr *statement_expr;
+  FilterXExpr *parent_compound;
+  gsize statement_index;
+} FilterXEvalContinuation;
+
 typedef struct _FilterXEvalContext FilterXEvalContext;
 struct _FilterXEvalContext
 {
@@ -93,10 +109,37 @@ struct _FilterXEvalContext
   GArray *failure_info;
   gint weak_refs_offset;
   FilterXEnvironment *env;
+
+  /* NOTE: Only meaningful while this context is active during compilation */
+  FilterXEvalContinuation *continuation;
+
+  /* NOTE: only meaningful while resuming a FilterXEvalContinuation */
+  FilterXObject *resume_value;
 };
 
 FilterXEvalContext *filterx_eval_get_context(void);
 FilterXScope *filterx_eval_get_scope(void);
+
+static inline FilterXEvalContinuation *
+filterx_eval_get_continuation(void)
+{
+  FilterXEvalContext *context = filterx_eval_get_context();
+  return context ? context->continuation : NULL;
+}
+
+/* one-shot: clears resume_value as it returns it */
+static inline FilterXObject *
+filterx_eval_take_resume_value(void)
+{
+  FilterXEvalContext *context = filterx_eval_get_context();
+  if (!context || !context->resume_value)
+    return NULL;
+
+  FilterXObject *value = context->resume_value;
+  context->resume_value = NULL;
+  return value;
+}
+
 void filterx_eval_update_error_location_from_expr(FilterXExpr *expr);
 void filterx_eval_push_error(const gchar *message, FilterXObject *object);
 void filterx_eval_push_falsy_error(const gchar *message, FilterXObject *object);
@@ -105,6 +148,8 @@ void filterx_eval_push_error_info_printf(const gchar *message, const gchar *fmt,
 void filterx_eval_set_context(FilterXEvalContext *context);
 void filterx_eval_keep_env_alive(FilterXEnvironment *env);
 FilterXEvalResult filterx_eval_exec(FilterXEvalContext *context, FilterXExpr *expr, FilterXJITExecFunc jit_exec);
+FilterXEvalResult filterx_eval_resume_continuation(FilterXEvalContext *context, FilterXEvalContinuation *continuation,
+                                                   FilterXObject *resume_value, LogMessage **pmsg);
 const gchar *filterx_eval_get_last_error(void);
 const gchar *filterx_eval_get_error(gint index);
 gint filterx_eval_get_error_count(void);
