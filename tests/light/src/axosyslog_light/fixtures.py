@@ -50,6 +50,8 @@ from axosyslog_light.helpers.loggen.loggen import Loggen
 from axosyslog_light.helpers.loggen.loggen_docker_executor import LoggenDockerExecutor
 from axosyslog_light.helpers.loggen.loggen_executor import LoggenExecutor
 from axosyslog_light.helpers.loggen.loggen_local_executor import LoggenLocalExecutor
+from axosyslog_light.helpers.mqtt.mqtt_broker_docker_executor import MqttBrokerDockerExecutor
+from axosyslog_light.helpers.mqtt.mqtt_broker_local_executor import MqttBrokerLocalExecutor
 from axosyslog_light.helpers.s3.s3_server_executor import S3ServerExecutor
 from axosyslog_light.message_builder.bsd_format import BSDFormat
 from axosyslog_light.message_builder.log_message import LogMessage
@@ -106,7 +108,7 @@ def pytest_addoption(parser):
         "--third-party-runner",
         default="auto",
         choices=["auto", "local", "docker"],
-        help="How to run 3rd party services (ClickHouse server, snmptrapd): as host binaries ('local') or in containers ('docker'). 'auto' uses the host binary when installed and falls back to a container. Default: auto.",
+        help="How to run 3rd party services (ClickHouse server, Mosquitto broker, snmptrapd): as host binaries ('local') or in containers ('docker'). 'auto' uses the host binary when installed and falls back to a container. Default: auto.",
     )
 
     parser.addoption(
@@ -282,6 +284,22 @@ def clickhouse_server(request, testcase_parameters, container_name):
     yield clickhouse_server_instance
     if clickhouse_server_instance.process is not None:
         clickhouse_server_instance.stop()
+
+
+@pytest.fixture
+def mqtt_broker(request, container_name, port_allocator):
+    if third_party_runner_uses_docker(request, "mosquitto"):
+        if shutil.which("docker") is None:
+            pytest.skip("mosquitto binary is not available and docker is not available to run the broker container")
+        mqtt_broker_instance = MqttBrokerDockerExecutor(f"mqtt_{container_name}")
+    else:
+        mqtt_broker_instance = MqttBrokerLocalExecutor()
+    try:
+        mqtt_broker_instance.start(port_allocator())
+        yield mqtt_broker_instance
+    finally:
+        if mqtt_broker_instance.process is not None:
+            mqtt_broker_instance.stop()
 
 
 @pytest.fixture

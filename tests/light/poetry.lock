@@ -1980,6 +1980,21 @@ files = [
 ]
 
 [[package]]
+name = "paho-mqtt"
+version = "2.2.0"
+description = "MQTT version 5.0/3.1.1 client class"
+optional = false
+python-versions = ">=3.9"
+groups = ["main"]
+files = [
+    {file = "paho_mqtt-2.2.0-py3-none-any.whl", hash = "sha256:3243630f7c2b05f71d1de8c6f59865eb04d3a59ae8c866e92377faed6753db4d"},
+    {file = "paho_mqtt-2.2.0.tar.gz", hash = "sha256:bcf706f03f1f49e0fc3ae166dc7b67ee35463496f8bdfd7c9c36181f6ba635c9"},
+]
+
+[package.extras]
+proxy = ["pysocks"]
+
+[[package]]
 name = "pathable"
 version = "0.6.0"
 description = "Object-oriented paths"
@@ -3667,4 +3682,4 @@ cffi = ["cffi (>=1.17,<2.0) ; platform_python_implementation != \"PyPy\" and pyt
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.10"
-content-hash = "2cca853714d7216a952241cafc84bdfecde4fc9d04695faa7357f5d6e60d6d9b"
+content-hash = "8af188691d0c6c31b226ac5655d3fa69d3f9a6f56322b2bb911c7551aeccb729"
