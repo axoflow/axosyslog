@@ -422,6 +422,58 @@ def test_switch_fallthrough_twice(config, syslog_ng):
     assert file_true.read_log() == "fallthrough2"
 
 
+def test_switch_break_leaves_with_the_type_of_its_case(config, syslog_ng):
+    # the inference must not take the type x has at the end of the body: the
+    # matching case breaks out with a double, which the integer + would reject
+    (file_true, file_false) = create_config(
+        config,
+        filterx_expr_1=r"""
+            x = 1;
+            switch (${values.str}) {
+              case "string":
+                x = 1.5;
+                break;
+              case "match2":
+                x = 2;
+                break;
+            };
+            t = 1;
+            $MSG = string(x + t);
+        """,
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert file_true.read_log() == "2.5"
+
+
+def test_switch_case_label_skips_the_writes_before_it(config, syslog_ng):
+    # the jump to case "string" skips the double write into x, so y gets the
+    # integer x and the sum stays an integer
+    (file_true, file_false) = create_config(
+        config,
+        filterx_expr_1=r"""
+            x = 1;
+            y = 0.5;
+            switch (${values.str}) {
+              case "match1":
+                x = 1.5;
+              case "string":
+                y = x;
+                break;
+            };
+            t = 1;
+            $MSG = string(y + t);
+        """,
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert file_true.read_log() == "2"
+
+
 def test_switch_default_case(config, syslog_ng):
     (file_true, file_false) = create_config(
         config,

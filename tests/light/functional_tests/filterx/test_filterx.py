@@ -29,6 +29,7 @@ from datetime import timezone
 import pytest
 from axosyslog_light.common.operations import ignore_asan_memleaks
 from axosyslog_light.syslog_ng_config.renderer import render_statement
+from axosyslog_light.syslog_ng_ctl.prometheus_stats_handler import MetricFilter
 
 
 def create_config(config, filterx_expr_1, filterx_expr_2=None, msg="foobar", template='"$MSG\n"'):
@@ -82,6 +83,11 @@ log {{
 """
     config.set_raw_config(preamble)
     return (file_true, file_false)
+
+
+def _metric_value(config, name):
+    (sample,) = config.get_prometheus_samples([MetricFilter(f"syslogng_{name}", {})])
+    return sample.value
 
 
 def test_otel_logrecord_int32_setter_getter(config, syslog_ng):
@@ -773,6 +779,209 @@ $MSG = $list;
     assert "processed" not in file_false.get_stats()
     # foo remains unchanged while baz is changed
     assert file_true.read_log() == """foo,bar,baz"""
+
+
+def test_list_subscript_without_index_appends_to_a_typed_list(config, syslog_ng):
+    # a native list literal has a LIST static type, so the JIT devirtualizes the
+    # keyless append form into a raw list write
+    (file_true, file_false) = create_config(
+        config, """
+l = [];
+l[] = "foo";
+l[] = "bar";
+l[] = "baz";
+$MSG = l;
+""",
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert file_true.read_log() == """foo,bar,baz"""
+
+
+def test_list_subscript_without_index_appends_to_an_untyped_list(config, syslog_ng):
+    # json_array() hides the type from the inference, so the same append takes the
+    # generic set-subscript helper
+    (file_true, file_false) = create_config(
+        config, """
+l = json_array([]);
+l[] = "foo";
+l[] = "bar";
+$MSG = string(l);
+""",
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert file_true.read_log() == """["foo","bar"]"""
+
+
+def test_list_nullv_subscript_without_index_skips_null(config, syslog_ng):
+    (file_true, file_false) = create_config(
+        config, """
+l = [1];
+l[] =?? null;
+l[] =?? 2;
+$MSG = string(l);
+""",
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert file_true.read_log() == """[1,2]"""
+
+
+def test_list_set_subscript_with_a_failing_key_does_not_append(config, syslog_ng):
+    # a key that fails to evaluate must be an error, not the keyless append form
+    (file_true, file_false) = create_config(
+        config, """
+l = [1, 2];
+l[non_existent_var] = 3;
+$MSG = l;
+""",
+    )
+    syslog_ng.start(config)
+
+    assert "processed" not in file_true.get_stats()
+    assert file_false.get_stats()["processed"] == 1
+
+
+def test_untyped_dict_get_and_set_subscript(config, syslog_ng):
+    # json() hides the type from the inference, so both subscripts take the generic helpers
+    (file_true, file_false) = create_config(
+        config, """
+d = json({"foo": "foovalue"});
+d["bar"] = d["foo"];
+$MSG = string(d);
+""",
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert file_true.read_log() == """{"foo":"foovalue","bar":"foovalue"}"""
+
+
+def test_untyped_dict_nullv_set_subscript(config, syslog_ng):
+    (file_true, file_false) = create_config(
+        config, """
+d = json({"foo": "foovalue"});
+d["bar"] =?? null;
+d["baz"] =?? "bazvalue";
+$MSG = string(d);
+""",
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert file_true.read_log() == """{"foo":"foovalue","baz":"bazvalue"}"""
+
+
+def test_untyped_dict_get_subscript_of_a_missing_key(config, syslog_ng):
+    (file_true, file_false) = create_config(
+        config, """
+d = json({"foo": "foovalue"});
+$MSG = d["missing"];
+""",
+    )
+    syslog_ng.start(config)
+
+    assert "processed" not in file_true.get_stats()
+    assert file_false.get_stats()["processed"] == 1
+
+
+# The emitted code has to stop evaluating the operands where the interpreter stops, or the
+# skipped operands run their side effects. set_pri() is the side effect these tests observe:
+# it is set to 30 first, and a 50 in the output means the guarded operand still ran.
+
+
+def test_nullv_set_subscript_skips_the_key_on_a_null_rhs(config, syslog_ng):
+    (file_true, file_false) = create_config(
+        config, """
+set_pri(30);
+l = [1, 2];
+l[set_pri(50)] =?? null;
+$MSG = $PRI;
+""",
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert file_true.read_log() == "30"
+
+
+def test_nullv_set_subscript_skips_the_key_on_a_failing_rhs(config, syslog_ng):
+    (file_true, file_false) = create_config(
+        config, """
+set_pri(30);
+l = [1, 2];
+l[set_pri(50)] =?? non_existent_var;
+$MSG = $PRI;
+""",
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert file_true.read_log() == "30"
+
+
+def test_set_subscript_skips_the_key_on_a_failing_rhs(config, syslog_ng):
+    (file_true, file_false) = create_config(
+        config, """
+update_metric("block_started");
+l = [1, 2];
+l[update_metric("skipped_operand_evaluated")] = non_existent_var;
+""",
+    )
+    syslog_ng.start(config)
+
+    assert "processed" not in file_true.get_stats()
+    assert file_false.get_stats()["processed"] == 1
+    assert file_false.read_log() == "foobar"
+    # a failed block discards its message writes, a metric outlives it
+    assert _metric_value(config, "block_started") == 1
+    assert _metric_value(config, "skipped_operand_evaluated") == 0
+
+
+def test_get_subscript_skips_the_key_on_a_failing_operand(config, syslog_ng):
+    (file_true, file_false) = create_config(
+        config, """
+update_metric("block_started");
+non_existent_var[update_metric("skipped_operand_evaluated")];
+""",
+    )
+    syslog_ng.start(config)
+
+    assert "processed" not in file_true.get_stats()
+    assert file_false.get_stats()["processed"] == 1
+    assert file_false.read_log() == "foobar"
+    # a failed block discards its message writes, a metric outlives it
+    assert _metric_value(config, "block_started") == 1
+    assert _metric_value(config, "skipped_operand_evaluated") == 0
+
+
+def test_setattr_skips_the_object_on_a_failing_rhs(config, syslog_ng):
+    # the guarded operand is the rhs, so the side effect sits in the object expression
+    (file_true, file_false) = create_config(
+        config, """
+update_metric("block_started");
+update_metric("skipped_operand_evaluated").attr = non_existent_var;
+""",
+    )
+    syslog_ng.start(config)
+
+    assert "processed" not in file_true.get_stats()
+    assert file_false.get_stats()["processed"] == 1
+    assert file_false.read_log() == "foobar"
+    # a failed block discards its message writes, a metric outlives it
+    assert _metric_value(config, "block_started") == 1
+    assert _metric_value(config, "skipped_operand_evaluated") == 0
 
 
 def test_literal_generator_assignment(config, syslog_ng):

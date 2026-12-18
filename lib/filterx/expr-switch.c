@@ -213,6 +213,8 @@ struct _FilterXSwitch
   GHashTable *literal_cache;
   /* temporary init time error message storage */
   GString *_caching_error_msg;
+  /* the meet of what holds at the breaks, only while the types are inferred */
+  FilterXTypeEnv *break_exits;
 };
 
 static void
@@ -271,6 +273,8 @@ _build_switch_table(FilterXSwitch *self, GList *body)
       if (filterx_expr_is_switch_case(expr))
         {
           FilterXSwitchCase *switch_case = (FilterXSwitchCase *) expr;
+
+          filterx_compound_expr_mark_jump_target(self->body);
 
           if (!filterx_switch_case_is_default(switch_case))
             {
@@ -440,6 +444,20 @@ _switch_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 }
 
 #if SYSLOG_NG_ENABLE_JIT
+void
+filterx_switch_add_break_exit_types(FilterXExpr *s, const FilterXTypeEnv *env)
+{
+  FilterXSwitch *self = (FilterXSwitch *) s;
+
+  if (!self->break_exits)
+    self->break_exits = filterx_type_env_clone(env);
+  else
+    filterx_type_env_meet_into(self->break_exits, env);
+}
+
+/* The body is a compound with a jump target at each case label, see _build_switch_table(), so the
+ * labels see the state the switch was entered with.  The switch is left at the end of the body, at
+ * any break, or without entering the body when no case matches. */
 static void
 _switch_infer_types(FilterXExpr *s, FilterXTypeEnv *env)
 {
@@ -447,14 +465,28 @@ _switch_infer_types(FilterXExpr *s, FilterXTypeEnv *env)
 
   filterx_expr_infer_types(self->selector, env);
 
+  /* matching stops at the first match, so the body is entered after any prefix of the cases */
+  FilterXTypeEnv *before_cases = filterx_type_env_clone(env);
   for (gsize i = 0; i < self->cases->len; i++)
     {
       FilterXExpr *case_expr = (FilterXExpr *) g_ptr_array_index(self->cases, i);
       filterx_expr_infer_types(case_expr, env);
+      filterx_type_env_meet_into(before_cases, env);
     }
+  filterx_type_env_meet_into(env, before_cases);
+  filterx_type_env_free(before_cases);
 
   FilterXTypeEnv *no_case_matched = filterx_type_env_clone(env);
+
+  g_assert(!self->break_exits);
   filterx_expr_infer_types(self->body, env);
+  if (self->break_exits)
+    {
+      filterx_type_env_meet_into(env, self->break_exits);
+      filterx_type_env_free(self->break_exits);
+      self->break_exits = NULL;
+    }
+
   filterx_type_env_meet_into(env, no_case_matched);
   filterx_type_env_free(no_case_matched);
 
@@ -469,7 +501,7 @@ _mark_breaks_in_switch(FilterXExpr *parent, FilterXExpr **child, gpointer user_d
   FilterXExpr *expr = *child;
 
   if (filterx_expr_is_break(expr))
-    filterx_expr_break_set_in_switch(expr);
+    filterx_expr_break_set_switch(expr, (FilterXExpr *) user_data);
   else if (!filterx_expr_is_switch(expr))
     filterx_expr_walk_children(expr, _mark_breaks_in_switch, user_data);
   return TRUE;
@@ -495,7 +527,7 @@ filterx_switch_new(FilterXExpr *selector, GList *body)
   self->selector = selector;
   self->default_target = -1;
   _build_switch_table(self, body);
-  filterx_expr_walk_children(self->body, _mark_breaks_in_switch, NULL);
+  filterx_expr_walk_children(self->body, _mark_breaks_in_switch, self);
   return &self->super;
 }
 
