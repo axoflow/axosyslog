@@ -161,3 +161,10 @@ class MqttSubscription:
     def close(self) -> None:
         self._client.loop_stop()
         self._client.disconnect()
+        # The callbacks close over self, a reference cycle that keeps the
+        # client alive until the next garbage collection. paho closes its
+        # internal socket pair only when the client is freed, and the next
+        # testcase's setup fails on that open socket, so break the cycle.
+        self._client.on_connect = None
+        self._client.on_subscribe = None
+        self._client.on_message = None
