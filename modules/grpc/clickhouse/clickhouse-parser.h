@@ -28,6 +28,7 @@
 #include "driver.h"
 
 extern CfgParser clickhouse_parser;
+extern CfgParser clickhouse_grpc_health_probe_parser;
 
 CFG_PARSER_DECLARE_LEXER_BINDING(clickhouse_, CLICKHOUSE_, LogDriver **)
 

@@ -21,6 +21,8 @@ set(HTTP_DESTINATION_SOURCES
     http.c
     http-worker.h
     http-worker.c
+    http-health-check-probe.h
+    http-health-check-probe.c
     http-loadbalancer.h
     http-loadbalancer.c
     http-curl-header-list.h

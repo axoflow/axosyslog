@@ -35,10 +35,12 @@
 #include "response-handler.h"
 #include "autodetect-ca-location.h"
 #include "plugin.h"
+#include "http-health-check-probe.h"
 
 #include <string.h>
 
 HttpResponseHandler last_response_handler;
+static LogDestEndpointProbeOptions *last_http_request_probe;
 
 }
 
@@ -71,7 +73,6 @@ HttpResponseHandler last_response_handler;
 %token KW_USE_SYSTEM_CERT_STORE
 %token KW_SSL_VERSION
 %token KW_PEER_VERIFY
-%token KW_TIMEOUT
 %token KW_OCSP_STAPLING_VERIFY
 %token KW_TLS
 %token KW_ACCEPT_ENCODING
@@ -88,11 +89,15 @@ HttpResponseHandler last_response_handler;
 %token KW_DROP
 %token KW_DISCONNECT
 %token KW_FLUSH_ON_WORKER_KEY_CHANGE
+%token KW_HTTP_REQUEST
+%token KW_PATH
+%token KW_EXPECT
 
 
 %type   <ptr> driver
 %type   <ptr> http_destination
 %type   <ptr> http_response_action
+%type   <ptr> http_request_probe
 
 /* INCLUDE_DECLS */
 
@@ -106,6 +111,60 @@ start
               cfg_lexer_unput_token(lexer, &yylval);
             YYACCEPT;
           }
+    | LL_CONTEXT_HEALTH_CHECK_PROBE http_request_probe
+          {
+            *instance = $2;
+            if (yychar != HTTP_EMPTY)
+              cfg_lexer_unput_token(lexer, &yylval);
+            YYACCEPT;
+          }
+    ;
+
+/* the health-check() probe of http() */
+http_request_probe
+    : KW_HTTP_REQUEST '('
+      {
+        /* the parser frees it on errors */
+        *instance = (LogDriver *) (last_http_request_probe = http_request_probe_options_new());
+      }
+      http_request_probe_options ')'
+      {
+        GError *error = NULL;
+
+        CHECK_ERROR_GERROR(http_request_probe_options_validate(last_http_request_probe, &error), @1, error,
+                           "invalid http-request()");
+        $$ = last_http_request_probe;
+      }
+    ;
+
+http_request_probe_options
+    : http_request_probe_option http_request_probe_options
+    |
+    ;
+
+http_request_probe_option
+    : KW_METHOD '(' string ')'
+      {
+        CHECK_ERROR(http_request_probe_options_set_method(last_http_request_probe, $3), @3,
+                    "unsupported HTTP method in http-request(): %s", $3);
+        free($3);
+      }
+    | KW_PATH '(' string ')'                             { http_request_probe_options_set_path(last_http_request_probe, $3); free($3); }
+    | KW_BODY '(' string ')'                             { http_request_probe_options_set_body(last_http_request_probe, $3); free($3); }
+    | KW_EXPECT '(' http_request_expected_statuses ')'
+    ;
+
+http_request_expected_statuses
+    : http_request_expected_status http_request_expected_statuses
+    | http_request_expected_status
+    ;
+
+http_request_expected_status
+    : positive_integer
+      {
+        CHECK_ERROR($1 >= 100 && $1 <= 599, @1, "invalid HTTP status in expect(): %" G_GINT64_FORMAT, $1);
+        http_request_probe_options_add_expected_status(last_http_request_probe, $1);
+      }
     ;
 
 driver

@@ -24,6 +24,7 @@
 #include "http.h"
 #include "http-worker.h"
 #include "compression.h"
+#include "http-health-check-probe.h"
 
 /* HTTPDestinationDriver */
 void
@@ -431,6 +432,68 @@ _is_any_header_templated(HTTPDestinationDriver *self)
   return FALSE;
 }
 
+/* With several url()s, each target has its endpoint, the load balancer
+ * reports to them.  A single url() is reported to by the workers, see
+ * http-worker.c.  Templated urls are tracked by their scheme and
+ * authority, unless those are templated too. */
+/* the workers report to no endpoint, the targets do: the driver is
+ * reachable if the load balancer has a target to use */
+static gboolean
+_is_reachable(LogThreadedDestDriver *s)
+{
+  HTTPDestinationDriver *self = (HTTPDestinationDriver *) s;
+
+  return http_load_balancer_is_reachable(self->load_balancer);
+}
+
+/* NOTE: runs in any thread */
+static void
+_wake_up_workers(gpointer user_data)
+{
+  HTTPDestinationDriver *self = (HTTPDestinationDriver *) user_data;
+
+  log_threaded_dest_driver_wake_up_workers(&self->super);
+}
+
+static void
+_attach_target_endpoints(HTTPDestinationDriver *self)
+{
+  HTTPLoadBalancer *lb = self->load_balancer;
+
+  if (lb->num_targets < 2)
+    return;
+
+  self->super.is_reachable = _is_reachable;
+  http_load_balancer_set_on_target_recovered(lb, _wake_up_workers, self);
+
+  for (gint i = 0; i < lb->num_targets; i++)
+    {
+      HTTPLoadBalancerTarget *target = &lb->targets[i];
+      gchar *url = http_lb_target_format_endpoint_url(target);
+      if (!url)
+        continue;
+
+      LogDestEndpoint *endpoint = log_dest_driver_acquire_endpoint_url(&self->super.super, url);
+      g_free(url);
+      if (!endpoint)
+        continue;
+
+      gchar *name = g_strdup_printf("%s/url%d", self->super.super.super.id, i);
+      http_load_balancer_attach_endpoint(lb, target, endpoint, name);
+      g_free(name);
+    }
+}
+
+static void
+_detach_target_endpoints(HTTPDestinationDriver *self)
+{
+  HTTPLoadBalancer *lb = self->load_balancer;
+
+  for (gint i = 0; i < lb->num_targets; i++)
+    log_dest_driver_release_endpoint(&self->super.super, http_load_balancer_detach_endpoint(lb, &lb->targets[i]));
+  http_load_balancer_set_on_target_recovered(lb, NULL, NULL);
+}
+
 gboolean
 http_dd_init(LogPipe *s)
 {
@@ -498,7 +561,17 @@ http_dd_init(LogPipe *s)
 
   http_load_balancer_set_recovery_timeout(self->load_balancer, self->super.time_reopen);
 
+  _attach_target_endpoints(self);
   return TRUE;
+}
+
+gboolean
+http_dd_deinit(LogPipe *s)
+{
+  HTTPDestinationDriver *self = (HTTPDestinationDriver *)s;
+
+  _detach_target_endpoints(self);
+  return log_threaded_dest_driver_deinit_method(s);
 }
 
 static void
@@ -534,6 +607,53 @@ http_dd_free(LogPipe *s)
   log_threaded_dest_driver_free(s);
 }
 
+void
+http_dd_setup_curl_connection(HTTPDestinationDriver *self, CURL *curl)
+{
+  if (self->user)
+    curl_easy_setopt(curl, CURLOPT_USERNAME, self->user);
+
+  if (self->password)
+    curl_easy_setopt(curl, CURLOPT_PASSWORD, self->password);
+
+  if (self->user_agent)
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, self->user_agent);
+
+  if (self->ca_dir)
+    curl_easy_setopt(curl, CURLOPT_CAPATH, self->ca_dir);
+
+  if (self->ca_file)
+    curl_easy_setopt(curl, CURLOPT_CAINFO, self->ca_file);
+
+  if (self->cert_file)
+    curl_easy_setopt(curl, CURLOPT_SSLCERT, self->cert_file);
+
+  if (self->key_file)
+    curl_easy_setopt(curl, CURLOPT_SSLKEY, self->key_file);
+
+  if (self->ciphers)
+    curl_easy_setopt(curl, CURLOPT_SSL_CIPHER_LIST, self->ciphers);
+
+#if SYSLOG_NG_HAVE_DECL_CURLOPT_TLS13_CIPHERS
+  if (self->tls13_ciphers)
+    curl_easy_setopt(curl, CURLOPT_TLS13_CIPHERS, self->tls13_ciphers);
+#endif
+
+#if SYSLOG_NG_HAVE_DECL_CURLOPT_SSL_VERIFYSTATUS
+  if (self->ocsp_stapling_verify)
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYSTATUS, 1L);
+#endif
+
+  if (self->proxy)
+    curl_easy_setopt(curl, CURLOPT_PROXY, self->proxy);
+
+  curl_easy_setopt(curl, CURLOPT_SSLVERSION, self->ssl_version);
+  curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, self->peer_verify ? 2L : 0L);
+  curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, self->peer_verify ? 1L : 0L);
+
+  curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+}
+
 LogDriver *
 http_dd_new(GlobalConfig *cfg)
 {
@@ -543,11 +663,13 @@ http_dd_new(GlobalConfig *cfg)
   log_template_options_defaults(&self->template_options);
 
   self->super.super.super.super.init = http_dd_init;
+  self->super.super.super.super.deinit = http_dd_deinit;
   self->super.super.super.super.free_fn = http_dd_free;
   self->super.super.super.super.generate_persist_name = _format_persist_name;
   self->super.format_stats_key = _format_stats_key;
   self->super.stats_source = stats_register_type("http");
   self->super.worker.construct = http_dw_new;
+  self->super.super.new_default_probe_options = http_dd_new_default_probe_options;
 
   curl_global_init(CURL_GLOBAL_ALL);
 

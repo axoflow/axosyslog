@@ -36,6 +36,7 @@
 #include "schema/log-message-protobuf-formatter.hpp"
 
 #include <grpcpp/server.h>
+#include <grpcpp/create_channel.h>
 
 #include <list>
 #include <sstream>
@@ -211,6 +212,12 @@ public:
   {
     return &this->credentials_builder_wrapper;
   }
+
+  /* a channel to url() as configured, used by the workers and the
+   * grpc-health() probe; NULL on error */
+  std::shared_ptr<::grpc::Channel> create_channel();
+  std::shared_ptr<::grpc::ChannelCredentials> create_credentials();
+  ::grpc::ChannelArguments create_channel_args();
 
 private:
   bool set_worker_partition_key();

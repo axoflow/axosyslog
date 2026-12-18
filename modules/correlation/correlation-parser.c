@@ -41,7 +41,6 @@ static CfgLexerKeyword correlation_keywords[] =
   { "key",                KW_KEY },
   { "sort_key",           KW_SORT_KEY },
   { "scope",              KW_SCOPE },
-  { "timeout",            KW_TIMEOUT },
   { "aggregate",          KW_AGGREGATE },
   { "inherit_mode",       KW_INHERIT_MODE },
   { "where",              KW_WHERE },

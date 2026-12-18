@@ -49,6 +49,8 @@
   M(disk_queue_events) \
   M(disk_queue_memory_usage_bytes) \
   M(disk_queue_processed_events_total) \
+  M(endpoint_connection_failures_total) \
+  M(endpoint_reachable) \
   M(event_processing_latency_seconds) \
   M(events_allocated_bytes) \
   M(filtered_events_total) \

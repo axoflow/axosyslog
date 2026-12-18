@@ -1,0 +1,133 @@
+/*
+ * Copyright (c) 2026 Axoflow
+ * Copyright (c) 2026 Balazs Scheidler <balazs.scheidler@axoflow.com>
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * As an additional exemption you are allowed to compile & link against the
+ * OpenSSL libraries as published by the OpenSSL project. See the file
+ * COPYING for details.
+ *
+ */
+
+%code top {
+#include "driver.h"
+#include "cfg-lexer.h"
+#include "cfg-grammar-internal.h"
+#include "health-check-parser.h"
+}
+
+%code {
+
+#pragma GCC diagnostic ignored "-Wswitch-default"
+
+#include "health-check-driver-plugin.h"
+#include "tcp-connect-probe.h"
+
+static LogDestEndpointHealthCheckOptions *last_options;
+
+}
+
+%define api.prefix {health_check_}
+
+/* this parameter is needed in order to instruct bison to use a complete
+ * argument list for yylex/yyerror */
+
+%lex-param {CfgLexer *lexer}
+%parse-param {CfgLexer *lexer}
+%parse-param {gpointer *instance}
+%parse-param {gpointer arg}
+
+/* INCLUDE_DECLS */
+
+%token KW_HEALTH_CHECK
+%token KW_TCP_CONNECT
+%token KW_INTERVAL
+%token KW_RISE
+%token KW_FALL
+
+%%
+
+start
+  : LL_CONTEXT_INNER_DEST health_check { YYACCEPT; }
+  | LL_CONTEXT_HEALTH_CHECK_PROBE probe { YYACCEPT; }
+  ;
+
+/* the health-check() inner destination plugin */
+
+health_check
+  : KW_HEALTH_CHECK '('
+    {
+      HealthCheckDriverPlugin *plugin = health_check_driver_plugin_new();
+
+      *instance = plugin;
+      last_options = health_check_driver_plugin_get_options(plugin);
+    }
+    _probe_context_push health_check_options _probe_context_pop ')'
+    {
+      GError *error = NULL;
+
+      CHECK_ERROR_GERROR(log_dest_endpoint_health_check_options_validate(last_options, &error),
+                         @1, error, "invalid health-check()");
+    }
+  ;
+
+health_check_options
+  : health_check_option health_check_options
+  |
+  ;
+
+health_check_option
+  : LL_PLUGIN
+    {
+      Plugin *p = cfg_find_plugin(configuration, LL_CONTEXT_HEALTH_CHECK_PROBE, $1);
+      gboolean first_probe = !last_options->probe;
+
+      free($1);
+      CHECK_ERROR(p, @1, "health-check() probe not found");
+      CHECK_ERROR(first_probe, @1, "health-check() accepts only one probe");
+
+      last_options->probe = cfg_parse_plugin(configuration, p, &@1, NULL);
+      CHECK_ERROR_WITHOUT_MESSAGE(last_options->probe, @1);
+    }
+  | KW_MODE '(' string ')'
+    {
+      CHECK_ERROR(log_dest_endpoint_health_check_options_set_mode(last_options, $3), @3,
+                  "unknown health-check() mode \"%s\", expected liveness or recovery", $3);
+      free($3);
+    }
+  | KW_INTERVAL '(' positive_integer ')' { last_options->interval = $3; }
+  | KW_TIMEOUT '(' positive_integer ')'  { last_options->timeout = $3; }
+  | KW_RISE '(' positive_integer ')'     { last_options->rise = $3; }
+  | KW_FALL '(' positive_integer ')'     { last_options->fall = $3; }
+  ;
+
+/* probes are plugins too, so that other modules can offer theirs */
+_probe_context_push
+  : { cfg_lexer_push_context(lexer, LL_CONTEXT_HEALTH_CHECK_PROBE, NULL, "health-check() probe"); }
+  ;
+
+_probe_context_pop
+  : { cfg_lexer_pop_context(lexer); }
+  ;
+
+/* the probes of this module */
+
+probe
+  : KW_TCP_CONNECT '(' ')' { *instance = tcp_connect_probe_options_new(); }
+  ;
+
+/* INCLUDE_RULES */
+
+%%

@@ -10,6 +10,8 @@ modules_http_libhttp_la_SOURCES = \
   modules/http/http.c               \
   modules/http/http-worker.c	    \
   modules/http/http-worker.h	    \
+  modules/http/http-health-check-probe.c \
+  modules/http/http-health-check-probe.h \
   modules/http/http-loadbalancer.c  \
   modules/http/http-loadbalancer.h  \
   modules/http/http-curl-header-list.h \

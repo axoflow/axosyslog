@@ -54,6 +54,7 @@ void afinet_dd_failover_set_tcp_probe_interval(AFInetDestDriverFailover *self, g
 void afinet_dd_failover_set_successful_probes_required(AFInetDestDriverFailover *self, gint successful_probes_required);
 
 void afinet_dd_failover_next(AFInetDestDriverFailover *self);
+void afinet_dd_failover_foreach_hostname(AFInetDestDriverFailover *self, GFunc func, gpointer user_data);
 const gchar *afinet_dd_failover_get_hostname(AFInetDestDriverFailover *self);
 
 

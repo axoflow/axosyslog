@@ -192,46 +192,7 @@ _setup_static_options_in_curl(HTTPDestinationWorker *self)
 
   curl_easy_setopt(self->curl, CURLOPT_URL, owner->url);
 
-  if (owner->user)
-    curl_easy_setopt(self->curl, CURLOPT_USERNAME, owner->user);
-
-  if (owner->password)
-    curl_easy_setopt(self->curl, CURLOPT_PASSWORD, owner->password);
-
-  if (owner->user_agent)
-    curl_easy_setopt(self->curl, CURLOPT_USERAGENT, owner->user_agent);
-
-  if (owner->ca_dir)
-    curl_easy_setopt(self->curl, CURLOPT_CAPATH, owner->ca_dir);
-
-  if (owner->ca_file)
-    curl_easy_setopt(self->curl, CURLOPT_CAINFO, owner->ca_file);
-
-  if (owner->cert_file)
-    curl_easy_setopt(self->curl, CURLOPT_SSLCERT, owner->cert_file);
-
-  if (owner->key_file)
-    curl_easy_setopt(self->curl, CURLOPT_SSLKEY, owner->key_file);
-
-  if (owner->ciphers)
-    curl_easy_setopt(self->curl, CURLOPT_SSL_CIPHER_LIST, owner->ciphers);
-
-#if SYSLOG_NG_HAVE_DECL_CURLOPT_TLS13_CIPHERS
-  if (owner->tls13_ciphers)
-    curl_easy_setopt(self->curl, CURLOPT_TLS13_CIPHERS, owner->tls13_ciphers);
-#endif
-
-#if SYSLOG_NG_HAVE_DECL_CURLOPT_SSL_VERIFYSTATUS
-  if (owner->ocsp_stapling_verify)
-    curl_easy_setopt(self->curl, CURLOPT_SSL_VERIFYSTATUS, 1L);
-#endif
-
-  if (owner->proxy)
-    curl_easy_setopt(self->curl, CURLOPT_PROXY, owner->proxy);
-
-  curl_easy_setopt(self->curl, CURLOPT_SSLVERSION, owner->ssl_version);
-  curl_easy_setopt(self->curl, CURLOPT_SSL_VERIFYHOST, owner->peer_verify ? 2L : 0L);
-  curl_easy_setopt(self->curl, CURLOPT_SSL_VERIFYPEER, owner->peer_verify ? 1L : 0L);
+  http_dd_setup_curl_connection(owner, self->curl);
 
   curl_easy_setopt(self->curl, CURLOPT_DEBUGFUNCTION, _curl_debug_function);
   curl_easy_setopt(self->curl, CURLOPT_DEBUGDATA, self);
@@ -256,8 +217,6 @@ _setup_static_options_in_curl(HTTPDestinationWorker *self)
 #if SYSLOG_NG_HTTP_COMPRESSION_ENABLED
   curl_easy_setopt(self->curl, CURLOPT_ACCEPT_ENCODING, owner->accept_encoding->str);
 #endif
-
-  curl_easy_setopt(self->curl, CURLOPT_NOSIGNAL, 1L);
 }
 
 
@@ -1132,6 +1091,23 @@ http_dw_free(LogThreadedDestWorker *s)
   log_threaded_dest_worker_free_method(s);
 }
 
+/* with several urls(), the load balancer keeps track of the targets on its own */
+static void
+_set_endpoint(HTTPDestinationWorker *self, HTTPDestinationDriver *owner)
+{
+  if (owner->load_balancer->num_targets != 1)
+    return;
+
+  gchar *url = http_lb_target_format_endpoint_url(&owner->load_balancer->targets[0]);
+  if (!url)
+    return;
+
+  LogDestEndpoint *endpoint = log_dest_driver_acquire_endpoint_url(&owner->super.super, url);
+  g_free(url);
+  if (endpoint)
+    log_threaded_dest_worker_set_endpoint(&self->super, endpoint);
+}
+
 LogThreadedDestWorker *
 http_dw_new(LogThreadedDestDriver *o, gint worker_index)
 {
@@ -1153,5 +1129,6 @@ http_dw_new(LogThreadedDestDriver *o, gint worker_index)
   self->response_buffer = g_string_sized_new(1024);
 
   http_lb_client_init(&self->lbc, owner->load_balancer);
+  _set_endpoint(self, owner);
   return &self->super;
 }

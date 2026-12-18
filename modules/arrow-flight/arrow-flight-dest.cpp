@@ -90,6 +90,8 @@ DestinationDriver::init()
                                                             log_template_ref(this->path_template));
     }
 
+  std::string endpoint_url = (this->url.find("://") == std::string::npos) ? "grpc://" + this->url : this->url;
+  log_threaded_dest_driver_set_endpoint_url(&this->super->super, endpoint_url.c_str());
   if (!log_threaded_dest_driver_init_method(&this->super->super.super.super.super))
     return false;
 

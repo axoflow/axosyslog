@@ -38,7 +38,6 @@ static CfgLexerKeyword otel_keywords[] =
   { "syslog_ng_otlp",            KW_AXOSYSLOG_OTLP },
   { "set_hostname",              KW_SET_HOSTNAME },
   { "keep_alive",                KW_KEEP_ALIVE },
-  { "mode",                      KW_MODE },
   { "prefix",                    KW_PREFIX },
   { "logmessage",                KW_LOGMESSAGE },
   { "filterx_dict",              KW_FILTERX_DICT },
@@ -55,5 +54,7 @@ CfgParser otel_parser =
   .parse = (gint (*)(CfgLexer *, gpointer *, gpointer)) otel_parse,
   .cleanup = (void (*)(gpointer)) log_pipe_unref,
 };
+
+GRPC_HEALTH_PROBE_PARSER(otel, otel_parse);
 
 CFG_PARSER_IMPLEMENT_LEXER_BINDING(otel_, otel_, void **)

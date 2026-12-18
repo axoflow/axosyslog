@@ -103,6 +103,10 @@ lib/compat/json.\h$
 lib/compat/valgrind.\h$
 lib/healthcheck
 lib/healthcheck/tests
+lib/endpoint
+lib/endpoint/tests
+modules/health-check
+modules/health-check/tests
 lib/file-monitor\.[ch]
 lib/cfg-source\.[ch]
 lib/metrics-pipe\.[ch]
@@ -143,6 +147,7 @@ lib/transport/transport-globals\.[ch]
 syslog-ng-ctl/commands/log-level.[ch]
 syslog-ng-ctl/commands/attach.[ch]
 syslog-ng-ctl/commands/healthcheck.[ch]
+syslog-ng-ctl/commands/endpoint\.[ch]
 modules/python-modules/syslogng/confgen\.py
 modules/python-modules/syslogng/dest\.py
 modules/python-modules/syslogng/logger\.py
@@ -357,7 +362,7 @@ modules/(afamqp|affile|afmongodb|afprog|afsmtp|afsocket|afsql|afstomp|afstreams|
 modules/(add-contextual-data|tagsparser|map-value-pairs|hook-commands|appmodel|[^/]*$)
 modules/cryptofuncs/cryptofuncs\.c$
 modules/cryptofuncs/tests/test_cryptofuncs\.c$
-modules/http/(http-loadbalancer|http-worker)\.[ch]$
+modules/http/(http-loadbalancer|http-worker|http-health-check-probe)\.[ch]$
 modules/http/response-handler\.[ch]$
 modules/http/http-curl-header-list\.[ch]$
 modules/http/autodetect-ca-location\.[ch]$

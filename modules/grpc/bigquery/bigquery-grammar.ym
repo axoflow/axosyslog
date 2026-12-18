@@ -62,6 +62,7 @@
 
 start
   : LL_CONTEXT_DESTINATION bigquery_dest { YYACCEPT; }
+  | LL_CONTEXT_HEALTH_CHECK_PROBE grpc_health_probe { *instance = (LogDriver *) $2; YYACCEPT; }
   ;
 
 bigquery_dest

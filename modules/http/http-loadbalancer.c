@@ -160,6 +160,27 @@ http_lb_target_get_literal_url(HTTPLoadBalancerTarget *self)
   return log_template_get_literal_value(self->url_template, NULL);
 }
 
+/* The url identifying the endpoint of the target: the url itself, or its
+ * scheme and authority if only the rest (e.g. the path) is templated.
+ * NULL if the server itself is templated, e.g. https://${HOST}/. */
+gchar *
+http_lb_target_format_endpoint_url(HTTPLoadBalancerTarget *self)
+{
+  if (!http_lb_target_is_url_templated(self))
+    return g_strdup(http_lb_target_get_literal_url(self));
+
+  const gchar *url = self->url_template->template_str;
+  const gchar *scheme_end = strstr(url, "://");
+  if (!scheme_end)
+    return NULL;
+
+  const gchar *authority_end = scheme_end + 3 + strcspn(scheme_end + 3, "/?#");
+  if (memchr(url, '$', authority_end - url))
+    return NULL;
+
+  return g_strndup(url, authority_end - url);
+}
+
 static void
 _escape_urlencoded(GString *result, const gchar *value, gsize value_len)
 {
@@ -198,6 +219,127 @@ http_lb_client_deinit(HTTPLoadBalancerClient *self)
 }
 
 /* HTTPLoadBalancer */
+
+static gboolean
+_has_endpoint(HTTPLoadBalancerTarget *target)
+{
+  return target->endpoint_reporter.endpoint != NULL;
+}
+
+/* operational, and its endpoint is not known to be down (e.g. by a health
+ * check or disabled using syslog-ng-ctl).  The failures of the target
+ * itself are tracked by its state, so the endpoint is asked as a whole,
+ * not through the reporter of the target, which still remembers them. */
+static gboolean
+_is_target_usable(HTTPLoadBalancerTarget *target)
+{
+  if (target->state != HTTP_TARGET_OPERATIONAL)
+    return FALSE;
+  return !_has_endpoint(target) || log_dest_endpoint_is_reachable(target->endpoint_reporter.endpoint);
+}
+
+static void _recalculate_clients_per_target_goals(HTTPLoadBalancer *self);
+
+/* the endpoint of a failed target became reachable, e.g. a health check
+ * or another destination got through: put it back without waiting for
+ * the recovery timeout */
+static void
+_apply_endpoint_recoveries(HTTPLoadBalancer *self)
+{
+  /* self->lock must be held */
+  for (gint i = 0; i < self->num_targets; i++)
+    {
+      HTTPLoadBalancerTarget *target = &self->targets[i];
+
+      if (!g_atomic_int_compare_and_exchange(&target->endpoint_recovered, TRUE, FALSE))
+        continue;
+      if (target->state != HTTP_TARGET_FAILED)
+        continue;
+
+      msg_debug("Load balancer target recovered by its endpoint, adding back to rotation",
+                evt_tag_str("url", target->url_template->template_str));
+      self->num_failed_targets--;
+      target->state = HTTP_TARGET_OPERATIONAL;
+      _recalculate_clients_per_target_goals(self);
+    }
+}
+
+/* NOTE: may run in any thread, with the endpoint locked, see
+ * log_dest_endpoint_reporter_subscribe().  Must not take self->lock: the
+ * targets report to their endpoints while holding it. */
+static void
+_endpoint_became_reachable(gpointer user_data)
+{
+  HTTPLoadBalancerTarget *target = (HTTPLoadBalancerTarget *) user_data;
+  HTTPLoadBalancer *self = target->load_balancer;
+
+  g_atomic_int_set(&target->endpoint_recovered, TRUE);
+  if (self->on_target_recovered)
+    self->on_target_recovered(self->on_target_recovered_user_data);
+}
+
+void
+http_load_balancer_set_on_target_recovered(HTTPLoadBalancer *self, void (*func)(gpointer user_data),
+                                           gpointer user_data)
+{
+  self->on_target_recovered = func;
+  self->on_target_recovered_user_data = user_data;
+}
+
+static gboolean
+_is_recovery_due(HTTPLoadBalancer *self)
+{
+  /* self->lock must be held, see _check_recovery() */
+  return self->num_failed_targets > 0 && self->last_recovery_attempt != 0 &&
+         time(NULL) - self->last_recovery_attempt >= self->recovery_timeout;
+}
+
+gboolean
+http_load_balancer_is_reachable(HTTPLoadBalancer *self)
+{
+  gboolean reachable = FALSE;
+
+  g_mutex_lock(&self->lock);
+  _apply_endpoint_recoveries(self);
+  gboolean recovery_due = _is_recovery_due(self);
+  for (gint i = 0; i < self->num_targets && !reachable; i++)
+    {
+      HTTPLoadBalancerTarget *target = &self->targets[i];
+
+      /* a target down by its own failure is retried, one known to be down
+       * by its endpoint (e.g. a health check) is not */
+      reachable = _is_target_usable(target) || (target->state == HTTP_TARGET_FAILED && recovery_due);
+    }
+  g_mutex_unlock(&self->lock);
+  return reachable;
+}
+
+void
+http_load_balancer_attach_endpoint(HTTPLoadBalancer *self, HTTPLoadBalancerTarget *target,
+                                   LogDestEndpoint *endpoint, const gchar *name)
+{
+  g_assert(!_has_endpoint(target));
+
+  target->load_balancer = self;
+  log_dest_endpoint_reporter_init(&target->endpoint_reporter, endpoint);
+  log_dest_endpoint_reporter_set_name(&target->endpoint_reporter, name);
+  log_dest_endpoint_reporter_subscribe(&target->endpoint_reporter, _endpoint_became_reachable, target);
+}
+
+LogDestEndpoint *
+http_load_balancer_detach_endpoint(HTTPLoadBalancer *self, HTTPLoadBalancerTarget *target)
+{
+  LogDestEndpoint *endpoint = target->endpoint_reporter.endpoint;
+
+  if (!endpoint)
+    return NULL;
+
+  log_dest_endpoint_reporter_unsubscribe(&target->endpoint_reporter);
+  log_dest_endpoint_reporter_deinit(&target->endpoint_reporter);
+  memset(&target->endpoint_reporter, 0, sizeof(target->endpoint_reporter));
+  target->endpoint_connected = FALSE;
+  return endpoint;
+}
 
 static void
 _recalculate_clients_per_target_goals(HTTPLoadBalancer *self)
@@ -304,8 +446,18 @@ _locate_target(HTTPLoadBalancer *self, HTTPLoadBalancerClient *lbc)
     {
       HTTPLoadBalancerTarget *target = &self->targets[(i + start_index) % self->num_targets];
 
-      if (target->state == HTTP_TARGET_OPERATIONAL &&
+      if (_is_target_usable(target) &&
           target->number_of_clients < target->max_clients)
+        return target;
+    }
+
+  /* the client goals count operational targets, but their endpoints may be
+   * down: rather overload a usable target than use one known to be down */
+  for (gint i = 0; i < self->num_targets; i++)
+    {
+      HTTPLoadBalancerTarget *target = &self->targets[(i + start_index) % self->num_targets];
+
+      if (_is_target_usable(target))
         return target;
     }
 
@@ -317,7 +469,7 @@ _check_rebalance(HTTPLoadBalancer *self, HTTPLoadBalancerClient *lbc, HTTPLoadBa
 {
   /* Are we misbalanced? */
   if (lbc->target == NULL ||
-      lbc->target->state != HTTP_TARGET_OPERATIONAL ||
+      !_is_target_usable(lbc->target) ||
       lbc->target->number_of_clients > lbc->target->max_clients)
     {
       *new_target = _locate_target(self, lbc);
@@ -333,6 +485,7 @@ http_load_balancer_choose_target(HTTPLoadBalancer *self, HTTPLoadBalancerClient 
 
   g_mutex_lock(&self->lock);
 
+  _apply_endpoint_recoveries(self);
   new_target = lbc->target;
   if (_check_recovery(self, lbc, &new_target) ||
       _check_rebalance(self, lbc, &new_target))
@@ -368,6 +521,10 @@ http_load_balancer_track_client(HTTPLoadBalancer *self, HTTPLoadBalancerClient *
   g_mutex_unlock(&self->lock);
 }
 
+/* NOTE: the endpoint is reported to while holding self->lock, so that the
+ * reports of concurrent workers reach it in the order of the state
+ * changes.  The wakeups of the endpoint, run with the endpoint locked,
+ * never take self->lock, see _endpoint_became_reachable(). */
 void
 http_load_balancer_set_target_failed(HTTPLoadBalancer *self, HTTPLoadBalancerTarget *target)
 {
@@ -381,6 +538,14 @@ http_load_balancer_set_target_failed(HTTPLoadBalancer *self, HTTPLoadBalancerTar
       _recalculate_clients_per_target_goals(self);
     }
   target->last_failure_time = time(NULL);
+  target->endpoint_connected = FALSE;
+  /* start counting towards retrying failed targets, even if no messages
+   * come to choose a target, see http_load_balancer_is_reachable() */
+  if (self->last_recovery_attempt == 0)
+    self->last_recovery_attempt = target->last_failure_time;
+
+  if (_has_endpoint(target))
+    log_dest_endpoint_reporter_failed(&target->endpoint_reporter, "delivery-failed");
   g_mutex_unlock(&self->lock);
 }
 
@@ -396,6 +561,9 @@ http_load_balancer_set_target_successful(HTTPLoadBalancer *self, HTTPLoadBalance
       target->state = HTTP_TARGET_OPERATIONAL;
       _recalculate_clients_per_target_goals(self);
     }
+  if (_has_endpoint(target) && !target->endpoint_connected)
+    log_dest_endpoint_reporter_connected(&target->endpoint_reporter);
+  target->endpoint_connected = TRUE;
   g_mutex_unlock(&self->lock);
 }
 

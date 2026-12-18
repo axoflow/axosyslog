@@ -26,6 +26,8 @@ modules_kafka_libkafka_la_SOURCES = \
   modules/kafka/kafka-internal.c \
   modules/kafka/kafka-topic-parts.h \
   modules/kafka/kafka-topic-parts.c \
+  modules/kafka/kafka-health-check-probe.h \
+  modules/kafka/kafka-health-check-probe.c \
   modules/kafka/kafka-plugin.c
 
 modules_kafka_libkafka_la_CPPFLAGS  = \

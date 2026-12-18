@@ -37,7 +37,8 @@ lib_tests_TESTS		= \
 	lib/tests/test_zone		   \
 	lib/tests/test_logwriter	\
 	lib/tests/test_logscheduler \
-	lib/tests/test_logmpx
+	lib/tests/test_logmpx \
+	lib/tests/test_driver_plugin
 
 EXTRA_DIST += lib/tests/CMakeLists.txt
 
@@ -184,6 +185,9 @@ lib_tests_test_logscheduler_LDADD = $(TEST_LDADD)
 
 lib_tests_test_logmpx_CFLAGS = $(TEST_CFLAGS)
 lib_tests_test_logmpx_LDADD = $(TEST_LDADD)
+
+lib_tests_test_driver_plugin_CFLAGS = $(TEST_CFLAGS)
+lib_tests_test_driver_plugin_LDADD = $(TEST_LDADD)
 
 lib_tests_test_persist_state_CFLAGS = $(TEST_CFLAGS)
 lib_tests_test_persist_state_LDADD = $(TEST_LDADD)

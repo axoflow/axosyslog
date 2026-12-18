@@ -777,6 +777,7 @@ afamqp_dd_init(LogPipe *s)
       return FALSE;
     }
 
+  log_threaded_dest_driver_set_endpoint(&self->super, "amqp", self->host, self->port);
   if (!log_threaded_dest_driver_init_method(s))
     return FALSE;
 

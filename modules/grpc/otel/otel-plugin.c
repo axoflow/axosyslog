@@ -30,9 +30,15 @@
 
 
 extern CfgParser otel_parser;
+extern CfgParser otel_grpc_health_probe_parser;
 
 static Plugin otel_plugins[] =
 {
+  {
+    .type = LL_CONTEXT_HEALTH_CHECK_PROBE,
+    .name = "grpc-health",
+    .parser = &otel_grpc_health_probe_parser,
+  },
   {
     .type = LL_CONTEXT_SOURCE,
     .name = "opentelemetry",

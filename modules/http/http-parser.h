@@ -27,6 +27,7 @@
 #include "driver.h"
 
 extern CfgParser http_parser;
+extern CfgParser http_request_probe_parser;
 
 CFG_PARSER_DECLARE_LEXER_BINDING(http_, HTTP_, LogDriver **)
 

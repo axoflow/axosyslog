@@ -139,6 +139,12 @@ log_threaded_dest_driver_process_flag(LogDriver *s, const gchar *flag)
 
 /* LogThreadedDestWorker */
 
+static gboolean
+_has_endpoint(LogThreadedDestWorker *self)
+{
+  return self->endpoint_reporter.endpoint != NULL;
+}
+
 /* Read by the source threads in _lookup_worker() to keep
  * flags(destination-failover) messages off workers that cannot deliver.
  * A worker is unreachable from a failed connect or send until it delivers
@@ -146,21 +152,33 @@ log_threaded_dest_driver_process_flag(LogDriver *s, const gchar *flag)
  *
  * NOTE: runs in the worker thread */
 static void
-_mark_unreachable(LogThreadedDestWorker *self)
+_mark_unreachable(LogThreadedDestWorker *self, const gchar *reason)
 {
   g_atomic_int_set(&self->unreachable, TRUE);
+  if (_has_endpoint(self))
+    log_dest_endpoint_reporter_failed(&self->endpoint_reporter, reason);
 }
 
-/* NOTE: runs in the worker thread, or wherever a driver acks messages */
+/* A successful connect() proves little for most threaded destinations,
+ * some only prepare for sending in it: the endpoint learns about the worker
+ * being reachable on the same terms as the worker itself.
+ *
+ * NOTE: runs in the worker thread, or wherever a driver acks messages */
 static void
 _mark_reachable(LogThreadedDestWorker *self)
 {
   g_atomic_int_set(&self->unreachable, FALSE);
+  if (_has_endpoint(self))
+    log_dest_endpoint_reporter_connected(&self->endpoint_reporter);
 }
 
 static gboolean
 _is_reachable(LogThreadedDestWorker *self)
 {
+  if (_has_endpoint(self))
+    return log_dest_endpoint_reporter_is_reachable(&self->endpoint_reporter);
+  if (self->owner->is_reachable && !self->owner->is_reachable(self->owner))
+    return FALSE;
   return !g_atomic_int_get(&self->unreachable);
 }
 
@@ -309,7 +327,7 @@ _connect(LogThreadedDestWorker *self)
                 evt_tag_int("worker_index", self->worker_index),
                 log_expr_node_location_tag(self->owner->super.super.super.expr_node));
       _suspend(self);
-      _mark_unreachable(self);
+      _mark_unreachable(self, "connect-failed");
     }
 
   stats_counter_set(self->metrics.output_unreachable, !self->connected);
@@ -320,6 +338,8 @@ static void
 _disconnect(LogThreadedDestWorker *self)
 {
   log_threaded_dest_worker_disconnect(self);
+  if (_has_endpoint(self))
+    log_dest_endpoint_reporter_disconnected(&self->endpoint_reporter);
 }
 
 /* NOTE: runs in the worker thread */
@@ -327,7 +347,7 @@ static void
 _disconnect_and_suspend(LogThreadedDestWorker *self)
 {
   _disconnect(self);
-  _mark_unreachable(self);
+  _mark_unreachable(self, "delivery-failed");
   stats_counter_set(self->metrics.output_unreachable, !self->connected);
   _suspend(self);
 }
@@ -859,6 +879,18 @@ _perform_final_flush(LogThreadedDestWorker *self)
   log_queue_rewind_backlog_all(self->queue);
 }
 
+/* NOTE: may run in any thread, see log_dest_endpoint_reporter_subscribe().
+ * Another worker or driver reached our endpoint (or it was enabled using
+ * syslog-ng-ctl): retry now instead of waiting for time-reopen(), the
+ * wakeup runs _perform_work(), which reconnects. */
+static void
+_endpoint_became_reachable(gpointer user_data)
+{
+  LogThreadedDestWorker *self = (LogThreadedDestWorker *) user_data;
+
+  iv_event_post(&self->wake_up_event);
+}
+
 static gboolean
 _worker_thread_init(MainLoopThreadedWorker *s)
 {
@@ -866,9 +898,15 @@ _worker_thread_init(MainLoopThreadedWorker *s)
 
   iv_event_register(&self->wake_up_event);
   iv_event_register(&self->shutdown_event);
+  if (_has_endpoint(self))
+    log_dest_endpoint_reporter_subscribe(&self->endpoint_reporter, _endpoint_became_reachable, self);
 
   /* hand the messages the worker drops back to their allocating threads */
   log_msg_free_queue_thread_start();
+
+  g_mutex_lock(&self->owner->wake_up_lock);
+  self->wake_up_event_ready = TRUE;
+  g_mutex_unlock(&self->owner->wake_up_lock);
 
   return log_threaded_dest_worker_init(self);
 }
@@ -881,8 +919,29 @@ _worker_thread_deinit(MainLoopThreadedWorker *s)
   log_threaded_dest_worker_deinit(self);
   log_msg_free_queue_thread_stop();
 
+  if (_has_endpoint(self))
+    log_dest_endpoint_reporter_unsubscribe(&self->endpoint_reporter);
+
+  g_mutex_lock(&self->owner->wake_up_lock);
+  self->wake_up_event_ready = FALSE;
+  g_mutex_unlock(&self->owner->wake_up_lock);
+
   iv_event_unregister(&self->wake_up_event);
   iv_event_unregister(&self->shutdown_event);
+}
+
+void
+log_threaded_dest_driver_wake_up_workers(LogThreadedDestDriver *self)
+{
+  g_mutex_lock(&self->wake_up_lock);
+  for (gint i = 0; i < self->created_workers; i++)
+    {
+      LogThreadedDestWorker *dw = self->workers[i];
+
+      if (dw->wake_up_event_ready)
+        iv_event_post(&dw->wake_up_event);
+    }
+  g_mutex_unlock(&self->wake_up_lock);
 }
 
 static void
@@ -1060,6 +1119,10 @@ log_threaded_dest_worker_deinit_method(LogThreadedDestWorker *self)
 void
 log_threaded_dest_worker_free_method(LogThreadedDestWorker *self)
 {
+  LogDestEndpoint *endpoint = self->endpoint_reporter.endpoint;
+
+  log_dest_endpoint_reporter_deinit(&self->endpoint_reporter);
+  log_dest_driver_release_endpoint(&self->owner->super, endpoint);
   _unregister_worker_stats(self);
 
   main_loop_threaded_worker_clear(&self->thread);
@@ -1086,6 +1149,21 @@ log_threaded_dest_worker_init_instance(LogThreadedDestWorker *self, LogThreadedD
 
   /* cannot be moved to the thread's init() as neither StatsByteCounter nor format_stats_key() is thread-safe */
   _register_worker_stats(self);
+}
+
+/* @endpoint is the endpoint the worker connects to, acquired using
+ * log_dest_driver_acquire_endpoint() of the owner, the worker releases it
+ * when freed.  Must be called before the worker is started, typically from
+ * the driver's worker constructor. */
+void
+log_threaded_dest_worker_set_endpoint(LogThreadedDestWorker *self, LogDestEndpoint *endpoint)
+{
+  g_assert(!_has_endpoint(self));
+  log_dest_endpoint_reporter_init(&self->endpoint_reporter, endpoint);
+
+  gchar *name = g_strdup_printf("%s#%d", self->owner->super.super.id, self->worker_index);
+  log_dest_endpoint_reporter_set_name(&self->endpoint_reporter, name);
+  g_free(name);
 }
 
 void
@@ -1819,6 +1897,53 @@ _format_seqnum_persist_name(LogThreadedDestDriver *self)
   return persist_name;
 }
 
+static void
+_clear_endpoint(LogThreadedDestDriver *self)
+{
+  g_free(self->endpoint.transport);
+  g_free(self->endpoint.address);
+  g_free(self->endpoint.url);
+  memset(&self->endpoint, 0, sizeof(self->endpoint));
+}
+
+void
+log_threaded_dest_driver_set_endpoint(LogThreadedDestDriver *self, const gchar *transport, const gchar *host,
+                                      gint port)
+{
+  _clear_endpoint(self);
+  if (!host || !host[0] || port <= 0)
+    return;
+
+  self->endpoint.transport = g_strdup(transport);
+  if (strchr(host, ':'))
+    self->endpoint.address = g_strdup_printf("[%s]:%d", host, port);
+  else
+    self->endpoint.address = g_strdup_printf("%s:%d", host, port);
+}
+
+void
+log_threaded_dest_driver_set_endpoint_url(LogThreadedDestDriver *self, const gchar *url)
+{
+  _clear_endpoint(self);
+  self->endpoint.url = g_strdup(url);
+}
+
+static void
+_acquire_worker_endpoint(LogThreadedDestDriver *self, LogThreadedDestWorker *dw)
+{
+  if (_has_endpoint(dw))
+    return;
+
+  LogDestEndpoint *endpoint = NULL;
+  if (self->endpoint.url)
+    endpoint = log_dest_driver_acquire_endpoint_url(&self->super, self->endpoint.url);
+  else if (self->endpoint.address)
+    endpoint = log_dest_driver_acquire_endpoint(&self->super, self->endpoint.transport, self->endpoint.address);
+
+  if (endpoint)
+    log_threaded_dest_worker_set_endpoint(dw, endpoint);
+}
+
 static gboolean
 _create_workers(LogThreadedDestDriver *self, gint stats_level, StatsClusterKeyBuilder *driver_sck_builder)
 {
@@ -1835,6 +1960,7 @@ _create_workers(LogThreadedDestDriver *self, gint stats_level, StatsClusterKeyBu
       LogThreadedDestWorker *dw = _construct_worker(self, self->created_workers);
 
       self->workers[self->created_workers] = dw;
+      _acquire_worker_endpoint(self, dw);
       if (!_acquire_worker_queue(dw, stats_level, driver_sck_builder))
         {
           /* failed worker needs to be destroyed */
@@ -1988,12 +2114,15 @@ log_threaded_dest_driver_free(LogPipe *s)
 
   g_free(self->workers);
   log_template_unref(self->worker_partition_key);
+  _clear_endpoint(self);
+  g_mutex_clear(&self->wake_up_lock);
   log_dest_driver_free((LogPipe *)self);
 }
 
 void
 log_threaded_dest_driver_init_instance(LogThreadedDestDriver *self, GlobalConfig *cfg)
 {
+  g_mutex_init(&self->wake_up_lock);
   log_dest_driver_init_instance(&self->super, cfg);
 
   self->super.super.super.init = log_threaded_dest_driver_init_method;

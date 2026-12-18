@@ -26,9 +26,15 @@
 #include "protos/apphook.h"
 
 extern CfgParser loki_parser;
+extern CfgParser loki_grpc_health_probe_parser;
 
 static Plugin loki_plugins[] =
 {
+  {
+    .type = LL_CONTEXT_HEALTH_CHECK_PROBE,
+    .name = "grpc-health",
+    .parser = &loki_grpc_health_probe_parser,
+  },
   {
     .type = LL_CONTEXT_DESTINATION,
     .name = "loki",

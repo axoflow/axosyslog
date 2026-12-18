@@ -26,9 +26,15 @@
 #include "protos/apphook.h"
 
 extern CfgParser bigquery_parser;
+extern CfgParser bigquery_grpc_health_probe_parser;
 
 static Plugin bigquery_plugins[] =
 {
+  {
+    .type = LL_CONTEXT_HEALTH_CHECK_PROBE,
+    .name = "grpc-health",
+    .parser = &bigquery_grpc_health_probe_parser,
+  },
   {
     .type = LL_CONTEXT_DESTINATION,
     .name = "bigquery",

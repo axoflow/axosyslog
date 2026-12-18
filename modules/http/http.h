@@ -33,6 +33,8 @@
 #include "http-loadbalancer.h"
 #include "response-handler.h"
 
+#include <curl/curl.h>
+
 typedef struct
 {
   LogThreadedDestDriver super;
@@ -69,6 +71,9 @@ typedef struct
   LogTemplateOptions template_options;
   HttpResponseHandlers *response_handlers;
 } HTTPDestinationDriver;
+
+/* sets up how @curl reaches the server: TLS, authentication, proxy */
+void http_dd_setup_curl_connection(HTTPDestinationDriver *self, CURL *curl);
 
 gboolean http_dd_init(LogPipe *s);
 gboolean http_dd_deinit(LogPipe *s);

@@ -534,6 +534,7 @@ fi
 %{_libdir}/syslog-ng/libxml.so
 %{_libdir}/syslog-ng/libpacctformat.so
 %{_libdir}/syslog-ng/libmetrics-probe.so
+%{_libdir}/syslog-ng/libhealth-check.so
 
 %if %{with systemd}
 %{_unitdir}/syslog-ng.service

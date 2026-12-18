@@ -198,9 +198,10 @@ main_location_print (FILE *yyo, YYLTYPE const * const yylocp)
 %token LL_CONTEXT_FILTERX_ENUM        26
 %token LL_CONTEXT_FILTERX_FUNC        27
 %token LL_CONTEXT_FILTERX_GEN_FUNC    28
+%token LL_CONTEXT_HEALTH_CHECK_PROBE  29
 
 /* this is a placeholder for unit tests, must be the latest & largest */
-%token LL_CONTEXT_MAX                 29
+%token LL_CONTEXT_MAX                 30
 
 
 %left   ';'
@@ -452,6 +453,10 @@ main_location_print (FILE *yyo, YYLTYPE const * const yylocp)
 
 /* metrics template */
 %token KW_LABELS                      10530
+
+/* generic option names, shared by the core and the modules */
+%token KW_MODE                        10540
+%token KW_TIMEOUT                     10541
 
 
 /* END_DECLS */
@@ -1411,7 +1416,7 @@ inner_source
             if (!log_driver_add_plugin(last_driver, (LogDriverPlugin *) value))
               {
                 log_driver_plugin_free(value);
-                CHECK_ERROR(TRUE, @1, "Error while registering the plugin %s in this destination", $1);
+                CHECK_ERROR(FALSE, @1, "Error while registering the plugin %s in this source", p->name);
               }
           }
         ;
@@ -1443,7 +1448,7 @@ inner_dest
             if (!log_driver_add_plugin(last_driver, (LogDriverPlugin *) value))
               {
                 log_driver_plugin_free(value);
-                CHECK_ERROR(TRUE, @1, "Error while registering the plugin %s in this destination", $1);
+                CHECK_ERROR(FALSE, @1, "Error while registering the plugin %s in this destination", p->name);
               }
           }
         ;

@@ -28,7 +28,10 @@
 #include "grpc-dest.h"
 #include "grpc-source.h"
 #include "grpc-grammar-internal.h"
+#include "grpc-health-probe.h"
 #include "plugin.h"
+
+static LogDestEndpointProbeOptions *last_grpc_health_probe;
 
 }
 
@@ -59,7 +62,6 @@
 %token KW_CONCURRENT_REQUESTS
 %token KW_KEEP_ALIVE
 %token KW_TIME
-%token KW_TIMEOUT
 %token KW_MAX_PINGS_WITHOUT_DATA
 %token KW_IDLE_RECONNECT_TIMEOUT
 %token KW_CHANNEL_ARGS
@@ -90,16 +92,39 @@
 %token KW_INTERNAL
 %token KW_RESOURCE_EXHAUSTED
 %token KW_PROTO_VAR
+%token KW_GRPC_HEALTH
+%token KW_SERVICE
 
 %type <num> grpc_server_credentials_builder_tls_peer_verify
 %type <num> grpc_dest_response
 %type <num> grpc_dest_response_action
+%type <ptr> grpc_health_probe
 
 /* END_DECLS */
 
 %%
 
 /* START_RULES */
+
+/* the health-check() probe of gRPC destinations, each module registers it */
+grpc_health_probe
+  : KW_GRPC_HEALTH '('
+    {
+      /* the parser frees it on errors */
+      last_grpc_health_probe = grpc_health_probe_options_new();
+      *instance = (void *) last_grpc_health_probe;
+    }
+    grpc_health_probe_options ')' { $$ = last_grpc_health_probe; }
+  ;
+
+grpc_health_probe_options
+  : grpc_health_probe_option grpc_health_probe_options
+  |
+  ;
+
+grpc_health_probe_option
+  : KW_SERVICE '(' string ')' { grpc_health_probe_options_set_service(last_grpc_health_probe, $3); free($3); }
+  ;
 
 grpc_source_option
   : KW_PORT '(' positive_integer ')' { grpc_sd_set_port(last_driver, $3); }

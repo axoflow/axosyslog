@@ -28,9 +28,15 @@
 #include "filterx/object-pubsub.h"
 
 extern CfgParser pubsub_parser;
+extern CfgParser pubsub_grpc_health_probe_parser;
 
 static Plugin pubsub_plugins[] =
 {
+  {
+    .type = LL_CONTEXT_HEALTH_CHECK_PROBE,
+    .name = "grpc-health",
+    .parser = &pubsub_grpc_health_probe_parser,
+  },
   {
     .type = LL_CONTEXT_DESTINATION,
     .name = "google_pubsub_grpc",

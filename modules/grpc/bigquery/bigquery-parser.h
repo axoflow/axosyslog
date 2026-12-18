@@ -27,6 +27,7 @@
 #include "driver.h"
 
 extern CfgParser bigquery_parser;
+extern CfgParser bigquery_grpc_health_probe_parser;
 
 CFG_PARSER_DECLARE_LEXER_BINDING(bigquery_, BIGQUERY_, LogDriver **)
 

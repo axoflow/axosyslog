@@ -54,4 +54,6 @@ CfgParser clickhouse_parser =
   .cleanup = (void (*)(gpointer)) log_pipe_unref,
 };
 
+GRPC_HEALTH_PROBE_PARSER(clickhouse, clickhouse_parse);
+
 CFG_PARSER_IMPLEMENT_LEXER_BINDING(clickhouse_, CLICKHOUSE_, LogDriver **)

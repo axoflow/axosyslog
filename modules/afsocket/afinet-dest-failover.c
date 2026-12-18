@@ -345,6 +345,13 @@ _step_current_server_iterator(AFInetDestDriverFailover *self)
 }
 
 
+/* the primary first, then the failover servers */
+void
+afinet_dd_failover_foreach_hostname(AFInetDestDriverFailover *self, GFunc func, gpointer user_data)
+{
+  g_list_foreach(self->servers, func, user_data);
+}
+
 const gchar *
 afinet_dd_failover_get_hostname(AFInetDestDriverFailover *self)
 {
