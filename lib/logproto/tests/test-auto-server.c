@@ -56,6 +56,7 @@ Test(log_proto, test_log_proto_initial_framing_too_long)
 {
   LogProtoServer *proto;
 
+  proto_server_options.trim_large_messages = FALSE;
   proto = log_proto_auto_server_new(
             log_transport_mock_stream_new(
               "100000000 too long\n", -1,
