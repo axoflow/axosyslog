@@ -66,7 +66,7 @@ metrics_probe_test_get_stats_counter_value(const gchar *key, StatsClusterLabel *
 
   stats_lock();
   {
-    stats_unregister_dynamic_counter(cluster, SC_TYPE_SINGLE_VALUE, &counter);
+    stats_unregister_counter_item(&counter);
   }
   stats_unlock();
 

@@ -273,9 +273,9 @@ stats_register_and_increment_dynamic_counter(gint stats_level, const StatsCluste
     {
       stats_register_associated_counter(handle, SC_TYPE_STAMP, &stamp);
       stats_counter_set(stamp, timestamp);
-      stats_unregister_dynamic_counter(handle, SC_TYPE_STAMP, &stamp);
+      stats_unregister_counter_item(&stamp);
     }
-  stats_unregister_dynamic_counter(handle, SC_TYPE_PROCESSED, &counter);
+  stats_unregister_counter_item(&counter);
 }
 
 /**
@@ -355,15 +355,6 @@ void
 stats_unregister_alias_counter(const StatsClusterKey *sc_key, gint type, StatsCounterItem *aliased_counter)
 {
   stats_unregister_external_counter(sc_key, type, &aliased_counter->value);
-}
-
-void
-stats_unregister_dynamic_counter(StatsCluster *sc, gint type, StatsCounterItem **counter)
-{
-  g_assert(stats_locked);
-  if (!sc)
-    return;
-  stats_cluster_untrack_counter(sc, type, counter);
 }
 
 StatsCluster *
