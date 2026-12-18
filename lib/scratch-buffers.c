@@ -320,14 +320,8 @@ scratch_buffers_register_stats(void)
 void
 scratch_buffers_unregister_stats(void)
 {
-  StatsClusterKey sc_key;
-
   stats_lock();
-  stats_cluster_single_key_set(&sc_key, METRIC(scratch_buffers_count), NULL, 0);
-  stats_cluster_single_key_add_legacy_alias_with_name(&sc_key, SCS_GLOBAL, "scratch_buffers_count", NULL, "queued");
   stats_unregister_counter(&stats_scratch_buffers_count);
-  stats_cluster_single_key_set(&sc_key, METRIC(scratch_buffers_bytes), NULL, 0);
-  stats_cluster_single_key_add_legacy_alias_with_name(&sc_key, SCS_GLOBAL, "scratch_buffers_bytes", NULL, "queued");
   stats_unregister_counter(&stats_scratch_buffers_bytes);
   stats_unlock();
 }

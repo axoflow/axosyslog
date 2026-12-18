@@ -666,27 +666,10 @@ afsocket_dd_register_stats(AFSocketDestDriver *self)
 static void
 afsocket_dd_unregister_stats(AFSocketDestDriver *self)
 {
-  StatsClusterLabel labels[] =
-  {
-    stats_cluster_label("id", self->super.super.id),
-    stats_cluster_label("driver", self->driver_name),
-    stats_cluster_label("transport", self->transport_mapper->transport),
-    stats_cluster_label("address", afsocket_dd_get_dest_name(self)),
-    stats_cluster_label("reason", NULL),
-  };
-  const gsize reason_label = G_N_ELEMENTS(labels) - 1;
-
-  StatsClusterKey sc_key;
-  stats_cluster_single_key_set(&sc_key, METRIC(output_unreachable), labels, reason_label);
-
   stats_lock();
   stats_unregister_counter(&self->metrics.output_unreachable);
   for (gint i = 0; i < AFSOCKET_DD_CONNECTION_FAILURE_MAX; i++)
-    {
-      labels[reason_label] = stats_cluster_label("reason", connection_failure_reasons[i]);
-      stats_cluster_single_key_set(&sc_key, METRIC(output_connection_failures_total), labels, G_N_ELEMENTS(labels));
-      stats_unregister_counter(&self->metrics.output_connection_failures[i]);
-    }
+    stats_unregister_counter(&self->metrics.output_connection_failures[i]);
   stats_unlock();
 }
 

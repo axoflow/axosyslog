@@ -99,7 +99,7 @@ stats_byte_counter_init(StatsByteCounter *self, StatsClusterKey *key, gint stats
 }
 
 static inline void
-stats_byte_counter_deinit(StatsByteCounter *self, StatsClusterKey *key)
+stats_byte_counter_deinit(StatsByteCounter *self)
 {
   stats_lock();
   stats_unregister_counter(&self->counter);

@@ -521,11 +521,7 @@ static void
 _deinit_scheduler_metrics(LogScheduler *self)
 {
   stats_lock();
-  {
-    StatsClusterKey sc_key;
-    stats_cluster_single_key_set(&sc_key, METRIC(parallelize_failed_events_total), NULL, 0);
-    stats_unregister_counter(&self->parallelize_failed_events_total);
-  }
+  stats_unregister_counter(&self->parallelize_failed_events_total);
   stats_unlock();
 
   _unregister_aggregated_stats(self);

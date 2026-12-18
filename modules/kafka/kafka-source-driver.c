@@ -368,39 +368,12 @@ _register_counters(KafkaSourceDriver *self,
 }
 
 static void
-_unregister_counters(KafkaSourceDriver *self,
-                     const gchar *label,
-                     const gchar *label_value,
-                     StatsCounterItem *counter,
-                     const gchar **counter_names)
+_unregister_counter(gpointer key, gpointer value, gpointer user_data)
 {
-  /* Symmetric with _register_counters(): single counter per label_value. */
-  g_assert(counter_names && counter_names[0] && counter_names[1] == NULL);
-
-  LogThreadedSourceWorker *worker = self->super.workers[0];
-  gchar *stats_id = worker->super.stats_id;
-  StatsClusterKeyBuilder *kb = worker->super.metrics.stats_kb;
-  LogSourceOptions *super_options = &self->options.worker_options->super;
+  StatsCounterItem *counter = (StatsCounterItem *) value;
 
   stats_lock();
-  {
-    stats_cluster_key_builder_push(kb);
-
-    stats_cluster_key_builder_add_legacy_label(kb, stats_cluster_label(label, label_value));
-
-    gchar stats_instance[1024];
-    stats_cluster_key_builder_format_legacy_stats_instance(kb, stats_instance,
-                                                           sizeof(stats_instance));
-    for (const gchar **name_ptr = counter_names; *name_ptr != NULL; name_ptr++)
-      {
-        StatsClusterKey sc_key;
-        stats_cluster_single_key_legacy_set_with_name(&sc_key, super_options->stats_source | SCS_SOURCE,
-                                                      stats_id, stats_instance, *name_ptr);
-        stats_unregister_counter(&counter);
-      }
-
-    stats_cluster_key_builder_pop(kb);
-  }
+  stats_unregister_counter(&counter);
   stats_unlock();
 }
 
@@ -426,20 +399,9 @@ _register_worker_stats(KafkaSourceDriver *self)
 }
 
 static void
-_unregister_worker_counters(gpointer key, gpointer value, gpointer user_data)
-{
-  KafkaSourceDriver *self = (KafkaSourceDriver *)user_data;
-  const gchar *worker_id = (const gchar *)key;
-  StatsCounterItem *counter = (StatsCounterItem *)value;
-  const gchar *counter_names[] = { "queued", NULL };
-
-  _unregister_counters(self, "worker", worker_id, counter, counter_names);
-}
-
-static void
 _unregister_worker_stats(KafkaSourceDriver *self)
 {
-  g_hash_table_foreach(self->stats_workers, _unregister_worker_counters, self);
+  g_hash_table_foreach(self->stats_workers, _unregister_counter, self);
 }
 
 static void
@@ -457,21 +419,10 @@ _register_topic_stats(KafkaSourceDriver *self)
     }
 }
 
-static void
-_unregister_topic_counters(gpointer key, gpointer value, gpointer user_data)
-{
-  KafkaSourceDriver *self = (KafkaSourceDriver *)user_data;
-  const gchar *topic = (const gchar *)key;
-  StatsCounterItem *counter = (StatsCounterItem *)value;
-  const gchar *counter_names[] = { "processed", NULL };
-
-  _unregister_counters(self, "topic", topic, counter, counter_names);
-}
-
 static inline void
 _unregister_topic_stats(KafkaSourceDriver *self)
 {
-  g_hash_table_foreach(self->stats_topics, _unregister_topic_counters, self);
+  g_hash_table_foreach(self->stats_topics, _unregister_counter, self);
 }
 
 static void

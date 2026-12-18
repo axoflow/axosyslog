@@ -61,17 +61,16 @@ _tag_stats_enabled(void)
 static void
 _tag_update_counter_registration(LogTag *tag, gboolean enable)
 {
-  StatsClusterKey sc_key;
-  StatsClusterLabel labels[] = { stats_cluster_label("id", tag->name) };
-
   if (enable == !!(tag->counter))
     return;
 
-  stats_cluster_single_key_set(&sc_key, METRIC(tagged_events_total), labels, G_N_ELEMENTS(labels));
-  stats_cluster_single_key_add_legacy_alias_with_name(&sc_key, SCS_TAG, tag->name, NULL, "processed");
-
   if (enable)
     {
+      StatsClusterKey sc_key;
+      StatsClusterLabel labels[] = { stats_cluster_label("id", tag->name) };
+
+      stats_cluster_single_key_set(&sc_key, METRIC(tagged_events_total), labels, G_N_ELEMENTS(labels));
+      stats_cluster_single_key_add_legacy_alias_with_name(&sc_key, SCS_TAG, tag->name, NULL, "processed");
       stats_register_counter(0, &sc_key, SC_TYPE_SINGLE_VALUE, &tag->counter);
     }
   else

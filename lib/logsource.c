@@ -539,20 +539,12 @@ _register_counters(LogSource *self)
 static void
 _unregister_counters(LogSource *self)
 {
-  stats_byte_counter_deinit(&self->metrics.recvd_bytes, self->metrics.recvd_bytes_key);
+  stats_byte_counter_deinit(&self->metrics.recvd_bytes);
   _unregister_aggregated_stats(self);
 
   stats_lock();
 
   stats_unregister_counter(&self->metrics.recvd_messages);
-
-  StatsClusterKey sc_key;
-  gchar stats_instance[1024];
-  const gchar *instance_name = stats_cluster_key_builder_format_legacy_stats_instance(self->metrics.stats_kb,
-                               stats_instance, sizeof(stats_instance));
-
-  stats_cluster_logpipe_key_legacy_set(&sc_key, self->options->stats_source | SCS_SOURCE, self->stats_id,
-                                       instance_name);
   stats_unregister_counter(&self->metrics.last_message_seen);
 
   stats_unlock();
