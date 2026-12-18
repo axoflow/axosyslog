@@ -438,13 +438,20 @@ stats_cluster_is_alive(StatsCluster *self, gint type)
 StatsCluster *
 stats_cluster_new(const StatsClusterKey *key)
 {
-  StatsCluster *self = g_new0(StatsCluster, 1);
+  guint16 capacity = key->counter_group_init.capacity;
+
+  g_assert(capacity > 0 && capacity <= sizeof(((StatsCluster *) NULL)->live_mask) * 8);
+
+  StatsCluster *self = g_malloc0(sizeof(StatsCluster) + capacity * sizeof(StatsCounterItem));
+  for (gint type = 0; type < capacity; type++)
+    self->counters[type].type = type;
 
   stats_cluster_key_clone(&self->key, key);
   self->use_count = 0;
   self->query_key = _stats_build_query_key(self);
+  self->counter_group.counters = self->counters;
+  self->counter_group.capacity = capacity;
   key->counter_group_init.init(&self->key.counter_group_init, &self->counter_group);
-  g_assert(self->counter_group.capacity <= sizeof(self->live_mask)*8);
   return self;
 }
 

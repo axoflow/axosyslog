@@ -68,11 +68,13 @@ Test(http_source, transport_name_of_a_tls_connection)
 }
 
 static void
-_assert_parsed_message(LogReaderOptions *reader_options, const gchar *payload, const gchar *expected_message)
+_assert_parsed_message(LogReaderOptions *reader_options, LogProtoServer *proto, const gchar *payload,
+                       const gchar *expected_message)
 {
-  LogMessage *msg = http_sd_parse_message(reader_options, (const guchar *) payload, strlen(payload));
+  LogMessage *msg = http_sd_parse_message(reader_options, proto, (const guchar *) payload, strlen(payload));
 
   cr_assert_str_eq(log_msg_get_value(msg, LM_V_MESSAGE, NULL), expected_message);
+  cr_assert_eq(log_msg_is_tag_by_id(msg, LM_T_MSG_TRUNCATED), strlen(expected_message) < strlen(payload));
   log_msg_unref(msg);
 }
 
@@ -89,9 +91,14 @@ Test(http_source, log_msg_size_trims_the_message)
   msg_format_options_init(&reader_options.parse_options, configuration);
   reader_options.parse_options.format_handler = &raw_format_handler;
 
-  _assert_parsed_message(&reader_options, "123", "123");
-  _assert_parsed_message(&reader_options, "12345", "12345");
-  _assert_parsed_message(&reader_options, "1234567890", "12345");
+  StatsCounterItem truncated = {0};
+  LogProtoServer proto = { .metrics.message_truncated = &truncated };
+
+  _assert_parsed_message(&reader_options, &proto, "123", "123");
+  _assert_parsed_message(&reader_options, &proto, "12345", "12345");
+  cr_assert(eq(sz, stats_counter_get(&truncated), 0));
+  _assert_parsed_message(&reader_options, &proto, "1234567890", "12345");
+  cr_assert(eq(sz, stats_counter_get(&truncated), 1));
 
   log_reader_options_destroy(&reader_options);
 }

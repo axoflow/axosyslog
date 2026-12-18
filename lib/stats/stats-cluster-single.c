@@ -30,18 +30,9 @@ static gchar *tag_names[SC_TYPE_SINGLE_MAX] =
 };
 
 static void
-_counter_group_free(StatsCounterGroup *counter_group)
-{
-  g_free(counter_group->counters);
-}
-
-static void
 _counter_group_init(StatsCounterGroupInit *self, StatsCounterGroup *counter_group)
 {
-  counter_group->counters = g_new0(StatsCounterItem, SC_TYPE_SINGLE_MAX);
-  counter_group->capacity = SC_TYPE_SINGLE_MAX;
   counter_group->counter_names = self->counter.names;
-  counter_group->free_fn = _counter_group_free;
 }
 
 void
@@ -49,7 +40,7 @@ stats_cluster_single_key_legacy_set(StatsClusterKey *key, guint16 component, con
 {
   stats_cluster_key_legacy_set(key, component, id, instance, (StatsCounterGroupInit)
   {
-    .counter.names = tag_names, .init = _counter_group_init, .equals = NULL
+    .counter.names = tag_names, .capacity = SC_TYPE_SINGLE_MAX, .init = _counter_group_init, .equals = NULL
   });
 }
 
@@ -59,7 +50,7 @@ stats_cluster_single_key_add_legacy_alias(StatsClusterKey *key, guint16 componen
 {
   stats_cluster_key_add_legacy_alias(key, component, id, instance, (StatsCounterGroupInit)
   {
-    .counter.names = tag_names, .init = _counter_group_init, .equals = NULL
+    .counter.names = tag_names, .capacity = SC_TYPE_SINGLE_MAX, .init = _counter_group_init, .equals = NULL
   });
 }
 
@@ -67,15 +58,11 @@ static void
 _counter_group_with_name_free(StatsCounterGroup *counter_group)
 {
   g_strfreev(counter_group->counter_names);
-  _counter_group_free(counter_group);
 }
 
 static void
 _counter_group_init_with_name(StatsCounterGroupInit *self, StatsCounterGroup *counter_group)
 {
-  counter_group->counters = g_new0(StatsCounterItem, SC_TYPE_SINGLE_MAX);
-  counter_group->capacity = SC_TYPE_SINGLE_MAX;
-
   gchar **counter_names = g_new0(gchar *, 2);
   counter_names[0] = g_strdup(self->counter.name);
   counter_names[1] = NULL;
@@ -87,12 +74,8 @@ _counter_group_init_with_name(StatsCounterGroupInit *self, StatsCounterGroup *co
 static void
 _clone_with_name(StatsCounterGroupInit *dst, const StatsCounterGroupInit *src)
 {
+  *dst = *src;
   dst->counter.name = g_strdup(src->counter.name);
-
-  dst->init = src->init;
-  dst->equals = src->equals;
-  dst->clone = src->clone;
-  dst->cloned_free = src->cloned_free;
 }
 
 static void
@@ -115,8 +98,12 @@ stats_cluster_single_key_legacy_set_with_name(StatsClusterKey *key, guint16 comp
 {
   stats_cluster_key_legacy_set(key, component, id, instance, (StatsCounterGroupInit)
   {
-    .counter.name = name, .init = _counter_group_init_with_name, .equals = _group_init_equals,
-                                                                 .clone = _clone_with_name, .cloned_free = _cloned_free_with_name
+    .counter.name = name,
+    .capacity = SC_TYPE_SINGLE_MAX,
+    .init = _counter_group_init_with_name,
+    .equals = _group_init_equals,
+    .clone = _clone_with_name,
+    .cloned_free = _cloned_free_with_name,
   });
 }
 
@@ -126,8 +113,12 @@ stats_cluster_single_key_add_legacy_alias_with_name(StatsClusterKey *key, guint1
 {
   stats_cluster_key_add_legacy_alias(key, component, id, instance, (StatsCounterGroupInit)
   {
-    .counter.name = name, .init = _counter_group_init_with_name, .equals = _group_init_equals,
-                                                                 .clone = _clone_with_name, .cloned_free = _cloned_free_with_name
+    .counter.name = name,
+    .capacity = SC_TYPE_SINGLE_MAX,
+    .init = _counter_group_init_with_name,
+    .equals = _group_init_equals,
+    .clone = _clone_with_name,
+    .cloned_free = _cloned_free_with_name,
   });
 }
 
@@ -136,7 +127,7 @@ stats_cluster_single_key_set(StatsClusterKey *key, const gchar *name, StatsClust
 {
   stats_cluster_key_set(key, name, labels, labels_len, (StatsCounterGroupInit)
   {
-    .counter.names = tag_names, .init = _counter_group_init, .equals = NULL
+    .counter.names = tag_names, .capacity = SC_TYPE_SINGLE_MAX, .init = _counter_group_init, .equals = NULL
   });
 }
 

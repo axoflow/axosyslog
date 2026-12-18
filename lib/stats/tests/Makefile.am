@@ -19,6 +19,7 @@ lib_stats_tests_TESTS		+= \
 	lib/stats/tests/test_dynamic_ctr_reg \
 	lib/stats/tests/test_external_ctr_reg \
 	lib/stats/tests/test_alias_ctr_reg \
+	lib/stats/tests/test_counter_item_reg \
 	lib/stats/tests/test_stats_prometheus \
 	lib/stats/tests/test_stats_cluster_key_builder
 
@@ -36,6 +37,10 @@ lib_stats_tests_test_external_ctr_reg_LDADD = \
 
 lib_stats_tests_test_alias_ctr_reg_CFLAGS = $(TEST_CFLAGS)
 lib_stats_tests_test_alias_ctr_reg_LDADD = \
+	$(TEST_LDADD) $(stats_test_extra_modules)
+
+lib_stats_tests_test_counter_item_reg_CFLAGS = $(TEST_CFLAGS)
+lib_stats_tests_test_counter_item_reg_LDADD = \
 	$(TEST_LDADD) $(stats_test_extra_modules)
 
 lib_stats_tests_test_stats_prometheus_CFLAGS = $(TEST_CFLAGS)

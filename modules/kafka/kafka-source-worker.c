@@ -50,7 +50,7 @@ _prepare_message(KafkaSourceWorker *self, rd_kafka_message_t *msg)
             evt_tag_long("offset", msg->offset),
             evt_tag_str("driver", driver->super.super.super.id));
 
-  LogMessage *log_msg = kafka_sd_parse_payload(driver, msg->payload, msg->len);
+  LogMessage *log_msg = kafka_sd_parse_payload(driver, rd_kafka_topic_name(msg->rkt), msg->payload, msg->len);
 
   log_msg_set_value_to_string(log_msg, LM_V_TRANSPORT, "kafka");
 

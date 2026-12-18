@@ -40,6 +40,9 @@ void assert_proto_server_fetch_ignored_eof(LogProtoServer **proto);
 
 LogProtoServer *construct_server_proto_plugin(const gchar *name, LogTransport *transport);
 
+void enable_proto_stats(void);
+gssize get_transport_error_count(const gchar *reason);
+
 void init_proto_tests(void);
 void deinit_proto_tests(void);
 
