@@ -558,6 +558,7 @@ _assert_parsed_message(LogDriver *driver, const gchar *payload, const gchar *exp
                                            strlen(payload));
 
   cr_assert_str_eq(log_msg_get_value(msg, LM_V_MESSAGE, NULL), expected_message);
+  cr_assert_eq(log_msg_is_tag_by_id(msg, LM_T_MSG_TRUNCATED), strlen(expected_message) < strlen(payload));
   log_msg_unref(msg);
 }
 
