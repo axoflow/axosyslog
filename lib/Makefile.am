@@ -190,6 +190,7 @@ pkginclude_HEADERS			+= \
 	lib/stackdump.h			\
 	lib/str-format.h		\
 	lib/str-utils.h			\
+	lib/swar.h			\
 	lib/syslog-names.h		\
 	lib/syslog-ng.h			\
 	lib/misc.h                      \

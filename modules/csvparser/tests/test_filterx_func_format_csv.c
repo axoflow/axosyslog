@@ -24,6 +24,7 @@
 #include "libtest/filterx-lib.h"
 
 #include "filterx-func-format-csv.h"
+#include "filterx-func-parse-csv.h"
 #include "filterx/expr-literal.h"
 #include "filterx/object-string.h"
 #include "filterx/object-primitive.h"
@@ -256,7 +257,123 @@ Test(filterx_func_format_csv, test_dict_mode_default_value_repr_must_be_string)
 
   _assert_format_csv_init_fail(args);
 }
+static void
+_assert_format_csv_list_with_dialect(const gchar *list_json, const gchar *dialect, const gchar *expected_output)
+{
+  GList *args = NULL;
+  args = g_list_append(args, filterx_function_arg_new(NULL,
+                                                      filterx_literal_new(filterx_object_from_json(list_json, -1, NULL))));
+  args = g_list_append(args, filterx_function_arg_new(FILTERX_FUNC_FORMAT_CSV_ARG_NAME_DIALECT,
+                                                      filterx_literal_new(filterx_string_new(dialect, -1))));
+  _assert_format_csv(args, expected_output);
+}
 
+Test(filterx_func_format_csv, test_dialect_escape_double_char)
+{
+  _assert_format_csv_list_with_dialect("[\"plain\", \"a,b\", \"say \\\"hi\\\"\", \"back\\\\slash\", \"new\\nline\"]",
+                                       "escape-double-char",
+                                       "plain,\"a,b\",\"say \"\"hi\"\"\",back\\slash,\"new\nline\"");
+}
+
+Test(filterx_func_format_csv, test_dialect_escape_backslash)
+{
+  _assert_format_csv_list_with_dialect("[\"plain\", \"a,b\", \"say \\\"hi\\\"\", \"back\\\\slash\", \"new\\nline\"]",
+                                       "escape-backslash",
+                                       "plain,\"a,b\",\"say \\\"hi\\\"\",\"back\\\\slash\",new\nline");
+}
+
+Test(filterx_func_format_csv, test_dialect_escape_backslash_with_sequences)
+{
+  _assert_format_csv_list_with_dialect("[\"plain\", \"a,b\", \"say \\\"hi\\\"\", \"back\\\\slash\", \"new\\nline\"]",
+                                       "escape-backslash-with-sequences",
+                                       "plain,\"a,b\",\"say \\\"hi\\\"\",\"back\\\\slash\",\"new\\nline\"");
+}
+
+Test(filterx_func_format_csv, test_dialect_escape_none)
+{
+  _assert_format_csv_list_with_dialect("[\"plain\", \"a,b\", \"say \\\"hi\\\"\", \"back\\\\slash\", \"'tis\"]",
+                                       "escape-none",
+                                       "plain,\"a,b\",say \"hi\",back\\slash,\"'tis\"");
+}
+
+/* the special bytes of values longer than a word are found 8 bytes at a time, and in the tail after the last word */
+Test(filterx_func_format_csv, test_dialect_long_values)
+{
+  _assert_format_csv_list_with_dialect("[\"01234567\\\"9\", \"0123456789abcdef\\r\", \"nothing to quote here\"]",
+                                       "escape-double-char",
+                                       "\"01234567\"\"9\",\"0123456789abcdef\r\",nothing to quote here");
+  _assert_format_csv_list_with_dialect("[\"01234567\\u00019\", \"0123456789abcdef\\\\\", \"nothing to quote here\"]",
+                                       "escape-backslash-with-sequences",
+                                       "\"01234567\\x019\",\"0123456789abcdef\\\\\",nothing to quote here");
+}
+
+Test(filterx_func_format_csv, test_dialect_invalid)
+{
+  GList *args = NULL;
+  args = g_list_append(args, filterx_function_arg_new(NULL, filterx_literal_new(filterx_test_dict_new())));
+  args = g_list_append(args, filterx_function_arg_new(FILTERX_FUNC_FORMAT_CSV_ARG_NAME_DIALECT,
+                                                      filterx_literal_new(filterx_string_new("escape-everything", -1))));
+  _assert_format_csv_init_fail(args);
+
+  args = NULL;
+  args = g_list_append(args, filterx_function_arg_new(NULL, filterx_literal_new(filterx_test_dict_new())));
+  args = g_list_append(args, filterx_function_arg_new(FILTERX_FUNC_FORMAT_CSV_ARG_NAME_DIALECT,
+                                                      filterx_object_expr_new(filterx_string_new("escape-none", -1))));
+  _assert_format_csv_init_fail(args);
+}
+
+static FilterXObject *
+_eval_function(FilterXExpr *(*ctor)(FilterXFunctionArgs *, GError **), GList *args)
+{
+  GError *err = NULL;
+  GError *args_err = NULL;
+  FilterXExpr *func = ctor(filterx_function_args_new(args, &args_err), &err);
+  cr_assert(zero(ptr, err));
+
+  FilterXObject *result = init_and_eval_expr(func);
+  cr_assert(not(zero(ptr, result)));
+  filterx_expr_unref(func);
+  return result;
+}
+
+static FilterXObject *
+_call_with_dialect(FilterXExpr *(*ctor)(FilterXFunctionArgs *, GError **), FilterXObject *input,
+                   const gchar *dialect_arg_name, const gchar *dialect)
+{
+  GList *args = NULL;
+  args = g_list_append(args, filterx_function_arg_new(NULL, filterx_literal_new(input)));
+  args = g_list_append(args, filterx_function_arg_new(dialect_arg_name,
+                                                      filterx_literal_new(filterx_string_new(dialect, -1))));
+  return _eval_function(ctor, args);
+}
+
+/* parse_csv() with the same dialect reads back what format_csv() wrote */
+Test(filterx_func_format_csv, test_dialect_round_trips_through_parse_csv)
+{
+  const gchar *values_json = "[\"plain\",\"a,b\",\"say \\\"hi\\\"\",\"back\\\\slash\","
+                             "\"new\\nline\",\"tab\\there\",\"back\\bspace\",\"form\\ffeed\","
+                             "\"'tis\",\"'a'b\",\"it's\","
+                             /* longer than a word: in the second word, in the tail after two words, nowhere */
+                             "\"01234567,9\",\"0123456789abcdef\\\"\",\"0123456789abcdef\\tx\","
+                             "\"a longer value without anything to quote\"]";
+  const gchar *dialects[] = { "escape-double-char", "escape-backslash", "escape-backslash-with-sequences" };
+
+  for (gsize i = 0; i < G_N_ELEMENTS(dialects); i++)
+    {
+      FilterXObject *csv = _call_with_dialect(filterx_function_format_csv_new,
+                                              filterx_object_from_json(values_json, -1, NULL),
+                                              FILTERX_FUNC_FORMAT_CSV_ARG_NAME_DIALECT, dialects[i]);
+      FilterXObject *parsed = _call_with_dialect(filterx_function_parse_csv_new, csv,
+                                                 FILTERX_FUNC_PARSE_CSV_ARG_NAME_DIALECT, dialects[i]);
+
+      GString *parsed_json = g_string_new(NULL);
+      cr_assert(filterx_object_format_json(parsed, parsed_json));
+      cr_assert(eq(str, parsed_json->str, values_json), "dialect %s", dialects[i]);
+
+      g_string_free(parsed_json, TRUE);
+      filterx_object_unref(parsed);
+    }
+}
 
 static void
 setup(void)

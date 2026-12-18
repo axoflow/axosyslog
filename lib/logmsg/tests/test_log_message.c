@@ -171,6 +171,63 @@ teardown(void)
 
 TestSuite(log_message, .init = setup, .fini = teardown);
 
+static void
+_sdata_append_escaped_bytewise(GString *result, const gchar *sstr, gsize len)
+{
+  for (gsize i = 0; i < len; i++)
+    {
+      if (sstr[i] == '"' || sstr[i] == '\\' || sstr[i] == ']')
+        g_string_append_c(result, '\\');
+      g_string_append_c(result, sstr[i]);
+    }
+}
+
+Test(log_message, test_sdata_append_escaped_matches_a_bytewise_escape)
+{
+  /*
+   * besides plain text, the bytes that can fool a word at a time test: c ^ 0x01 and c ^ 0x80
+   * ('\\' and ']' differ in their lowest bit, so they test each other)
+   */
+  static const guchar others[] = { 'a', ' ', 0x00, '"' ^ 0x01, '"' ^ 0x80, '\\' ^ 0x80, ']' ^ 0x80, 0xff };
+  static const gchar specials[] = { '"', '\\', ']' };
+  gchar buffer[48];
+  guint32 seed = 1;
+  GString *escaped = g_string_new(NULL);
+  GString *expected = g_string_new(NULL);
+
+  for (gint round = 0; round < 500; round++)
+    {
+      guint density = 4 << (round % 4);
+
+      for (gsize i = 0; i < sizeof(buffer); i++)
+        {
+          seed = seed * 1103515245 + 12345;
+          guint r = seed >> 8;
+          buffer[i] = (r % density == 0)
+                      ? specials[(r / density) % G_N_ELEMENTS(specials)]
+                      : (gchar) others[(r / density) % G_N_ELEMENTS(others)];
+        }
+
+      for (gsize start = 0; start < sizeof(guint64); start++)
+        {
+          for (gsize len = 0; start + len <= sizeof(buffer); len++)
+            {
+              g_string_assign(escaped, "prefix");
+              g_string_assign(expected, "prefix");
+              log_msg_sdata_append_escaped(escaped, buffer + start, len);
+              _sdata_append_escaped_bytewise(expected, buffer + start, len);
+
+              gboolean same = escaped->len == expected->len && memcmp(escaped->str, expected->str, escaped->len) == 0;
+              if (!same)
+                cr_assert(same, "round=%d start=%" G_GSIZE_FORMAT " len=%" G_GSIZE_FORMAT, round, start, len);
+            }
+        }
+    }
+
+  g_string_free(expected, TRUE);
+  g_string_free(escaped, TRUE);
+}
+
 Test(log_message, test_log_message_can_be_created_and_freed)
 {
   LogMessage *msg = _construct_log_message();

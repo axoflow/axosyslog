@@ -19,6 +19,7 @@ lib_tests_TESTS		= \
 	lib/tests/test_utf8utils	\
 	lib/tests/test_userdb		\
 	lib/tests/test_str-utils \
+	lib/tests/test_swar \
 	lib/tests/test_atomic_gssize \
 	lib/tests/test_window_size_counter \
 	lib/tests/test_apphook \
@@ -147,6 +148,11 @@ lib_tests_test_utf8utils_LDADD	=	\
 lib_tests_test_str_utils_CFLAGS	=	\
 	$(TEST_CFLAGS)
 lib_tests_test_str_utils_LDADD	=	\
+	$(TEST_LDADD)
+
+lib_tests_test_swar_CFLAGS	=	\
+	$(TEST_CFLAGS)
+lib_tests_test_swar_LDADD	=	\
 	$(TEST_LDADD)
 
 lib_tests_test_atomic_gssize_CFLAGS	=	\

@@ -71,6 +71,7 @@ gunichar g_utf8_get_char_validated_fixed (const gchar *p, gssize max_len);
 #define g_hash_table_steal_extended slng_g_hash_table_steal_extended
 gboolean slng_g_hash_table_steal_extended(GHashTable *hash_table, gconstpointer lookup_key,
                                           gpointer *stolen_key, gpointer *stolen_value);
+#define G_GNUC_NO_INLINE __attribute__((__noinline__))
 #endif
 
 #if !GLIB_CHECK_VERSION(2, 74, 0)

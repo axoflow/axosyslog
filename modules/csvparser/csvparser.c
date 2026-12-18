@@ -287,7 +287,7 @@ csv_parser_process(LogParser *s, LogMessage **pmsg, const LogPathOptions *path_o
             evt_tag_str ("prefix", self->prefix),
             evt_tag_msg_reference(msg));
   CSVScanner scanner;
-  csv_scanner_init(&scanner, &self->options, input);
+  csv_scanner_init(&scanner, &self->options, input, input_len);
   csv_scanner_set_expected_columns(&scanner, self->expected_columns);
 
   gboolean result = TRUE;
