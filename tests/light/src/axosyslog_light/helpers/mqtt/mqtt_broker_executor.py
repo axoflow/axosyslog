@@ -21,6 +21,8 @@
 #
 #############################################################################
 import logging
+import os
+import shutil
 import threading
 import uuid
 from abc import ABC
@@ -28,6 +30,7 @@ from abc import abstractmethod
 from pathlib import Path
 
 import paho.mqtt.client as mqtt
+import psutil
 from axosyslog_light.common.blocking import wait_until_true_custom
 from tenacity import retry
 from tenacity import stop_after_delay
@@ -36,6 +39,25 @@ from tenacity import wait_fixed
 logger = logging.getLogger(__name__)
 
 CONFIG_FILE = "mosquitto.conf"
+
+
+def _debug_mosquitto_environment() -> str:
+    config_path = Path(CONFIG_FILE).absolute()
+    lines = [
+        f"cwd={os.getcwd()}",
+        f"euid={os.geteuid()} egid={os.getegid()} HOME={os.environ.get('HOME')}",
+        f"mosquitto={shutil.which('mosquitto')}",
+        f"config={config_path} exists={config_path.is_file()}",
+    ]
+    if config_path.is_file():
+        lines.append(f"config content={config_path.read_text()!r}")
+    for path in [config_path, *config_path.parents]:
+        try:
+            stat = path.stat()
+            lines.append(f"stat {path}: mode={oct(stat.st_mode)} uid={stat.st_uid} gid={stat.st_gid}")
+        except OSError as e:
+            lines.append(f"stat {path}: {e!r}")
+    return "\n".join(lines)
 
 
 class MqttBrokerExecutor(ABC):
@@ -59,11 +81,35 @@ class MqttBrokerExecutor(ABC):
     def start(self, port: int) -> None:
         self.port = port
         self._write_config()
-        config_path = Path(CONFIG_FILE).absolute()
-        logger.info("Mosquitto config: %s, exists: %s", config_path, config_path.is_file())
+        before_start = _debug_mosquitto_environment()
+        logger.info("DEBUG mosquitto before start:\n%s", before_start)
         self.process = self._start_server()
-        self.wait_for_server_start()
+        after_start = self._debug_broker_process()
+        logger.info("DEBUG mosquitto after start:\n%s", after_start)
+        try:
+            self.wait_for_server_start()
+        except Exception as e:
+            stderr_path = Path("mqtt_broker.stderr")
+            stderr = stderr_path.read_text() if stderr_path.exists() else "<missing>"
+            raise RuntimeError(
+                "DEBUG Mosquitto broker did not start.\n"
+                f"--- before start\n{before_start}\n"
+                f"--- after start\n{after_start}\n"
+                f"--- at failure\n{self._debug_broker_process()}\n"
+                f"--- {stderr_path.absolute()}\n{stderr}",
+            ) from e
         logger.info("Mosquitto broker started with PID: %s on %s", self.process.pid, self.address)
+
+    def _debug_broker_process(self) -> str:
+        if self.process is None:
+            return "process=None (start failed)"
+        try:
+            return (
+                f"pid={self.process.pid} status={self.process.status()} cwd={self.process.cwd()} "
+                f"uids={self.process.uids()} cmdline={self.process.cmdline()}"
+            )
+        except psutil.Error as e:
+            return f"pid={self.process.pid} returncode={self.process.poll()} psutil_error={e!r}"
 
     def _write_config(self) -> None:
         config = "\n".join([

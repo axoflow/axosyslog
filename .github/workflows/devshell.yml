@@ -140,6 +140,28 @@ jobs:
       - name: Python virtualenv for syslog-ng runtime
         run: ${SYSLOG_NG_INSTALL_DIR}/bin/syslog-ng-update-virtualenv -y
 
+      - name: DEBUG mosquitto environment
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e -x
+          id
+          echo "HOME=$HOME PWD=$PWD GITHUB_WORKSPACE=$GITHUB_WORKSPACE"
+          command -v mosquitto
+          mosquitto -h | head -1
+          dpkg -l mosquitto | tail -1
+          getent passwd mosquitto
+          cat /proc/self/attr/current
+          findmnt -T "$GITHUB_WORKSPACE"
+          namei -l "$GITHUB_WORKSPACE/tests/light"
+          for dir in "$GITHUB_WORKSPACE/tests/light/mosquitto-debug" /tmp/mosquitto-debug; do
+            mkdir -p "$dir"
+            printf 'listener 18830 127.0.0.1\nallow_anonymous true\npersistence false\n' > "$dir/mosquitto.conf"
+            ls -la "$dir"
+            (cd "$dir" && mosquitto -c mosquitto.conf --test-config; echo "relative in $dir rc=$?")
+            (cd "$dir" && mosquitto -c "$dir/mosquitto.conf" --test-config; echo "absolute in $dir rc=$?")
+          done
+
       - name: Light (autotools)
         id: light_autotools
         if: matrix.build-tool == 'autotools'
