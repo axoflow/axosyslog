@@ -2191,8 +2191,9 @@ LogMessage *
 kafka_sd_parse_payload(KafkaSourceDriver *self, const gchar *topic, const guchar *payload, gsize length)
 {
   gsize max_length = (gsize) self->options.log_msg_size;
+  gboolean truncated = length > max_length;
 
-  if (G_UNLIKELY(length > max_length))
+  if (G_UNLIKELY(truncated))
     {
       msg_debug("kafka: incoming message larger than log-msg-size(), trimming",
                 evt_tag_int("log_msg_size", self->options.log_msg_size),
@@ -2203,7 +2204,11 @@ kafka_sd_parse_payload(KafkaSourceDriver *self, const gchar *topic, const guchar
       stats_counter_inc(g_hash_table_lookup(self->stats_topic_message_truncated, topic));
       length = max_length;
     }
-  return msg_format_parse(self->options.format_options, payload, length);
+
+  LogMessage *msg = msg_format_parse(self->options.format_options, payload, length);
+  if (G_UNLIKELY(truncated))
+    log_msg_set_tag_by_id(msg, LM_T_MSG_TRUNCATED);
+  return msg;
 }
 
 void
