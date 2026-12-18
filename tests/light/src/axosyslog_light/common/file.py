@@ -29,6 +29,10 @@ from axosyslog_light.common.blocking import wait_until_true_custom
 
 logger = logging.getLogger(__name__)
 
+# The readers go through the available lines without a pause. At the end of the file they poll
+# with this interval, in seconds, so that a worker that waits for output does not use a CPU.
+END_OF_FILE_POLL_FREQ = 0.01
+
 
 def open_file(file_path, mode):
     return open(file_path, mode, errors="backslashreplace")
@@ -104,7 +108,7 @@ class File(object):
             raise Exception("File was not opened before trying to read from it.")
 
         line_segments = []
-        wait_until_true_custom(read_full_line_segmented, (self.__opened_file, line_segments), timeout=timeout, poll_freq=0)
+        wait_until_true_custom(read_full_line_segmented, (self.__opened_file, line_segments), timeout=timeout, poll_freq=END_OF_FILE_POLL_FREQ)
         return "".join(line_segments)
 
     def read(self):
@@ -128,19 +132,21 @@ class File(object):
 
     def wait_for_lines(self, lines, timeout=None):
         def find_lines_in_file(lines_to_find, lines_found, f):
-            line_read = self.read_full_line(timeout=timeout)
-            if not line_read and lines_to_find:
-                return False
-            for line_to_find in lines_to_find:
-                if line_to_find in line_read:
-                    lines_found.append(line_read)
-                    lines_to_find.remove(line_to_find)
-                    break
-            everything_is_found = lines_to_find == []
-            return everything_is_found
+            # Read all the lines that are available. Return False only at the end of the file, so
+            # that the helper sleeps only when there is no new data.
+            while lines_to_find:
+                line_read = self.read_full_line(timeout=timeout)
+                if not line_read:
+                    return False
+                for line_to_find in lines_to_find:
+                    if line_to_find in line_read:
+                        lines_found.append(line_read)
+                        lines_to_find.remove(line_to_find)
+                        break
+            return True
 
         lines_found = []
-        if not wait_until_true_custom(find_lines_in_file, (lines, lines_found, self), timeout=timeout, poll_freq=0):
+        if not wait_until_true_custom(find_lines_in_file, (lines, lines_found, self), timeout=timeout, poll_freq=END_OF_FILE_POLL_FREQ):
             raise Exception("Could not find all lines in {}. Remaining lines to find: {} Lines found: {}".format(self.path, lines, lines_found))
 
         return lines_found
