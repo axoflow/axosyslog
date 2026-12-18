@@ -193,7 +193,7 @@ filterx_expr_deinit_method(FilterXExpr *self, GlobalConfig *cfg)
   if (self->name)
     labels[labels_len++] = stats_cluster_label("name", self->name);
   stats_cluster_single_key_set(&sc_key, buf, labels, labels_len);
-  stats_unregister_counter(&sc_key, SC_TYPE_SINGLE_VALUE, &self->eval_count);
+  stats_unregister_counter_item(&self->eval_count);
   stats_unlock();
 }
 

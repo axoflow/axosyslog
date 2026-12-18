@@ -2387,7 +2387,7 @@ _get_metric(const gchar *name, const gchar *label, const gchar *value)
     /* registering the very same key reaches the counter the Connections share */
     cr_assert(not(zero(ptr, stats_register_counter(STATS_LEVEL1, key, SC_TYPE_SINGLE_VALUE, &counter))));
     result = stats_counter_get(counter);
-    stats_unregister_counter(key, SC_TYPE_SINGLE_VALUE, &counter);
+    stats_unregister_counter_item(&counter);
   }
   stats_unlock();
 

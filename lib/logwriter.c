@@ -1524,9 +1524,9 @@ _unregister_counters(LogWriter *self)
 {
   stats_lock();
   {
-    stats_unregister_counter(self->metrics.output_events_key, SC_TYPE_DROPPED, &self->metrics.dropped_messages);
-    stats_unregister_counter(self->metrics.output_events_key, SC_TYPE_SUPPRESSED, &self->metrics.suppressed_messages);
-    stats_unregister_counter(self->metrics.output_events_key, SC_TYPE_WRITTEN, &self->metrics.written_messages);
+    stats_unregister_counter_item(&self->metrics.dropped_messages);
+    stats_unregister_counter_item(&self->metrics.suppressed_messages);
+    stats_unregister_counter_item(&self->metrics.written_messages);
 
     gchar stats_instance[1024];
     stats_cluster_key_builder_format_legacy_stats_instance(self->metrics.stats_kb, stats_instance,
@@ -1535,17 +1535,17 @@ _unregister_counters(LogWriter *self)
     StatsClusterKey sc_legacy_processed;
     stats_cluster_single_key_legacy_set_with_name(&sc_legacy_processed, self->options->stats_source | SCS_DESTINATION,
                                                   self->stats_id, stats_instance, "processed");
-    stats_unregister_counter(&sc_legacy_processed, SC_TYPE_SINGLE_VALUE, &self->metrics.processed_messages);
+    stats_unregister_counter_item(&self->metrics.processed_messages);
 
     StatsClusterKey sc_key_truncated_count;
     stats_cluster_single_key_legacy_set_with_name(&sc_key_truncated_count, self->options->stats_source | SCS_DESTINATION,
                                                   self->stats_id, stats_instance, "truncated_count");
-    stats_unregister_counter(&sc_key_truncated_count, SC_TYPE_SINGLE_VALUE, &self->metrics.truncated.count);
+    stats_unregister_counter_item(&self->metrics.truncated.count);
 
     StatsClusterKey sc_key_truncated_bytes;
     stats_cluster_single_key_legacy_set_with_name(&sc_key_truncated_bytes, self->options->stats_source | SCS_DESTINATION,
                                                   self->stats_id, stats_instance, "truncated_bytes");
-    stats_unregister_counter(&sc_key_truncated_bytes, SC_TYPE_SINGLE_VALUE, &self->metrics.truncated.bytes);
+    stats_unregister_counter_item(&self->metrics.truncated.bytes);
   }
   stats_unlock();
   _unregister_aggregated_stats(self);

@@ -249,7 +249,7 @@ stats_unregister_self_metrics(void)
 
   stats_lock();
   stats_cluster_single_key_set(&sc_key, METRIC(stats_level), NULL, 0);
-  stats_unregister_counter(&sc_key, SC_TYPE_SINGLE_VALUE, &stats_level);
+  stats_unregister_counter_item(&stats_level);
   stats_unlock();
 }
 

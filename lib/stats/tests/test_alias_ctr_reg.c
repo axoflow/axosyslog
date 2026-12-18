@@ -71,7 +71,7 @@ Test(stats_alias_counter, register_ctr)
     cr_expect(alias_counter->external);
     cr_expect(eq(ptr, &counter->value, alias_counter->value_ref));
     stats_cluster_logpipe_key_legacy_set(&sc_key, SCS_GLOBAL, "test_ctr", NULL);
-    stats_unregister_counter(&sc_key, SC_TYPE_PROCESSED, &counter);
+    stats_unregister_counter_item(&counter);
     cr_expect(eq(sz, stats_counter_get(alias_counter), 11));
     stats_register_counter(0, &sc_key, SC_TYPE_PROCESSED, &counter);
     stats_counter_inc(counter);

@@ -710,8 +710,7 @@ _unregister_counters(LogQueueFifo *self)
     stats_lock();
     if (self->metrics.capacity_sc_key)
       {
-        stats_unregister_counter(self->metrics.capacity_sc_key, SC_TYPE_SINGLE_VALUE,
-                                 &self->metrics.capacity);
+        stats_unregister_counter_item(&self->metrics.capacity);
 
         stats_cluster_key_free(self->metrics.capacity_sc_key);
       }

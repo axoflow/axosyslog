@@ -343,10 +343,8 @@ _unregister_shared_counters(LogQueue *self)
     if (self->metrics.shared.output_events_sc_key)
       {
         log_queue_queued_messages_sub(self, stats_counter_get(self->metrics.owned.queued_messages));
-        stats_unregister_counter(self->metrics.shared.output_events_sc_key, SC_TYPE_QUEUED,
-                                 &self->metrics.shared.queued_messages);
-        stats_unregister_counter(self->metrics.shared.output_events_sc_key, SC_TYPE_DROPPED,
-                                 &self->metrics.shared.dropped_messages);
+        stats_unregister_counter_item(&self->metrics.shared.queued_messages);
+        stats_unregister_counter_item(&self->metrics.shared.dropped_messages);
 
         stats_cluster_key_free(self->metrics.shared.output_events_sc_key);
       }
@@ -354,8 +352,7 @@ _unregister_shared_counters(LogQueue *self)
     if (self->metrics.shared.memory_usage_sc_key)
       {
         log_queue_memory_usage_sub(self, stats_counter_get(self->metrics.owned.memory_usage));
-        stats_unregister_counter(self->metrics.shared.memory_usage_sc_key, SC_TYPE_SINGLE_VALUE,
-                                 &self->metrics.shared.memory_usage);
+        stats_unregister_counter_item(&self->metrics.shared.memory_usage);
 
         stats_cluster_key_free(self->metrics.shared.memory_usage_sc_key);
       }
@@ -372,24 +369,21 @@ _unregister_owned_counters(LogQueue *self)
   {
     if (self->metrics.owned.events_sc_key)
       {
-        stats_unregister_counter(self->metrics.owned.events_sc_key, SC_TYPE_SINGLE_VALUE,
-                                 &self->metrics.owned.queued_messages);
+        stats_unregister_counter_item(&self->metrics.owned.queued_messages);
 
         stats_cluster_key_free(self->metrics.owned.events_sc_key);
       }
 
     if (self->metrics.owned.memory_usage_sc_key)
       {
-        stats_unregister_counter(self->metrics.owned.memory_usage_sc_key, SC_TYPE_SINGLE_VALUE,
-                                 &self->metrics.owned.memory_usage);
+        stats_unregister_counter_item(&self->metrics.owned.memory_usage);
 
         stats_cluster_key_free(self->metrics.owned.memory_usage_sc_key);
       }
 
     if (self->metrics.owned.processed_messages_sc_key)
       {
-        stats_unregister_counter(self->metrics.owned.processed_messages_sc_key, SC_TYPE_SINGLE_VALUE,
-                                 &self->metrics.owned.processed_messages);
+        stats_unregister_counter_item(&self->metrics.owned.processed_messages);
 
         stats_cluster_key_free(self->metrics.owned.processed_messages_sc_key);
       }
