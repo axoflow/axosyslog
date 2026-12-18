@@ -27,7 +27,6 @@ static void
 _counter_group_hist_free(StatsCounterGroup *counter_group)
 {
   g_strfreev(counter_group->counter_names);
-  g_free(counter_group->counters);
 }
 
 static gboolean
@@ -83,8 +82,6 @@ _counter_group_hist_get_type_value(StatsCounterGroup *self, StatsCluster *cluste
 static void
 _counter_group_hist_init(StatsCounterGroupInit *self, StatsCounterGroup *counter_group)
 {
-  counter_group->counters = g_new0(StatsCounterItem, SC_TYPE_HIST_MAX);
-  counter_group->capacity = SC_TYPE_HIST_MAX;
   counter_group->counter_names = g_strdupv(self->counter.names);
   counter_group->get_type_label = _counter_group_hist_get_type_label;
   counter_group->get_type_name_suffix = _counter_group_hist_get_type_name_suffix;
@@ -103,12 +100,8 @@ _counter_group_hist_equals(const StatsCounterGroupInit *self, const StatsCounter
 static void
 _counter_group_hist_clone(StatsCounterGroupInit *dst, const StatsCounterGroupInit *src)
 {
+  *dst = *src;
   dst->counter.names = g_strdupv(src->counter.names);
-
-  dst->init = src->init;
-  dst->equals = src->equals;
-  dst->clone = src->clone;
-  dst->cloned_free = src->cloned_free;
 }
 
 static void
@@ -124,6 +117,7 @@ stats_cluster_hist_key_set(StatsClusterKey *key, const gchar *name, StatsCluster
   stats_cluster_key_set(key, name, labels, labels_len, (StatsCounterGroupInit)
   {
     .counter.names = NULL,
+    .capacity = SC_TYPE_HIST_MAX,
     .init = _counter_group_hist_init,
     .equals = _counter_group_hist_equals,
     .clone = _counter_group_hist_clone,
@@ -138,6 +132,7 @@ stats_cluster_hist_key_add_legacy_alias(StatsClusterKey *key, guint16 component,
   stats_cluster_key_add_legacy_alias(key, component, id, instance, (StatsCounterGroupInit)
   {
     .counter.names = NULL,
+    .capacity = SC_TYPE_HIST_MAX,
     .init = _counter_group_hist_init,
     .equals = _counter_group_hist_equals,
     .clone = _counter_group_hist_clone,

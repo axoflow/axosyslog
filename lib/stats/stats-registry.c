@@ -163,7 +163,6 @@ _register_counter(gint stats_level, const StatsClusterKey *sc_key, gint type,
       if (ctr && ctr->external)
         return sc;
       (*counter)->external = FALSE;
-      (*counter)->type = type;
       _update_counter_name_if_needed(*counter, sc, type);
     }
   else
@@ -201,7 +200,6 @@ _register_external_counter(gint stats_level, const StatsClusterKey *sc_key, gint
       StatsCounterItem *ctr = stats_cluster_track_counter(sc, type);
       ctr->external = TRUE;
       ctr->value_ref = external_counter;
-      ctr->type = type;
       _update_counter_name_if_needed(ctr, sc, type);
     }
 
@@ -275,9 +273,9 @@ stats_register_and_increment_dynamic_counter(gint stats_level, const StatsCluste
     {
       stats_register_associated_counter(handle, SC_TYPE_STAMP, &stamp);
       stats_counter_set(stamp, timestamp);
-      stats_unregister_dynamic_counter(handle, SC_TYPE_STAMP, &stamp);
+      stats_unregister_counter(&stamp);
     }
-  stats_unregister_dynamic_counter(handle, SC_TYPE_PROCESSED, &counter);
+  stats_unregister_counter(&counter);
 }
 
 /**
@@ -303,20 +301,25 @@ stats_register_associated_counter(StatsCluster *sc, gint type, StatsCounterItem 
   _update_counter_name_if_needed(*counter, sc, type);
 }
 
+/**
+ * stats_unregister_counter:
+ * @counter: the counter returned by the registration, set to NULL
+ *
+ * Unregisters a counter registered by stats_register_counter(),
+ * stats_register_dynamic_counter() or stats_register_associated_counter().
+ * The counter knows its cluster, so this needs no key lookup, and works even
+ * if the labels the key was built from changed since the registration.
+ **/
 void
-stats_unregister_counter(const StatsClusterKey *sc_key, gint type,
-                         StatsCounterItem **counter)
+stats_unregister_counter(StatsCounterItem **counter)
 {
-  StatsCluster *sc;
-
   g_assert(stats_locked);
 
   if (*counter == NULL)
     return;
 
-  sc = g_hash_table_lookup(stats_cluster_container.static_clusters, sc_key);
-
-  stats_cluster_untrack_counter(sc, type, counter);
+  StatsCluster *sc = stats_counter_get_cluster(*counter);
+  stats_cluster_untrack_counter(sc, (*counter)->type, counter);
 }
 
 void
@@ -341,15 +344,6 @@ void
 stats_unregister_alias_counter(const StatsClusterKey *sc_key, gint type, StatsCounterItem *aliased_counter)
 {
   stats_unregister_external_counter(sc_key, type, &aliased_counter->value);
-}
-
-void
-stats_unregister_dynamic_counter(StatsCluster *sc, gint type, StatsCounterItem **counter)
-{
-  g_assert(stats_locked);
-  if (!sc)
-    return;
-  stats_cluster_untrack_counter(sc, type, counter);
 }
 
 StatsCluster *

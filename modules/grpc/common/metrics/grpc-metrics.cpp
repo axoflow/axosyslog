@@ -50,7 +50,7 @@ DestDriverMetrics::deinit()
     for (const auto &clusters : grpc_request_clusters)
       {
         StatsCounterItem *counter = stats_cluster_single_get_counter(clusters.second);
-        stats_unregister_counter(&clusters.second->key, SC_TYPE_SINGLE_VALUE, &counter);
+        stats_unregister_counter(&counter);
       }
   }
   stats_unlock();

@@ -491,8 +491,7 @@ _unregister_stats(LogProtoFramedServer *self)
 
   stats_lock();
   {
-    stats_unregister_counter(self->metrics.invalid_frame_header_key, SC_TYPE_SINGLE_VALUE,
-                             &self->metrics.invalid_frame_header_counter);
+    stats_unregister_counter(&self->metrics.invalid_frame_header_counter);
   }
   stats_unlock();
 

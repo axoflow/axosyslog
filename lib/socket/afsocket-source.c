@@ -882,18 +882,11 @@ _register_packet_stats(AFSocketSourceDriver *self, StatsClusterLabel *labels, gs
 }
 
 static void
-_unregister_packet_stats(AFSocketSourceDriver *self, StatsClusterLabel *labels, gsize labels_len)
+_unregister_packet_stats(AFSocketSourceDriver *self)
 {
-  StatsClusterKey sc_key;
-
-  stats_cluster_single_key_set(&sc_key, METRIC(socket_receive_dropped_packets_total), labels, labels_len);
-  stats_unregister_counter(&sc_key, SC_TYPE_SINGLE_VALUE, &self->metrics.socket_dropped_packets);
-
-  stats_cluster_single_key_set(&sc_key, METRIC(socket_receive_buffer_max_bytes), labels, labels_len);
-  stats_unregister_counter(&sc_key, SC_TYPE_SINGLE_VALUE, &self->metrics.socket_receive_buffer_max);
-
-  stats_cluster_single_key_set(&sc_key, METRIC(socket_receive_buffer_used_bytes), labels, labels_len);
-  stats_unregister_counter(&sc_key, SC_TYPE_SINGLE_VALUE, &self->metrics.socket_receive_buffer_used);
+  stats_unregister_counter(&self->metrics.socket_dropped_packets);
+  stats_unregister_counter(&self->metrics.socket_receive_buffer_max);
+  stats_unregister_counter(&self->metrics.socket_receive_buffer_used);
 }
 
 #else
@@ -902,7 +895,7 @@ _unregister_packet_stats(AFSocketSourceDriver *self, StatsClusterLabel *labels, 
 #define _packet_stats_timer_start(s)
 #define _packet_stats_timer_stop(s)
 #define _register_packet_stats(s, l, ll)
-#define _unregister_packet_stats(s, l, ll)
+#define _unregister_packet_stats(s)
 
 #endif
 
@@ -1264,8 +1257,7 @@ _unregister_stream_stats(AFSocketSourceDriver *self, StatsClusterLabel *labels, 
   stats_cluster_single_key_set(&sc_key, METRIC(socket_max_connections), labels, labels_len);
   stats_unregister_external_counter(&sc_key, SC_TYPE_SINGLE_VALUE, &self->max_connections);
 
-  stats_cluster_single_key_set(&sc_key, METRIC(socket_rejected_connections_total), labels, labels_len);
-  stats_unregister_counter(&sc_key, SC_TYPE_SINGLE_VALUE, &self->metrics.rejected_connections);
+  stats_unregister_counter(&self->metrics.rejected_connections);
 }
 
 static void
@@ -1275,9 +1267,9 @@ _register_dgram_stats(AFSocketSourceDriver *self, StatsClusterLabel *labels, gsi
 }
 
 static void
-_unregister_dgram_stats(AFSocketSourceDriver *self, StatsClusterLabel *labels, gsize labels_len)
+_unregister_dgram_stats(AFSocketSourceDriver *self)
 {
-  _unregister_packet_stats(self, labels, labels_len);
+  _unregister_packet_stats(self);
 }
 
 static void
@@ -1320,7 +1312,7 @@ afsocket_sd_unregister_stats(AFSocketSourceDriver *self)
   if (self->transport_mapper->sock_type == SOCK_STREAM)
     _unregister_stream_stats(self, labels, G_N_ELEMENTS(labels));
   else
-    _unregister_dgram_stats(self, labels, G_N_ELEMENTS(labels));
+    _unregister_dgram_stats(self);
   stats_unlock();
 }
 

@@ -115,20 +115,10 @@ stats_syslog_reinit(void)
     {
       /* no need for facility/severity counters, unregister them */
       for (i = 0; i < SEVERITY_MAX; i++)
-        {
-          g_snprintf(name, sizeof(name), "%d", i);
-          stats_cluster_logpipe_key_legacy_set(&sc_key, SCS_SEVERITY | SCS_SOURCE, NULL, name );
-          stats_unregister_counter(&sc_key, SC_TYPE_PROCESSED, &severity_counters[i]);
-        }
+        stats_unregister_counter(&severity_counters[i]);
 
-      for (i = 0; i < FACILITY_MAX - 1; i++)
-        {
-          g_snprintf(name, sizeof(name), "%d", i);
-          stats_cluster_logpipe_key_legacy_set(&sc_key, SCS_FACILITY | SCS_SOURCE, NULL, name );
-          stats_unregister_counter(&sc_key, SC_TYPE_PROCESSED, &facility_counters[i]);
-        }
-      stats_cluster_logpipe_key_legacy_set(&sc_key, SCS_FACILITY | SCS_SOURCE, NULL, "other" );
-      stats_unregister_counter(&sc_key, SC_TYPE_PROCESSED, &facility_counters[FACILITY_MAX - 1]);
+      for (i = 0; i < FACILITY_MAX; i++)
+        stats_unregister_counter(&facility_counters[i]);
     }
   stats_unlock();
 }

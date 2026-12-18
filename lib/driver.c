@@ -205,12 +205,8 @@ static void
 _log_src_driver_unregister_counters(LogSrcDriver *self)
 {
   stats_lock();
-  StatsClusterKey sc_key;
-  stats_cluster_logpipe_key_legacy_set(&sc_key, SCS_SOURCE | SCS_GROUP, self->super.group, NULL );
-  stats_unregister_counter(&sc_key, SC_TYPE_PROCESSED,
-                           &self->super.processed_group_messages);
-  stats_cluster_logpipe_key_legacy_set(&sc_key, SCS_CENTER, NULL, "received" );
-  stats_unregister_counter(&sc_key, SC_TYPE_PROCESSED, &self->received_global_messages);
+  stats_unregister_counter(&self->super.processed_group_messages);
+  stats_unregister_counter(&self->received_global_messages);
   stats_unlock();
 }
 
@@ -358,7 +354,7 @@ _log_dest_driver_unregister_rejected_counter(LogDestDriver *self)
     return;
 
   stats_lock();
-  stats_unregister_counter(self->rejected_messages_key, SC_TYPE_REJECTED, &self->rejected_messages);
+  stats_unregister_counter(&self->rejected_messages);
   stats_unlock();
 
   stats_cluster_key_free(self->rejected_messages_key);
@@ -422,12 +418,8 @@ static void
 _log_dest_driver_unregister_counters(LogDestDriver *self)
 {
   stats_lock();
-  StatsClusterKey sc_key;
-  stats_cluster_logpipe_key_legacy_set(&sc_key, SCS_DESTINATION | SCS_GROUP, self->super.group, NULL );
-  stats_unregister_counter(&sc_key, SC_TYPE_PROCESSED,
-                           &self->super.processed_group_messages);
-  stats_cluster_logpipe_key_legacy_set(&sc_key, SCS_CENTER, NULL, "queued" );
-  stats_unregister_counter(&sc_key, SC_TYPE_PROCESSED, &self->queued_global_messages);
+  stats_unregister_counter(&self->super.processed_group_messages);
+  stats_unregister_counter(&self->queued_global_messages);
   stats_unlock();
 }
 
