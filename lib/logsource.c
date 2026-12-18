@@ -485,9 +485,9 @@ static void
 _unregister_window_stats(LogSource *self)
 {
   stats_lock();
-  stats_unregister_counter_item(&self->metrics.window_available);
-  stats_unregister_counter_item(&self->metrics.window_capacity);
-  stats_unregister_counter_item(&self->metrics.window_full_total);
+  stats_unregister_counter(&self->metrics.window_available);
+  stats_unregister_counter(&self->metrics.window_capacity);
+  stats_unregister_counter(&self->metrics.window_full_total);
   stats_unlock();
 }
 
@@ -544,7 +544,7 @@ _unregister_counters(LogSource *self)
 
   stats_lock();
 
-  stats_unregister_counter_item(&self->metrics.recvd_messages);
+  stats_unregister_counter(&self->metrics.recvd_messages);
 
   StatsClusterKey sc_key;
   gchar stats_instance[1024];
@@ -553,7 +553,7 @@ _unregister_counters(LogSource *self)
 
   stats_cluster_logpipe_key_legacy_set(&sc_key, self->options->stats_source | SCS_SOURCE, self->stats_id,
                                        instance_name);
-  stats_unregister_counter_item(&self->metrics.last_message_seen);
+  stats_unregister_counter(&self->metrics.last_message_seen);
 
   stats_unlock();
 }

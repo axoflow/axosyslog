@@ -146,7 +146,7 @@ static void
 _unregister(StatsAggregator *self)
 {
   stats_lock();
-  stats_unregister_counter_item(&self->output_counter);
+  stats_unregister_counter(&self->output_counter);
   stats_unlock();
 }
 

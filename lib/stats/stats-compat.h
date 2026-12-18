@@ -102,7 +102,7 @@ static inline void
 stats_byte_counter_deinit(StatsByteCounter *self, StatsClusterKey *key)
 {
   stats_lock();
-  stats_unregister_counter_item(&self->counter);
+  stats_unregister_counter(&self->counter);
   stats_unlock();
 }
 

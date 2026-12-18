@@ -396,7 +396,7 @@ _unregister_counters(KafkaSourceDriver *self,
         StatsClusterKey sc_key;
         stats_cluster_single_key_legacy_set_with_name(&sc_key, super_options->stats_source | SCS_SOURCE,
                                                       stats_id, stats_instance, *name_ptr);
-        stats_unregister_counter_item(&counter);
+        stats_unregister_counter(&counter);
       }
 
     stats_cluster_key_builder_pop(kb);

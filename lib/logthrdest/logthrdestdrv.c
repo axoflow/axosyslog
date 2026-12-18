@@ -1029,7 +1029,7 @@ _unregister_worker_stats(LogThreadedDestWorker *self)
 
   stats_lock();
   {
-    stats_unregister_counter_item(&self->metrics.output_unreachable);
+    stats_unregister_counter(&self->metrics.output_unreachable);
   }
   stats_unlock();
 
@@ -1780,13 +1780,13 @@ _unregister_driver_stats(LogThreadedDestDriver *self)
   _unregister_driver_aggregated_stats(self);
   stats_lock();
   {
-    stats_unregister_counter_item(&self->metrics.dropped_messages);
-    stats_unregister_counter_item(&self->metrics.written_messages);
-    stats_unregister_counter_item(&self->metrics.processed_messages);
-    stats_unregister_counter_item(&self->metrics.output_event_retries);
-    stats_unregister_counter_item(&self->metrics.active_partitions);
-    stats_unregister_counter_item(&self->metrics.workers);
-    stats_unregister_counter_item(&self->metrics.batch_timedout);
+    stats_unregister_counter(&self->metrics.dropped_messages);
+    stats_unregister_counter(&self->metrics.written_messages);
+    stats_unregister_counter(&self->metrics.processed_messages);
+    stats_unregister_counter(&self->metrics.output_event_retries);
+    stats_unregister_counter(&self->metrics.active_partitions);
+    stats_unregister_counter(&self->metrics.workers);
+    stats_unregister_counter(&self->metrics.batch_timedout);
   }
   stats_unlock();
 

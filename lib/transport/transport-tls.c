@@ -245,7 +245,7 @@ _inc_tls_handshake_error_counter(LogTransportTLS *self)
   {
     stats_register_dynamic_counter(STATS_LEVEL1, key, SC_TYPE_SINGLE_VALUE, &counter);
     stats_counter_inc(counter);
-    stats_unregister_counter_item(&counter);
+    stats_unregister_counter(&counter);
   }
   stats_unlock();
 

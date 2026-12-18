@@ -55,7 +55,7 @@ _unregister(StatsCounterItem **counter)
 {
   stats_lock();
   {
-    stats_unregister_counter_item(counter);
+    stats_unregister_counter(counter);
   }
   stats_unlock();
   cr_assert(zero(ptr, *counter));
@@ -92,27 +92,6 @@ Test(stats_counter_item, unregister_is_null_safe)
   StatsCounterItem *counter = NULL;
 
   _unregister(&counter);
-}
-
-Test(stats_counter_item, unregister_works_after_the_labels_of_the_key_changed)
-{
-  StatsClusterKey sc_key;
-  StatsClusterLabel label;
-  gchar value[] = "before";
-  _set_single_key(&sc_key, &label, value);
-
-  StatsCounterItem *counter = _register(&sc_key);
-
-  _set_single_key(&sc_key, &label, "after");
-  stats_lock();
-  {
-    stats_unregister_counter(&sc_key, SC_TYPE_SINGLE_VALUE, &counter);
-  }
-  stats_unlock();
-  cr_assert(zero(ptr, counter));
-
-  _set_single_key(&sc_key, &label, "before");
-  cr_assert(_remove_cluster(&sc_key));
 }
 
 Test(stats_counter_item, the_cluster_is_kept_until_its_last_user_unregisters)

@@ -130,7 +130,7 @@ DestDriverMetrics::deinit()
   for (const auto &cluster : request_clusters)
     {
       StatsCounterItem *counter = stats_cluster_single_get_counter(cluster.second);
-      stats_unregister_counter_item(&counter);
+      stats_unregister_counter(&counter);
     }
   stats_unlock();
   request_clusters.clear();
