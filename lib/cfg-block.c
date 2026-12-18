@@ -170,18 +170,17 @@ cfg_block_generate(CfgBlockGenerator *s, GlobalConfig *cfg, gpointer args, GStri
   GError *error = NULL;
   gchar buf[256];
   CfgArgs *cfgargs = (CfgArgs *)args;
+  gchar *varargs = NULL;
 
   if (!_validate_args(cfgargs, self->arg_defs, reference))
     return FALSE;
 
   if (cfg_args_is_accepting_varargs(self->arg_defs))
-    {
-      gchar *formatted_varargs = cfg_args_format_varargs(cfgargs, self->arg_defs);
-      cfg_args_set(cfgargs, "__VARARGS__", formatted_varargs);
-      g_free(formatted_varargs);
-    }
+    varargs = cfg_args_format_varargs(cfgargs, self->arg_defs);
 
-  value = cfg_lexer_subst_args_in_input(cfg->globals, self->arg_defs, cfgargs, self->content, -1, &length, &error);
+  value = cfg_lexer_subst_args_in_input(cfg->globals, self->arg_defs, cfgargs, varargs, self->content, -1, &length,
+                                        &error);
+  g_free(varargs);
   if (!value)
     {
       msg_warning("Syntax error while resolving backtick references in block",

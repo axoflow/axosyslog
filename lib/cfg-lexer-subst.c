@@ -43,6 +43,7 @@ struct _CfgLexerSubst
   CfgArgs *globals;
   CfgArgs *defs;
   CfgArgs *args;
+  gchar *varargs;
   CfgLexerStringTrackState string_state;
   GString *result_buffer;
 };
@@ -168,6 +169,43 @@ _encode_as_qstring(CfgLexerSubst *self, const gchar *value, GError **error)
 }
 
 static gboolean
+_encode_in_context(CfgLexerSubst *self, const gchar *string_literal, GError **error)
+{
+  switch (self->string_state)
+    {
+    case CLS_WITHIN_STRING:
+      return _encode_as_string(self, string_literal, error);
+    case CLS_WITHIN_QSTRING:
+      return _encode_as_qstring(self, string_literal, error);
+    default:
+      g_assert_not_reached();
+      break;
+    }
+  return FALSE;
+}
+
+static gboolean
+_is_varargs_reference(CfgLexerSubst *self, const gchar *name)
+{
+  return self->varargs && strcmp(name, "__VARARGS__") == 0;
+}
+
+/* varargs is a list of options, never a single string literal, so within a
+ * string it is encoded as a whole instead of being unquoted first */
+static gboolean
+_append_varargs(CfgLexerSubst *self, GError **error)
+{
+  g_return_val_if_fail(error == NULL || (*error) == NULL, FALSE);
+
+  if (self->string_state == CLS_NOT_STRING)
+    {
+      g_string_append(self->result_buffer, self->varargs);
+      return TRUE;
+    }
+  return _encode_in_context(self, self->varargs, error);
+}
+
+static gboolean
 _append_value(CfgLexerSubst *self, const gchar *value, GError **error)
 {
   g_return_val_if_fail(error == NULL || (*error) == NULL, FALSE);
@@ -184,18 +222,7 @@ _append_value(CfgLexerSubst *self, const gchar *value, GError **error)
       string_literal = _extract_string_literal(value);
       if (string_literal)
         {
-          switch (self->string_state)
-            {
-            case CLS_WITHIN_STRING:
-              result = _encode_as_string(self, string_literal, error);
-              break;
-            case CLS_WITHIN_QSTRING:
-              result = _encode_as_qstring(self, string_literal, error);
-              break;
-            default:
-              g_assert_not_reached();
-              break;
-            }
+          result = _encode_in_context(self, string_literal, error);
           g_free(string_literal);
         }
       else
@@ -247,13 +274,21 @@ cfg_lexer_subst_invoke(CfgLexerSubst *self, const gchar *input, gssize input_len
             }
           else
             {
-              const gchar *value;
               gchar *name;
+              gboolean success;
 
               name = g_strndup(ref_start, p - ref_start);
-              value = _lookup_value(self, name);
+              if (_is_varargs_reference(self, name))
+                {
+                  success = _append_varargs(self, error);
+                }
+              else
+                {
+                  const gchar *value = _lookup_value(self, name);
+                  success = _append_value(self, value ? : "", error);
+                }
               g_free(name);
-              if (!_append_value(self, value ? : "", error))
+              if (!success)
                 goto error;
             }
         }
@@ -278,14 +313,17 @@ error:
 
 }
 
+/* varargs: the formatted unknown arguments of a block that accepts them
+ * (substituted for `__VARARGS__`), or NULL if the block doesn't */
 CfgLexerSubst *
-cfg_lexer_subst_new(CfgArgs *globals, CfgArgs *defs, CfgArgs *args)
+cfg_lexer_subst_new(CfgArgs *globals, CfgArgs *defs, CfgArgs *args, const gchar *varargs)
 {
   CfgLexerSubst *self = g_new0(CfgLexerSubst, 1);
 
   self->globals = globals;
   self->defs = defs;
   self->args = args;
+  self->varargs = g_strdup(varargs);
   return self;
 }
 
@@ -295,14 +333,15 @@ cfg_lexer_subst_free(CfgLexerSubst *self)
   cfg_args_unref(self->globals);
   cfg_args_unref(self->defs);
   cfg_args_unref(self->args);
+  g_free(self->varargs);
   g_free(self);
 }
 
 gchar *
-cfg_lexer_subst_args_in_input(CfgArgs *globals, CfgArgs *defs, CfgArgs *args, const gchar *input, gssize input_length,
-                              gsize *output_length, GError **error)
+cfg_lexer_subst_args_in_input(CfgArgs *globals, CfgArgs *defs, CfgArgs *args, const gchar *varargs,
+                              const gchar *input, gssize input_length, gsize *output_length, GError **error)
 {
-  CfgLexerSubst *subst = cfg_lexer_subst_new(cfg_args_ref(globals), cfg_args_ref(defs), cfg_args_ref(args));
+  CfgLexerSubst *subst = cfg_lexer_subst_new(cfg_args_ref(globals), cfg_args_ref(defs), cfg_args_ref(args), varargs);
   gchar *result;
 
   result = cfg_lexer_subst_invoke(subst, input, input_length, output_length, error);

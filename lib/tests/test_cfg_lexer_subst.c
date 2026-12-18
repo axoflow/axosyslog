@@ -67,11 +67,18 @@ construct_cfg_args_for_globals(void)
 }
 
 static CfgLexerSubst *
-construct_object_with_values(const gchar *additional_values[])
+construct_object_with_values_and_varargs(const gchar *additional_values[], const gchar *varargs)
 {
   return cfg_lexer_subst_new(construct_cfg_args_for_globals(),
                              construct_cfg_args_for_defaults(),
-                             construct_cfg_args_for_args(additional_values));
+                             construct_cfg_args_for_args(additional_values),
+                             varargs);
+}
+
+static CfgLexerSubst *
+construct_object_with_values(const gchar *additional_values[])
+{
+  return construct_object_with_values_and_varargs(additional_values, NULL);
 }
 
 static CfgLexerSubst *
@@ -291,6 +298,45 @@ Test(cfg_lexer_subst, test_tracking_string_state)
   assert_invoke_result(subst, "\"hello\\n\" `quoted_escaped_newline`", "\"hello\\n\" \"\\n\"");
   assert_invoke_result(subst, "\"hello\\n\\n\" `quoted_escaped_newline`", "\"hello\\n\\n\" \"\\n\"");
   assert_invoke_result(subst, "\"hello\\n\\n \" `quoted_escaped_newline`", "\"hello\\n\\n \" \"\\n\"");
+  cfg_lexer_subst_free(subst);
+}
+
+Test(cfg_lexer_subst, test_varargs_are_inserted_verbatim_outside_strings)
+{
+  CfgLexerSubst *subst = construct_object_with_values_and_varargs(NULL, "foo(\"\") bar(baz) ");
+
+  assert_invoke_result(subst, "x(`__VARARGS__`)", "x(foo(\"\") bar(baz) )");
+  cfg_lexer_subst_free(subst);
+}
+
+Test(cfg_lexer_subst, test_varargs_are_encoded_within_strings)
+{
+  CfgLexerSubst *subst = construct_object_with_values_and_varargs(NULL, "foo(\"a\\\"b\") bar(baz) ");
+
+  assert_invoke_result(subst, "x(\"`__VARARGS__`\")", "x(\"foo(\\\"a\\\\\\\"b\\\") bar(baz) \")");
+  assert_invoke_result(subst, "x('`__VARARGS__`')", "x('foo(\"a\\\"b\") bar(baz) ')");
+  cfg_lexer_subst_free(subst);
+}
+
+Test(cfg_lexer_subst, test_varargs_with_apostrophe_cause_an_error_when_encoding_in_qstring)
+{
+  CfgLexerSubst *subst = construct_object_with_values_and_varargs(NULL, "foo('a') ");
+
+  assert_invoke_result(subst, "x(\"`__VARARGS__`\")", "x(\"foo('a') \")");
+  assert_invoke_failure(subst, "x('`__VARARGS__`')", "cannot represent apostrophes within apostroph-enclosed string");
+  cfg_lexer_subst_free(subst);
+}
+
+Test(cfg_lexer_subst, test_varargs_reference_without_varargs_is_looked_up_as_a_value)
+{
+  const gchar *additional_values[] =
+  {
+    "__VARARGS__", "from_args",
+    NULL, NULL
+  };
+  CfgLexerSubst *subst = construct_object_with_values(additional_values);
+
+  assert_invoke_result(subst, "x(`__VARARGS__`)", "x(from_args)");
   cfg_lexer_subst_free(subst);
 }
 
