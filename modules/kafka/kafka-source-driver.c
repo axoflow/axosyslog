@@ -199,14 +199,12 @@ _validate_topic_name(gpointer item, GError **error)
   return FALSE;
 }
 
+/* group_id is not a label: the generated one is built from the id of the driver,
+ * which changes whenever the driver moves in the configuration */
 static void
 _format_stats_key(LogThreadedSourceDriver *d, StatsClusterKeyBuilder *kb)
 {
-  KafkaSourceDriver *self = (KafkaSourceDriver *)d;
-
   stats_cluster_key_builder_add_legacy_label(kb, stats_cluster_label("driver", "kafka"));
-  if (self->group_id)
-    stats_cluster_key_builder_add_legacy_label(kb, stats_cluster_label("group_id", self->group_id));
 }
 
 static const gchar *
