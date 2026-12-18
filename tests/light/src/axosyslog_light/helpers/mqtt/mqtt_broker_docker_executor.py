@@ -22,14 +22,12 @@
 #############################################################################
 import logging
 import os
-from pathlib import Path
 from subprocess import DEVNULL
 from subprocess import Popen
 
 from axosyslog_light.common.blocking import wait_until_true
 from axosyslog_light.common.docker_operations import ensure_image_exists
 from axosyslog_light.executors.process_executor import ProcessExecutor
-from axosyslog_light.helpers.mqtt.mqtt_broker_executor import CONFIG_FILE
 from axosyslog_light.helpers.mqtt.mqtt_broker_executor import MqttBrokerExecutor
 
 logger = logging.getLogger(__name__)
@@ -47,16 +45,13 @@ class MqttBrokerDockerExecutor(MqttBrokerExecutor):
         ensure_image_exists(self.__image)
         Popen(["docker", "rm", "-f", self.__container_name], stdout=DEVNULL, stderr=DEVNULL).wait()
 
-        cwd = Path.cwd().absolute()
         command = ["docker", "run", "--rm", "-i"]
         command += ["--entrypoint", "mosquitto"]
         command += ["--name", self.__container_name]
-        command += ["--workdir", str(cwd)]
         command += ["--user", f"{os.getuid()}:{os.getgid()}"]
         command += ["--network", "host"]
-        command += ["-v", f"{cwd}:{cwd}"]
         command += [self.__image]
-        command += ["-c", CONFIG_FILE]
+        command += ["-p", str(self.port)]
 
         return ProcessExecutor().start(command, "mqtt_broker.stdout", "mqtt_broker.stderr")
 

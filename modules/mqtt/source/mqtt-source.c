@@ -305,6 +305,11 @@ mqtt_sd_new(GlobalConfig *cfg)
   log_threaded_fetcher_driver_init_instance(&self->super, cfg);
   log_threaded_source_driver_set_transport_name(&self->super.super, "mqtt");
 
+  /* _fetch() already blocks in MQTTClient_receive() for RECEIVE_TIMEOUT,
+   * so poll again right away instead of waiting time-reopen() seconds, which
+   * would delay every message that arrives in that window. */
+  log_threaded_fetcher_driver_set_fetch_no_data_delay(&self->super.super.super.super, 0);
+
   self->log_msg_size = -1;
   handle_mqtt_topic = log_msg_get_value_handle("MQTT_TOPIC");
 

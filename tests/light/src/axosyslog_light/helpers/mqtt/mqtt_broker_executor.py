@@ -25,7 +25,6 @@ import threading
 import uuid
 from abc import ABC
 from abc import abstractmethod
-from pathlib import Path
 
 import paho.mqtt.client as mqtt
 from axosyslog_light.common.blocking import wait_until_true_custom
@@ -35,16 +34,17 @@ from tenacity import wait_fixed
 
 logger = logging.getLogger(__name__)
 
-CONFIG_FILE = "mosquitto.conf"
-
 
 class MqttBrokerExecutor(ABC):
     """A real Mosquitto broker for mqtt() light tests.
 
-    The broker listens on an allocated localhost port with anonymous
-    access allowed, so parallel testcases do not collide and no
-    credentials are needed.  Publishing and subscribing from the tests
-    goes through paho-mqtt.
+    The broker listens on an allocated localhost port, so parallel
+    testcases do not collide.  It is started without a config file, in
+    mosquitto's local only mode (loopback listeners, anonymous access, no
+    persistence): Ubuntu's AppArmor profile for /usr/sbin/mosquitto only
+    lets it read configs under /etc/mosquitto/, and it applies in
+    privileged containers, like the CI one.  Publishing and subscribing
+    from the tests goes through paho-mqtt.
     """
 
     def __init__(self) -> None:
@@ -58,19 +58,9 @@ class MqttBrokerExecutor(ABC):
 
     def start(self, port: int) -> None:
         self.port = port
-        self._write_config()
         self.process = self._start_server()
         self.wait_for_server_start()
         logger.info("Mosquitto broker started with PID: %s on %s", self.process.pid, self.address)
-
-    def _write_config(self) -> None:
-        config = "\n".join([
-            f"listener {self.port} {self.hostname}",
-            "allow_anonymous true",
-            "persistence false",
-            "",
-        ])
-        Path(CONFIG_FILE).write_text(config, encoding="utf-8")
 
     @retry(wait=wait_fixed(0.1), reraise=True, stop=stop_after_delay(10))
     def wait_for_server_start(self) -> None:
@@ -171,3 +161,10 @@ class MqttSubscription:
     def close(self) -> None:
         self._client.loop_stop()
         self._client.disconnect()
+        # The callbacks close over self, a reference cycle that keeps the
+        # client alive until the next garbage collection. paho closes its
+        # internal socket pair only when the client is freed, and the next
+        # testcase's setup fails on that open socket, so break the cycle.
+        self._client.on_connect = None
+        self._client.on_subscribe = None
+        self._client.on_message = None
