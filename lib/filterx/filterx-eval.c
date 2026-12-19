@@ -86,9 +86,9 @@ _push_new_error(FilterXEvalContext *context)
       return NULL;
     }
 
-  context->error_count++;
-
-  return &context->errors[context->error_count - 1];
+  FilterXError *error = &context->errors[context->error_count++];
+  memset(error, 0, sizeof(*error));
+  return error;
 }
 
 static void
@@ -168,7 +168,7 @@ filterx_eval_push_error_info_printf(const gchar *message, const gchar *fmt, ...)
 }
 
 static void
-_clear_errors(FilterXEvalContext *context)
+_clear_pushed_errors(FilterXEvalContext *context)
 {
   for (gint i = 0; i < context->error_count; i++)
     {
@@ -176,6 +176,21 @@ _clear_errors(FilterXEvalContext *context)
     }
 
   context->error_count = 0;
+}
+
+static inline void
+_clear_errors(FilterXEvalContext *context)
+{
+  if (G_LIKELY(context->error_count == 0))
+    return;
+
+  _clear_pushed_errors(context);
+}
+
+static inline void
+_zero_context(FilterXEvalContext *context)
+{
+  memset(context, 0, G_STRUCT_OFFSET(FilterXEvalContext, errors));
 }
 
 void
@@ -415,7 +430,7 @@ filterx_eval_begin_context(FilterXEvalContext *context,
 {
   filterx_scope_set_message(scope, msg);
 
-  memset(context, 0, sizeof(*context));
+  _zero_context(context);
   context->msg = msg;
   context->scope = scope;
 
@@ -497,7 +512,7 @@ filterx_eval_make_message_writable(FilterXEvalContext *context)
 void
 filterx_eval_begin_restricted_context(FilterXEvalContext *context, FilterXEnvironment *env)
 {
-  memset(context, 0, sizeof(*context));
+  _zero_context(context);
   context->weak_refs = env->weak_refs;
   context->eval_control_modifier = FXC_UNSET;
   context->previous_context = filterx_eval_get_context();

@@ -31,7 +31,7 @@
 #include "filterx/filterx-stashed-object.h"
 #include "template/eval.h"
 
-#define FILTERX_CONTEXT_ERROR_STACK_SIZE (32)
+#define FILTERX_CONTEXT_ERROR_STACK_SIZE (4)
 #define FILTERX_EVAL_ERROR_IDX_FMT_SIZE (8)
 
 typedef enum _FilterXEvalResult
@@ -68,7 +68,6 @@ struct _FilterXEvalContext
   LogMessage *msg;
   const LogPathOptions *path_options;
   FilterXScope *scope;
-  FilterXError errors[FILTERX_CONTEXT_ERROR_STACK_SIZE];
   gint error_count;
   FilterXObject *current_frame_meta;
   /* a root evaluation adds to the array of its thread, from
@@ -93,6 +92,11 @@ struct _FilterXEvalContext
   GArray *failure_info;
   gint weak_refs_offset;
   FilterXEnvironment *env;
+
+  /* NOTE: this must be the last member: filterx_eval_begin_context() only
+   * zeroes the members before it, a slot is initialized when an error is
+   * pushed into it */
+  FilterXError errors[FILTERX_CONTEXT_ERROR_STACK_SIZE];
 };
 
 FilterXEvalContext *filterx_eval_get_context(void);
