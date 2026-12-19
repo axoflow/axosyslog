@@ -22,6 +22,7 @@
  */
 
 #include "logmpx.h"
+#include "filterx/filterx-scope-stats.h"
 
 
 void
@@ -73,6 +74,21 @@ _rest_of_path_is_empty(LogMultiplexer *self)
   return TRUE;
 }
 
+/* The last branch we deliver to, if nothing runs after it that needs the
+ * filterx state of our fork: no fallback branch may follow it, it does not
+ * fail over to anything and the rest of the path is empty.  That branch
+ * does not have to keep the state, so the fork ends right before it, and
+ * the branch moves the variables instead of copying them. */
+static gint
+_find_last_arc(LogMultiplexer *self)
+{
+  if (self->fallback_exists || (self->super.flags & PIF_DESTINATION_FAILOVER))
+    return -1;
+  if (self->super.pipe_next && !self->rest_of_path_is_empty)
+    return -1;
+  return (gint) self->next_hops->len - 1;
+}
+
 static gboolean
 log_multiplexer_init(LogPipe *s)
 {
@@ -96,6 +112,7 @@ log_multiplexer_init(LogPipe *s)
     }
   self->failover_fallback = _find_failover_fallback(self);
   self->rest_of_path_is_empty = _rest_of_path_is_empty(self);
+  self->last_arc = _find_last_arc(self);
   return TRUE;
 }
 
@@ -135,6 +152,14 @@ log_multiplexer_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_op
        * data we still need */
 
       filterx_eval_begin_fork(&fork, path_options->filterx_context, &msg, path_options);
+      if (fork.scope)
+        {
+          FXSS_INC(forks_begun);
+#if FILTERX_SCOPE_STATS
+          fork.scope->fork_owner = self;
+          filterx_scope_stats_fork(self);
+#endif
+        }
       log_msg_write_protect(msg);
     }
   for (fallback = 0; (fallback == 0) || (fallback == 1 && self->fallback_exists && !delivered); fallback++)
@@ -172,6 +197,10 @@ log_multiplexer_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_op
 
           /* a final branch reaching the end of the junction ends the fork */
           local_path_options.filterx_fork = (next_hop->flags & PIF_BRANCH_FINAL) ? &fork : NULL;
+
+          /* nothing needs the state of the fork after the last branch */
+          if (i == self->last_arc)
+            filterx_eval_end_fork(&fork);
 
           matched = TRUE;
           log_msg_add_ack(msg, &local_path_options);
@@ -290,6 +319,107 @@ log_multiplexer_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_op
       log_pipe_forward_msg(s, msg, path_options);
     }
 }
+
+#if FILTERX_SCOPE_STATS
+#include "cfg-tree.h"
+#include <stdio.h>
+
+typedef struct
+{
+  gchar *desc;
+  guint64 forks, copies;
+} MpxForkStats;
+
+static gchar *
+_describe_mpx(LogMultiplexer *m)
+{
+  if (!m)
+    return g_strdup("(unknown owner)");
+  gchar loc[256] = "?";
+  if (m->super.expr_node)
+    log_expr_node_format_location(m->super.expr_node, loc, sizeof(loc));
+  GString *d = g_string_new("hops=");
+  for (guint h = 0; h < m->next_hops->len; h++)
+    {
+      LogPipe *hop = g_ptr_array_index(m->next_hops, h);
+      g_string_append_printf(d, "%s%s%s", h ? "," : "",
+                             (hop->flags & PIF_BRANCH_FINAL) ? "F" : "-",
+                             (hop->flags & PIF_BRANCH_FALLBACK) ? "B" : "");
+    }
+  g_string_append_printf(d, " pipe_next=%s rest_empty=%d last_arc=%d loc=%s",
+                         m->super.pipe_next ? "yes" : "no", m->rest_of_path_is_empty, m->last_arc, loc);
+  return g_string_free(d, FALSE);
+}
+
+static GHashTable *mpx_fork_stats;
+static GMutex mpx_fork_stats_lock;
+
+static MpxForkStats *
+_mpx_fork_stats(gpointer mpx)
+{
+  if (!mpx_fork_stats)
+    mpx_fork_stats = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
+  MpxForkStats *st = g_hash_table_lookup(mpx_fork_stats, mpx);
+  if (!st)
+    {
+      st = g_new0(MpxForkStats, 1);
+      st->desc = _describe_mpx(mpx);
+      g_hash_table_insert(mpx_fork_stats, mpx, st);
+    }
+  return st;
+}
+
+static gint
+_cmp_copies(gconstpointer a, gconstpointer b)
+{
+  const MpxForkStats *x = *(MpxForkStats **) a, *y = *(MpxForkStats **) b;
+  if (x->copies != y->copies)
+    return x->copies < y->copies ? 1 : -1;
+  return x->forks < y->forks ? 1 : (x->forks > y->forks ? -1 : 0);
+}
+
+static void
+_mpx_fork_stats_dump(void)
+{
+  if (!mpx_fork_stats)
+    return;
+  GPtrArray *all = g_ptr_array_new();
+  GHashTableIter it;
+  gpointer k, v;
+  g_hash_table_iter_init(&it, mpx_fork_stats);
+  while (g_hash_table_iter_next(&it, &k, &v))
+    g_ptr_array_add(all, v);
+  g_ptr_array_sort(all, _cmp_copies);
+  for (guint i = 0; i < all->len && i < 40; i++)
+    {
+      MpxForkStats *st = g_ptr_array_index(all, i);
+      fprintf(stderr, "FXSS mpx copies=%" G_GUINT64_FORMAT " forks=%" G_GUINT64_FORMAT " %s\n", st->copies, st->forks, st->desc);
+    }
+  g_ptr_array_free(all, TRUE);
+}
+
+void
+filterx_scope_stats_fork(gpointer mpx)
+{
+  static gsize registered;
+  if (g_once_init_enter(&registered))
+    {
+      atexit(_mpx_fork_stats_dump);
+      g_once_init_leave(&registered, 1);
+    }
+  g_mutex_lock(&mpx_fork_stats_lock);
+  _mpx_fork_stats(mpx)->forks++;
+  g_mutex_unlock(&mpx_fork_stats_lock);
+}
+
+void
+filterx_scope_stats_fork_copy(gpointer mpx)
+{
+  g_mutex_lock(&mpx_fork_stats_lock);
+  _mpx_fork_stats(mpx)->copies++;
+  g_mutex_unlock(&mpx_fork_stats_lock);
+}
+#endif
 
 static void
 log_multiplexer_free(LogPipe *s)

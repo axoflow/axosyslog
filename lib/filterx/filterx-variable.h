@@ -62,11 +62,15 @@ typedef struct _FilterXVariable
    *
    * variable_type -- one of the FilterXVariableType enum
    *
+   * borrowed -- the value is owned by the same variable of a parent scope,
+   *             we hold no reference to it, see FX_VAR_PULL_BORROW
+   *
    * We are storing these in bitfields to keep FilterXVariable within 16
    * bytes.
    */
   guint16 assigned:1,
-          variable_type:2;
+          variable_type:2,
+          borrowed:1;
   FilterXGenCounter generation;
   FilterXObject *value;
 } FilterXVariable;
@@ -81,7 +85,8 @@ void filterx_variable_init_instance(FilterXVariable *v,
 static inline void
 filterx_variable_clear(FilterXVariable *v)
 {
-  filterx_object_unref(v->value);
+  if (!v->borrowed)
+    filterx_object_unref(v->value);
 }
 
 static inline gboolean
@@ -125,7 +130,11 @@ static inline void
 filterx_variable_set_value(FilterXVariable *v, FilterXObject **new_value, gboolean assignment,
                            FilterXGenCounter generation)
 {
-  filterx_object_unref(v->value);
+  /* a borrowed value belongs to the parent scope, the variable owns the new one */
+  if (v->borrowed)
+    v->borrowed = FALSE;
+  else
+    filterx_object_unref(v->value);
   if (new_value)
     {
       v->value = filterx_object_cow_store(new_value);
