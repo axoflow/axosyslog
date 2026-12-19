@@ -182,14 +182,20 @@ LogMessage *filterx_eval_make_message_writable(FilterXEvalContext *context);
  * (usually on the stack) that the frame initializes.  The frame has to be
  * closed by filterx_eval_commit_atomic(), which makes its changes visible
  * as if they were made without a frame, or by filterx_eval_discard_atomic(),
- * which drops its changes, including those made to the message, and the
- * errors pushed since the frame was opened.  Frames nest.
+ * which drops its changes, including those made to the message, and if
+ * @drop_errors is set, the errors pushed since the frame was opened.
+ * Frames nest.
+ *
+ * With a NULL @layout the frame evaluates a part of the current block,
+ * otherwise another block (a named body) compiled with @layout, see
+ * filterx_scope_begin_frame().
  */
-gsize filterx_eval_get_atomic_frame_size(FilterXEvalContext *context);
+gsize filterx_eval_get_atomic_frame_size(FilterXEvalContext *context, FilterXScopeVariableLayout *layout);
 void filterx_eval_begin_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame,
+                               FilterXScopeVariableLayout *layout,
                                FilterXScope *scope_storage, gsize scope_storage_size);
 void filterx_eval_commit_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame);
-void filterx_eval_discard_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame);
+void filterx_eval_discard_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame, gboolean drop_errors);
 void filterx_eval_begin_restricted_context(FilterXEvalContext *context, FilterXEnvironment *env);
 void filterx_eval_end_restricted_context(FilterXEvalContext *context);
 
