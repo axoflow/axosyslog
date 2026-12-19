@@ -222,6 +222,15 @@ filterx_allocator_shrink_for_debug_purposes(FilterXAllocator *allocator, FilterX
 }
 #endif
 
+/* drop a saved position without releasing what was allocated since, see
+ * filterx_eval_end_context().  The same ordering applies as for restoring. */
+void
+filterx_allocator_discard_position(FilterXAllocator *allocator, FilterXAllocatorPosition *pos)
+{
+  g_assert(allocator->position_index == pos->position_index + 1);
+  allocator->position_index--;
+}
+
 /* restore the allocator position to the previous one.  This can only be
  * restored in the same order */
 void
