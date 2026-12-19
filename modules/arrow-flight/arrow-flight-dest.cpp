@@ -72,6 +72,18 @@ DestinationDriver::init()
       return false;
     }
 
+  std::string full_url = (this->url.find("://") == std::string::npos) ? "grpc://" + this->url : this->url;
+  auto location_result = arrow::flight::Location::Parse(full_url);
+  if (!location_result.ok())
+    {
+      msg_error("arrow-flight: Failed to parse URL",
+                evt_tag_str("url", full_url.c_str()),
+                evt_tag_str("error", location_result.status().ToString().c_str()),
+                log_pipe_location_tag(&this->super->super.super.super.super));
+      return false;
+    }
+  this->location = *location_result;
+
   std::vector<std::shared_ptr<arrow::Field>> fields;
   for (const auto &f : this->schema_fields)
     fields.push_back(arrow::field(f.name, f.type));

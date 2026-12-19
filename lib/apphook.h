@@ -45,7 +45,8 @@ enum
   AH_CONFIG_PRE_INIT,      /* configuration init() is to be called */
   AH_CONFIG_POST_INIT,     /* configuration init() has been called */
   AH_CONFIG_STOPPED,       /* configuration is deinitialized, threads have stopped */
-  AH_CONFIG_CHANGED,       /* configuration changed, threads are running again */
+  AH_CONFIG_CHANGED,       /* configuration changed, threaded workers are started right after */
+  AH_CONFIG_STARTED,       /* configuration changed, threaded workers are running */
   AH_REOPEN_FILES,         /* reopen files signal from syslog-ng-ctl */
 };
 
@@ -68,6 +69,7 @@ void app_config_pre_init(void);
 void app_config_post_init(void);
 void app_config_stopped(void);
 void app_config_changed(void);
+void app_config_started(void);
 void app_reopen_files(void);
 
 typedef void (*ApplicationHookFunc)(gint type, gpointer user_data);

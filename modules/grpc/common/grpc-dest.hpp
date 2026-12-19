@@ -219,6 +219,7 @@ public:
   GrpcDestDriver *super;
   DestDriverMetrics metrics;
   syslogng::grpc::ClientCredentialsBuilder credentials_builder;
+  std::shared_ptr<::grpc::ChannelCredentials> credentials;
 
 protected:
   friend class DestWorker;
