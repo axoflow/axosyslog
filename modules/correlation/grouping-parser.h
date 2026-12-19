@@ -94,6 +94,7 @@ gboolean grouping_parser_init_method(LogPipe *s);
 gboolean grouping_parser_deinit_method(LogPipe *s);
 
 void grouping_parser_free_method(LogPipe *s);
+const gchar *grouping_parser_format_persist_name(GroupingParser *self, const gchar *kind);
 void grouping_parser_init_instance(GroupingParser *self, GlobalConfig *cfg);
 
 void grouping_parser_global_init(void);

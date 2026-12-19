@@ -93,6 +93,7 @@ EXTRA_DIST += \
 	tests/light/functional_tests/parsers/csv-parser/test_csv_parser.py \
 	tests/light/functional_tests/parsers/db_parser/test_db_parser.py \
 	tests/light/functional_tests/parsers/group-lines-parser/test_group_lines_parser.py \
+	tests/light/functional_tests/parsers/grouping-by/test_grouping_by_reload.py \
 	tests/light/functional_tests/parsers/mariadb-parser/test_mariadb_audit_parser.py \
 	tests/light/functional_tests/parsers/map_value_pairs/test_map_value_pairs.py \
 	tests/light/functional_tests/parsers/metrics-probe/test_metrics_probe.py \

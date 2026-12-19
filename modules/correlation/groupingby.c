@@ -22,7 +22,6 @@
  */
 
 #include "groupingby.h"
-#include "id-counter.h"
 
 typedef struct _GroupingBy
 {
@@ -32,8 +31,6 @@ typedef struct _GroupingBy
   FilterExprNode *where_condition_expr;
   FilterExprNode *having_condition_expr;
   gchar *prefix;
-  guint clone_id;
-  IdCounter *id_counter;
 } GroupingBy;
 
 /* public functions */
@@ -147,17 +144,9 @@ _evaluate_where(GroupingParser *s, LogMessage **pmsg, const LogPathOptions *path
 static const gchar *
 _format_persist_name(const LogPipe *s)
 {
-  static gchar persist_name[512];
   GroupingBy *self = (GroupingBy *)s;
 
-  if (s->persist_name)
-    g_snprintf(persist_name, sizeof(persist_name), "grouping-by.%s(clone=%d)", s->persist_name, self->clone_id);
-  else
-    g_snprintf(persist_name, sizeof(persist_name), "grouping-by(%s,scope=%d,clone=%d)",
-               self->super.key_template->template_str,
-               self->super.scope, self->clone_id);
-
-  return persist_name;
+  return grouping_parser_format_persist_name(&self->super, "grouping-by");
 }
 
 static gboolean
@@ -165,9 +154,6 @@ _init(LogPipe *s)
 {
   GroupingBy *self = (GroupingBy *) s;
   GlobalConfig *cfg = log_pipe_get_config(s);
-
-  id_counter_unref(self->id_counter);
-  self->id_counter = NULL;
 
   if (self->super.timeout < 1)
     {
@@ -217,10 +203,6 @@ _clone(LogPipe *s)
   grouping_by_set_having_condition(&cloned->super.super.super, filter_expr_clone(self->having_condition_expr));
   grouping_by_set_prefix(&cloned->super.super.super, self->prefix);
 
-  id_counter_unref(cloned->id_counter);
-  cloned->id_counter = id_counter_ref(self->id_counter);
-  cloned->clone_id = id_counter_get_next_id(cloned->id_counter);
-
   return &cloned->super.super.super.super;
 }
 
@@ -228,8 +210,6 @@ static void
 _free(LogPipe *s)
 {
   GroupingBy *self = (GroupingBy *) s;
-
-  id_counter_unref(self->id_counter);
 
   g_free(self->prefix);
   if (self->synthetic_message)
@@ -245,8 +225,6 @@ LogParser *
 grouping_by_new(GlobalConfig *cfg)
 {
   GroupingBy *self = g_new0(GroupingBy, 1);
-  self->id_counter = id_counter_new();
-  self->clone_id = id_counter_get_next_id(self->id_counter);
 
   grouping_parser_init_instance(&self->super, cfg);
   self->super.super.super.super.free_fn = _free;
