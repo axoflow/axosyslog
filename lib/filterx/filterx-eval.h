@@ -65,16 +65,14 @@ typedef struct _FilterXFailureInfo
 /*
  * An atomic frame runs a part of a block as a transaction: its changes
  * (variables and the message) are either committed together, or discarded,
- * see filterx_eval_begin_atomic().
+ * see filterx_eval_begin_atomic().  The frame is a scope (see
+ * filterx_scope_begin_frame()), this is what the evaluation keeps on top of
+ * it while the frame is open.
  */
 typedef struct _FilterXAtomicFrame FilterXAtomicFrame;
 struct _FilterXAtomicFrame
 {
-  FilterXAtomicFrame *outer;
-  FilterXScope *scope;
-  /* the message as it was when the frame was opened, if the frame changed
-   * it directly (see filterx_eval_make_message_writable()), NULL otherwise */
-  LogMessage *saved_msg;
+  /* the errors pushed before the frame was opened */
   gint error_count;
 };
 
@@ -108,8 +106,6 @@ struct _FilterXEvalContext
   GArray *failure_info;
   gint weak_refs_offset;
   FilterXEnvironment *env;
-  /* the innermost atomic frame open, NULL outside of one */
-  FilterXAtomicFrame *atomic_frame;
 
   /* NOTE: this must be the last member: the functions beginning a context only
    * zero the members before it, a slot is initialized when an error is

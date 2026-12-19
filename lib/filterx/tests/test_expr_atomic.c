@@ -391,6 +391,39 @@ Test(expr_atomic, inner_commit_hands_the_message_to_the_outer_frame)
   _assert_path_acks_once(&f, msg);
 }
 
+Test(expr_atomic, nested_commits_keep_the_inner_clone)
+{
+  DirectWriteFixture f;
+  FilterXEvalContext *context = filterx_eval_get_context();
+  FilterXAtomicFrame outer, inner;
+
+  _begin_direct_write(&f);
+  log_msg_set_value_by_name(f.msg, "direct", "before", -1);
+
+  gsize size = filterx_eval_get_atomic_frame_size(context);
+  FilterXScope *outer_scope = g_alloca(size);
+  filterx_eval_begin_atomic(context, &outer, outer_scope, size);
+  cr_assert(filterx_scope_is_frame(outer_scope));
+  cr_assert_not(filterx_scope_has_message_of_its_own(outer_scope));
+  _write_message_directly("outer");
+  cr_assert(filterx_scope_has_message_of_its_own(outer_scope));
+  LogMessage *outer_msg = context->msg;
+
+  FilterXScope *inner_scope = g_alloca(size);
+  filterx_eval_begin_atomic(context, &inner, inner_scope, size);
+  cr_assert_eq(inner_scope->msg, outer_msg);
+  _write_message_directly("inner");
+  cr_assert_neq(context->msg, outer_msg);
+  filterx_eval_commit_atomic(context, &inner);
+  cr_assert_eq(outer_scope->msg, context->msg);
+  filterx_eval_commit_atomic(context, &outer);
+
+  LogMessage *msg = _end_direct_write(&f);
+  cr_assert_neq(msg, f.msg);
+  cr_assert_str_eq(log_msg_get_value_by_name(msg, "direct", NULL), "inner");
+  _assert_path_acks_once(&f, msg);
+}
+
 static void
 setup(void)
 {

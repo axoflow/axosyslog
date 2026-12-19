@@ -47,8 +47,10 @@ struct _FilterXScope
    * parent scope and its layout, freed along with it
    *
    * owns_msg: we hold a reference to @msg; a new scope borrows the message
-   * of its parent, which outlives it and does not change while it exists */
-  guint16 dirty:1, syncable:1, owns_parent_and_layout:1, owns_msg:1;
+   * of its parent, which outlives it and does not change while it exists
+   *
+   * is_frame: an atomic frame, see filterx_scope_begin_frame() */
+  guint16 dirty:1, syncable:1, owns_parent_and_layout:1, owns_msg:1, is_frame:1;
   /* the number of forks in progress on this scope, see filterx_eval_begin_fork() */
   guint16 forks;
   FilterXGenCounter generation;
@@ -95,11 +97,30 @@ FilterXScope *filterx_scope_new(FilterXScope *parent_scope, FilterXScopeVariable
  * The frame copies the variables of its ancestors instead of moving them,
  * as @parent_scope is a fork point while the frame is open.  A frame is
  * either committed or discarded, both release it.
+ *
+ * The frame borrows the message of @parent_scope until it changes the
+ * message directly: from then on it has a message of its own (a clone, see
+ * filterx_eval_make_message_writable()), which a commit hands over to
+ * @parent_scope, while @parent_scope keeps the message as it was for a
+ * discard.
  */
 gsize filterx_scope_get_frame_alloc_size(FilterXScope *parent_scope);
 void filterx_scope_begin_frame(FilterXScope *storage, gsize storage_size, FilterXScope *parent_scope);
 void filterx_scope_commit_frame(FilterXScope *self);
 void filterx_scope_discard_frame(FilterXScope *self);
+
+static inline gboolean
+filterx_scope_is_frame(FilterXScope *self)
+{
+  return self->is_frame;
+}
+
+/* a frame that changed the message directly, see filterx_scope_begin_frame() */
+static inline gboolean
+filterx_scope_has_message_of_its_own(FilterXScope *self)
+{
+  return self->msg != self->parent_scope->msg;
+}
 void filterx_scope_free(FilterXScope *self);
 
 /* Duplicates @self into an independent copy that is safe to keep around

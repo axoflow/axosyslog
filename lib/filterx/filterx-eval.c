@@ -515,33 +515,39 @@ filterx_eval_end_context(FilterXEvalContext *context)
 }
 
 /*
- * The first direct change of the message in an atomic frame: the frame
- * keeps the message as it is and the change goes to a clone, even if the
- * message is writable, so the frame can be discarded.
+ * The first direct change of the message in an atomic frame: the message
+ * stays with the parent scope as it is and the change goes to a clone, the
+ * message of the frame scope, even if the message is writable, so the
+ * frame can be discarded.
  *
  * The clone takes over the ack the path owes for the message when it is
  * acked (log_msg_clone_ack()), which happens on a discard too.  So the
  * message gets an ack of its own here, released when the frame closes:
  * by acking the clone on a discard, by acking the message on a commit.
+ *
+ * The reference of the path moves to the clone as well: the message is
+ * kept alive by the parent scope meanwhile, and a discard takes a
+ * reference of the path again.
  */
 static void
-_atomic_frame_clone_message(FilterXEvalContext *context, FilterXAtomicFrame *frame)
+_atomic_frame_clone_message(FilterXEvalContext *context)
 {
   g_assert(context->path_options);
 
   LogMessage *msg = context->msg;
+  g_assert(msg == context->scope->msg);
 
   log_msg_add_ack(msg, context->path_options);
-  frame->saved_msg = msg;
   context->msg = log_msg_clone_cow(msg, context->path_options);
+  log_msg_unref(msg);
   filterx_scope_set_message(context->scope, context->msg);
 }
 
 LogMessage *
 filterx_eval_make_message_writable(FilterXEvalContext *context)
 {
-  if (G_UNLIKELY(context->atomic_frame && !context->atomic_frame->saved_msg))
-    _atomic_frame_clone_message(context, context->atomic_frame);
+  if (G_UNLIKELY(filterx_scope_is_frame(context->scope) && !filterx_scope_has_message_of_its_own(context->scope)))
+    _atomic_frame_clone_message(context);
   else if (log_msg_is_write_protected(context->msg))
     {
       g_assert(context->path_options);
@@ -561,44 +567,47 @@ filterx_eval_begin_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame
                           FilterXScope *scope_storage, gsize scope_storage_size)
 {
   filterx_scope_begin_frame(scope_storage, scope_storage_size, context->scope);
-
-  frame->outer = context->atomic_frame;
-  frame->scope = context->scope;
-  frame->saved_msg = NULL;
   frame->error_count = context->error_count;
-
   context->scope = scope_storage;
-  context->atomic_frame = frame;
 }
 
-static void
-_end_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame)
+/* closes the innermost frame, returns its scope */
+static FilterXScope *
+_end_atomic(FilterXEvalContext *context)
 {
-  g_assert(context->atomic_frame == frame);
+  FilterXScope *frame_scope = context->scope;
 
-  context->scope = frame->scope;
-  context->atomic_frame = frame->outer;
+  g_assert(filterx_scope_is_frame(frame_scope));
+  context->scope = frame_scope->parent_scope;
+  return frame_scope;
 }
 
 void
 filterx_eval_commit_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame)
 {
-  FilterXScope *frame_scope = context->scope;
+  FilterXScope *frame_scope = _end_atomic(context);
+  FilterXScope *parent = context->scope;
 
-  _end_atomic(context, frame);
+  if (!filterx_scope_has_message_of_its_own(frame_scope))
+    {
+      filterx_scope_commit_frame(frame_scope);
+      return;
+    }
+
+  g_assert(context->msg == frame_scope->msg);
+
+  /* the message the frame changed: if the parent is a frame that has not
+   * changed it, the parent restores it when it is discarded, and releases
+   * its ack when it is closed, so it stays as it is */
+  LogMessage *original = log_msg_ref(parent->msg);
+  gboolean parent_takes_over = filterx_scope_is_frame(parent) && !filterx_scope_has_message_of_its_own(parent);
+
   filterx_scope_commit_frame(frame_scope);
 
-  if (!frame->saved_msg)
-    return;
-
-  /* the outer frame has to be able to restore the message as it was
-   * before the outer frame changed it */
-  FilterXAtomicFrame *outer = frame->outer;
-  if (outer && !outer->saved_msg)
-    outer->saved_msg = frame->saved_msg;
+  if (parent_takes_over)
+    log_msg_unref(original);
   else
-    log_msg_drop(frame->saved_msg, context->path_options, AT_PROCESSED);
-  frame->saved_msg = NULL;
+    log_msg_drop(original, context->path_options, AT_PROCESSED);
 }
 
 static void
@@ -628,18 +637,20 @@ _discard_errors_since(FilterXEvalContext *context, gint error_count)
 void
 filterx_eval_discard_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame)
 {
-  FilterXScope *frame_scope = context->scope;
+  FilterXScope *frame_scope = _end_atomic(context);
 
-  _end_atomic(context, frame);
+  if (filterx_scope_has_message_of_its_own(frame_scope))
+    {
+      g_assert(context->msg == frame_scope->msg);
+
+      /* acking the clone acks the message it was made of, see
+       * _atomic_frame_clone_message() */
+      log_msg_drop(context->msg, context->path_options, AT_PROCESSED);
+      context->msg = log_msg_ref(context->scope->msg);
+    }
+
   filterx_scope_discard_frame(frame_scope);
   _discard_errors_since(context, frame->error_count);
-
-  if (!frame->saved_msg)
-    return;
-
-  log_msg_drop(context->msg, context->path_options, AT_PROCESSED);
-  context->msg = frame->saved_msg;
-  frame->saved_msg = NULL;
 }
 
 void

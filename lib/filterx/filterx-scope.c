@@ -491,6 +491,7 @@ filterx_scope_begin_frame(FilterXScope *storage, gsize storage_size, FilterXScop
   /* the same block: floating variables of @parent_scope are not stale in
    * the frame, and the ones set in the frame stay valid once committed */
   storage->generation = parent_scope->generation;
+  storage->is_frame = TRUE;
   filterx_scope_mark_fork_point(parent_scope);
 }
 
