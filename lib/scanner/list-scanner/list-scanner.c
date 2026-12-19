@@ -110,7 +110,7 @@ _parse_value_from_current_position(ListScanner *self)
   /* NOTE: we always try to parse elements, even if the string is malformed,
    * otherwise we would be losing data.  Prefer to have data in an
    * incorrectly formatted way, than no data at all. */
-  if (!str_repr_decode_with_options(self->value, self->current_arg, &end, &options))
+  if (!str_repr_decode_with_options(self->value, self->current_arg, -1, &end, &options))
     {
       g_string_truncate(self->value, 0);
       g_string_append_len(self->value, self->current_arg, end - self->current_arg);

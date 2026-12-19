@@ -534,3 +534,19 @@ Test(format_json, test_format_json_order_duplicate_keys)
   assert_template_format("$(format-json --order=as-written x.a=1 y=2 x.b=3)",
                          "{\"x\":{\"a\":\"1\",\"b\":\"3\"},\"y\":\"2\"}");
 }
+
+Test(format_json, test_format_json_empty_name_after_rekey)
+{
+  cfg_set_version_without_validation(configuration, VERSION_VALUE_4_0);
+
+  /* a name emptied by a rekey transform is skipped in every order,
+   * like the as-written walk already did */
+  assert_template_format("$(format-json --order=descending x=1 --rekey x --shift 1)",
+                         "{}");
+  assert_template_format("$(format-json --order=ascending x=1 --rekey x --shift 1)",
+                         "{}");
+  assert_template_format("$(format-json --order=as-written x=1 --rekey x --shift 1)",
+                         "{}");
+  assert_template_format("$(format-json --order=descending x=1 yy=2 --rekey x --shift 1)",
+                         "{\"yy\":\"2\"}");
+}

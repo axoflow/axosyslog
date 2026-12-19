@@ -185,7 +185,7 @@ event_format_parser_parse_extensions(EventParserContext *ctx, const gchar *input
   KVScanner kv_scanner;
   kv_scanner_init(&kv_scanner, ctx->config.extensions.value_separator, ctx->config.extensions.pair_separator,
                   KVSSWM_APPEND_TO_LAST_VALUE);
-  kv_scanner_input(&kv_scanner, input);
+  kv_scanner_input(&kv_scanner, input, -1);
   while (kv_scanner_scan_next(&kv_scanner))
     {
       const gchar *name = kv_scanner_get_current_key(&kv_scanner);

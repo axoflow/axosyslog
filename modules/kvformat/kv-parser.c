@@ -112,23 +112,23 @@ _process(LogParser *s, LogMessage **pmsg, const LogPathOptions *path_options, co
 
   log_msg_make_writable(pmsg, path_options);
   msg_trace("kv-parser message processing started",
-            evt_tag_str("input", input),
+            evt_tag_mem("input", input, input_len),
             evt_tag_str("prefix", self->prefix),
             evt_tag_msg_reference(*pmsg));
-  /* FIXME: input length */
-  kv_scanner_input(&kv_scanner, input);
+  kv_scanner_input(&kv_scanner, input, input_len);
   while (kv_scanner_scan_next(&kv_scanner))
     {
 
-      /* FIXME: value length */
       log_msg_set_value_by_name(*pmsg,
                                 _get_formatted_key(self, kv_scanner_get_current_key(&kv_scanner), formatted_key),
-                                kv_scanner_get_current_value(&kv_scanner), -1);
+                                kv_scanner_get_current_value(&kv_scanner),
+                                kv_scanner_get_current_value_len(&kv_scanner));
     }
   if (self->stray_words_value_name)
     log_msg_set_value_by_name(*pmsg,
                               self->stray_words_value_name,
-                              kv_scanner_get_stray_words(&kv_scanner), -1);
+                              kv_scanner_get_stray_words(&kv_scanner),
+                              kv_scanner_get_stray_words_len(&kv_scanner));
 
   kv_scanner_deinit(&kv_scanner);
   return TRUE;

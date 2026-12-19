@@ -74,6 +74,7 @@ typedef struct _StrReprDecodeState
 {
   GString *value;
   const gchar *cur;
+  const gchar *end;
   gchar quote_char;
   const StrReprDecodeOptions *options;
 } StrReprDecodeState;
@@ -196,7 +197,7 @@ _decode(StrReprDecodeState *state)
 {
   gint quote_state = KV_QUOTE_INITIAL;
 
-  for (; *state->cur; state->cur++)
+  for (; (state->end == NULL || state->cur < state->end) && *state->cur; state->cur++)
     {
       switch (quote_state)
         {
@@ -230,13 +231,16 @@ _decode(StrReprDecodeState *state)
 }
 
 gboolean
-str_repr_decode_append_with_options(GString *value, const gchar *input, const gchar **end,
-                                    const StrReprDecodeOptions *options)
+str_repr_decode_append_with_options(GString *value, const gchar *input, gssize input_len,
+                                    const gchar **end, const StrReprDecodeOptions *options)
 {
   StrReprDecodeState state =
   {
     .value = value,
     .cur = input,
+    /* a NULL end means NUL-terminated input: _decode() then stops at
+     * the NUL without scanning the remaining input up front */
+    .end = input_len < 0 ? NULL : input + input_len,
     .quote_char = 0,
     .options = options,
   };
@@ -262,7 +266,7 @@ str_repr_decode_append(GString *value, const gchar *input, const gchar **end)
     0,
     .delimiter_chars = " ",
   };
-  return str_repr_decode_append_with_options(value, input, end, &options);
+  return str_repr_decode_append_with_options(value, input, -1, end, &options);
 }
 
 gboolean
@@ -273,8 +277,9 @@ str_repr_decode(GString *value, const gchar *input, const gchar **end)
 }
 
 gboolean
-str_repr_decode_with_options(GString *value, const gchar *input, const gchar **end, const StrReprDecodeOptions *options)
+str_repr_decode_with_options(GString *value, const gchar *input, gssize input_len,
+                             const gchar **end, const StrReprDecodeOptions *options)
 {
   g_string_truncate(value, 0);
-  return str_repr_decode_append_with_options(value, input, end, options);
+  return str_repr_decode_append_with_options(value, input, input_len, end, options);
 }

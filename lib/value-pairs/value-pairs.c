@@ -829,6 +829,8 @@ vp_walker_start_containers_for_name(vp_walk_state_t *state,
   guint i, start;
 
   tokens = vp_walker_split_name_to_tokens(state, name);
+  if (!tokens)
+    return NULL;
 
   start = vp_stack_height(&state->stack);
   for (i = start; i < tokens->len - 1; i++)
@@ -871,6 +873,9 @@ value_pairs_walker(const gchar *name, LogMessageValueType type, const gchar *val
 
   vp_walker_stack_unwind_containers_until(state, name);
   key = vp_walker_start_containers_for_name(state, name);
+  if (!key)
+    return FALSE;
+
   data = vp_walker_stack_peek(&state->stack);
 
   if (data != NULL)

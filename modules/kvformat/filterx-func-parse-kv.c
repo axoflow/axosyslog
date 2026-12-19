@@ -103,7 +103,7 @@ _extract_key_values(FilterXFunctionParseKV *self, const gchar *input, gsize inpu
   kv_scanner_init(&scanner, self->value_separator, self->pair_separator,
                   self->stray_words_key != NULL ? KVSSWM_COLLECT :
                   (self->stray_words_append_to_value ? KVSSWM_APPEND_TO_LAST_VALUE : KVSSWM_DROP));
-  kv_scanner_input(&scanner, input);
+  kv_scanner_input(&scanner, input, input_len);
   while (kv_scanner_scan_next(&scanner))
     {
       const gchar *name = kv_scanner_get_current_key(&scanner);

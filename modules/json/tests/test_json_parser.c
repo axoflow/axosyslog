@@ -284,3 +284,12 @@ Test(json_parser, test_json_parser_works_with_templates)
   log_msg_unref(msg);
   log_pipe_unref(&json_parser->super);
 }
+
+Test(json_parser, test_json_parser_marker_longer_than_input)
+{
+  LogParser *json_parser = json_parser_new(NULL);
+  json_parser_set_marker(json_parser, "@cee:");
+  assert_json_parser_fails("@ce", json_parser);
+  assert_json_parser_fails("@cee:   ", json_parser);
+  log_pipe_unref(&json_parser->super);
+}

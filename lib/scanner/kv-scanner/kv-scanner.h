@@ -42,6 +42,7 @@ typedef enum
 struct _KVScanner
 {
   const gchar *input;
+  const gchar *input_end;
   gsize input_pos;
   GString *key;
   GString *value;
@@ -63,10 +64,12 @@ void kv_scanner_init(KVScanner *self, gchar value_separator, const gchar *pair_s
                      KVScannerStrayWordsMode stray_words_mode);
 void kv_scanner_deinit(KVScanner *self);
 
+/* input_len is the length of input, or -1 if input is NUL-terminated */
 static inline void
-kv_scanner_input(KVScanner *self, const gchar *input)
+kv_scanner_input(KVScanner *self, const gchar *input, gssize input_len)
 {
   self->input = input;
+  self->input_end = input + (input_len < 0 ? (gssize) strlen(input) : input_len);
   self->input_pos = 0;
   if (self->stray_words)
     g_string_truncate(self->stray_words, 0);

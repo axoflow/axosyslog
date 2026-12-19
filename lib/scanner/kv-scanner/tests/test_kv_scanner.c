@@ -202,7 +202,7 @@ _expect_kvq_triplets(KVScanner *scanner, KVQContainer args, gchar **error)
     KVScanner *scanner = create_kv_scanner(&SCANNER_config); \
     gchar *error = NULL; \
     \
-    kv_scanner_input(scanner, TEST_KV_SCAN_input);            \
+    kv_scanner_input(scanner, TEST_KV_SCAN_input, -1);            \
     if (!_expect_kvq_triplets(scanner, INIT_KVQCONTAINER(__VA_ARGS__), &error)) \
       { \
         cr_fail("%s", error); \
@@ -223,7 +223,7 @@ _expect_kvq_triplets(KVScanner *scanner, KVQContainer args, gchar **error)
     KVScanner *scanner = create_kv_scanner(&TEST_KV_SCAN_config); \
     gchar *error = NULL; \
     \
-    kv_scanner_input(scanner, TEST_KV_SCAN_input);            \
+    kv_scanner_input(scanner, TEST_KV_SCAN_input, -1);            \
     if (!_expect_kv_pairs(scanner, INIT_KVCONTAINER(__VA_ARGS__), &error))  \
       { \
         cr_fail("%s", error); \
@@ -251,7 +251,7 @@ _expect_kvq_triplets(KVScanner *scanner, KVQContainer args, gchar **error)
       .stray_words_mode=KVSSWM_COLLECT})); \
     gchar *error = NULL; \
     \
-    kv_scanner_input(scanner, INPUT);            \
+    kv_scanner_input(scanner, INPUT, -1);            \
     if (!_expect_kv_pairs(scanner, INIT_KVCONTAINER(__VA_ARGS__), &error))  \
       { \
         cr_fail("%s", error); \
@@ -277,6 +277,43 @@ Test(kv_scanner, nul_value_separator_returns_no_pairs)
   {
     .kv_separator = 0
   }), "foo=bar baz=qux");
+}
+
+Test(kv_scanner, input_length_does_not_read_past_the_given_length)
+{
+  /* the bytes past input_len would form another pair if read */
+  const gchar *input = "foo=bar baz=qux";
+  KVScanner *scanner = create_kv_scanner(&((ScannerConfig)
+  {
+    .kv_separator = '='
+  }));
+  gchar *error = NULL;
+
+  kv_scanner_input(scanner, input, strlen("foo=bar"));
+  if (!_expect_kv_pairs(scanner, INIT_KVCONTAINER({ "foo", "bar" }), &error))
+    {
+      cr_fail("%s", error);
+      g_free(error);
+    }
+  kv_scanner_free(scanner);
+}
+
+Test(kv_scanner, input_length_truncated_quoted_value_stays_within_bounds)
+{
+  const gchar *input = "foo=\"bar baz\" qux=1";
+  KVScanner *scanner = create_kv_scanner(&((ScannerConfig)
+  {
+    .kv_separator = '='
+  }));
+  gchar *error = NULL;
+
+  kv_scanner_input(scanner, input, strlen("foo=\"bar"));
+  if (!_expect_kv_pairs(scanner, INIT_KVCONTAINER({ "foo", "\"bar" }), &error))
+    {
+      cr_fail("%s", error);
+      g_free(error);
+    }
+  kv_scanner_free(scanner);
 }
 
 Test(kv_scanner, name_equals_value_returns_a_pair)
@@ -1036,7 +1073,7 @@ _test_performance(Testcase *tcs, gchar *title)
           gchar *error = NULL;
 
           kv_scanner_init(&scanner, '=', ",", FALSE);
-          kv_scanner_input(&scanner, tc->input);
+          kv_scanner_input(&scanner, tc->input, -1);
           if (!_expect_kv_pairs(&scanner, tc->expected, &error))
             {
               cr_fail("%s", error);
