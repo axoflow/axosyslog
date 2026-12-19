@@ -174,6 +174,11 @@ typedef struct _CfgTree
   GHashTable *templates;
   gboolean compiled;
   GHashTable *log_path_names;
+  /* while compiling: the elements of the path to the node being compiled,
+   * and the number of pipes placed at each path, see
+   * log_pipe_get_clone_path() */
+  GPtrArray *expr_path;
+  GHashTable *expr_paths_seen;
 } CfgTree;
 
 gboolean cfg_tree_add_object(CfgTree *self, LogExprNode *rule);

@@ -218,6 +218,7 @@ _free(LogPipe *self)
   if (self->free_fn)
     self->free_fn(self);
   g_free((gpointer)self->persist_name);
+  g_free(self->expr_path);
   g_free(self->plugin_name);
   g_list_free_full(self->info, g_free);
   g_free(self);
@@ -255,6 +256,23 @@ log_pipe_get_persist_name(const LogPipe *self)
 {
   return (self->generate_persist_name != NULL) ? self->generate_persist_name(self)
          : self->persist_name;
+}
+
+/*
+ * Identifies an instance of a configuration object that is referenced more
+ * than once (see PIF_CLONED), NULL for an object with a single instance:
+ * the pipes before it on the way of the messages, as cfg-tree compiled
+ * them (named objects by their names), so a stateful pipe can hand its
+ * state over to the instance at the same place of the next configuration
+ * on reload. The path is kept by edits elsewhere in the configuration,
+ * unlike the order in which the references are compiled.
+ */
+const gchar *
+log_pipe_get_clone_path(const LogPipe *self)
+{
+  if (!(self->flags & PIF_CLONED))
+    return NULL;
+  return self->expr_path;
 }
 
 void

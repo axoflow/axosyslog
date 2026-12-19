@@ -81,6 +81,10 @@
  * to the head of a branch. */
 #define PIF_DESTINATION_FAILOVER  0x1000
 
+/* the configuration object of this pipe is referenced more than once, this
+ * is one of its instances (the original, or a log_pipe_clone() of it) */
+#define PIF_CLONED                0x2000
+
 /* private flags range, to be used by other LogPipe instances for their own purposes */
 
 #define PIF_PRIVATE(x)       ((x) << 16)
@@ -401,6 +405,8 @@ struct _LogPipe
 
   GlobalConfig *cfg;
   LogExprNode *expr_node;
+  /* where cfg-tree placed this instance, see log_pipe_get_clone_path() */
+  gchar *expr_path;
   LogPipe *pipe_next;
   StatsCounterItem *discarded_messages;
   const gchar *persist_name;
@@ -550,6 +556,7 @@ log_pipe_append(LogPipe *s, LogPipe *next)
 
 void log_pipe_set_persist_name(LogPipe *self, const gchar *persist_name);
 const gchar *log_pipe_get_persist_name(const LogPipe *self);
+const gchar *log_pipe_get_clone_path(const LogPipe *self);
 
 void log_pipe_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_options);
 void log_pipe_forward_msg(LogPipe *self, LogMessage *msg, const LogPathOptions *path_options);
