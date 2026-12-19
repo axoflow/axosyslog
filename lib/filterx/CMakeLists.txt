@@ -8,6 +8,7 @@ set(FILTERX_HEADERS
     filterx/expr-break.h
     filterx/expr-comparison.h
     filterx/expr-compound.h
+    filterx/expr-atomic.h
     filterx/expr-condition.h
     filterx/expr-done.h
     filterx/expr-drop.h
@@ -107,6 +108,7 @@ set(FILTERX_SOURCES
     filterx/expr-break.c
     filterx/expr-comparison.c
     filterx/expr-compound.c
+    filterx/expr-atomic.c
     filterx/expr-condition.c
     filterx/expr-done.c
     filterx/expr-drop.c

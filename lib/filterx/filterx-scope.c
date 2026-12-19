@@ -140,7 +140,14 @@ _pull_variable_from_parent_scope(FilterXScope *self, FilterXVariablePullMode pul
   if (output->value)
     {
       if (pull_mode == FX_VAR_PULL_COPY)
-        output->value = filterx_object_copy(output->value);
+        {
+          output->value = filterx_object_copy(output->value);
+          /* a change made in place and not synced yet is a change of the
+           * copy too: the copy may replace the original, see
+           * filterx_scope_commit_frame() */
+          if (filterx_object_is_dirty(parent_variable->value))
+            filterx_object_set_dirty(output->value, TRUE);
+        }
       else if (pull_mode == FX_VAR_PULL_WITHOUT_VALUE)
         output->value = NULL;
       else if (pull_mode == FX_VAR_PULL_MOVE)
@@ -531,6 +538,71 @@ filterx_scope_new(FilterXScope *parent_scope, FilterXScopeVariableLayout *layout
 
   filterx_scope_init_instance(self, alloc_size, parent_scope, layout);
   return self;
+}
+
+gsize
+filterx_scope_get_frame_alloc_size(FilterXScope *parent_scope)
+{
+  return filterx_scope_get_alloc_size(parent_scope->layout);
+}
+
+void
+filterx_scope_begin_frame(FilterXScope *storage, gsize storage_size, FilterXScope *parent_scope)
+{
+  filterx_scope_init_instance(storage, storage_size, parent_scope, parent_scope->layout);
+  /* the same block: floating variables of @parent_scope are not stale in
+   * the frame, and the ones set in the frame stay valid once committed */
+  storage->generation = parent_scope->generation;
+  storage->is_frame = TRUE;
+  filterx_scope_mark_fork_point(parent_scope);
+}
+
+/* @self takes the slot of @handle in @parent: what an assignment in
+ * @parent would do, minus the value, which @self has already */
+static void
+_take_slot_in_parent(FilterXScope *parent, FilterXVariable *parent_slot, FilterXVariable *variable)
+{
+  if (!parent_slot->variable_type &&
+      !_search_and_pull_from_parent_scopes(parent, variable->handle, parent_slot, FX_VAR_PULL_WITHOUT_VALUE))
+    parent->variables_used++;
+
+  filterx_variable_clear(parent_slot);
+  *parent_slot = *variable;
+
+  variable->variable_type = FX_VAR_NONE;
+  variable->value = NULL;
+}
+
+void
+filterx_scope_commit_frame(FilterXScope *self)
+{
+  FilterXScope *parent = self->parent_scope;
+
+  /* the pulls below are of @parent, past the fork point we made */
+  filterx_scope_unmark_fork_point(parent);
+
+  for (guint32 i = 0; i < self->variables_size; i++)
+    {
+      FilterXVariable *variable = &self->variables[i];
+
+      if (!variable->variable_type || variable->borrowed)
+        continue;
+      _take_slot_in_parent(parent, &parent->variables[i], variable);
+    }
+
+  parent->dirty |= self->dirty;
+  parent->syncable |= self->syncable;
+  if (self->msg != parent->msg)
+    filterx_scope_set_message(parent, self->msg);
+
+  filterx_scope_clear(self);
+}
+
+void
+filterx_scope_discard_frame(FilterXScope *self)
+{
+  filterx_scope_unmark_fork_point(self->parent_scope);
+  filterx_scope_clear(self);
 }
 
 /* the parent scope of a live scope is borrowed, see owns_parent_and_layout

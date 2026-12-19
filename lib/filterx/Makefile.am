@@ -9,6 +9,7 @@ filterxinclude_HEADERS = 			\
 	lib/filterx/expr-boolalg.h \
 	lib/filterx/expr-comparison.h \
 	lib/filterx/expr-compound.h \
+	lib/filterx/expr-atomic.h \
 	lib/filterx/expr-condition.h \
 	lib/filterx/expr-done.h \
 	lib/filterx/expr-drop.h \
@@ -108,6 +109,7 @@ filterx_expr_sources = \
 	lib/filterx/expr-break.c \
 	lib/filterx/expr-comparison.c \
 	lib/filterx/expr-compound.c \
+	lib/filterx/expr-atomic.c \
 	lib/filterx/expr-condition.c \
 	lib/filterx/expr-done.c \
 	lib/filterx/expr-drop.c \

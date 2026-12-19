@@ -515,15 +515,143 @@ filterx_eval_end_context(FilterXEvalContext *context)
   filterx_eval_set_context(context->previous_context);
 }
 
+/*
+ * The first direct change of the message in an atomic frame: the message
+ * stays with the parent scope as it is and the change goes to a clone, the
+ * message of the frame scope, even if the message is writable, so the
+ * frame can be discarded.
+ *
+ * The clone takes over the ack the path owes for the message when it is
+ * acked (log_msg_clone_ack()), which happens on a discard too.  So the
+ * message gets an ack of its own here, released when the frame closes:
+ * by acking the clone on a discard, by acking the message on a commit.
+ *
+ * The reference of the path moves to the clone as well: the message is
+ * kept alive by the parent scope meanwhile, and a discard takes a
+ * reference of the path again.
+ */
+static void
+_atomic_frame_clone_message(FilterXEvalContext *context)
+{
+  g_assert(context->path_options);
+
+  LogMessage *msg = context->msg;
+  g_assert(msg == context->scope->msg);
+
+  log_msg_add_ack(msg, context->path_options);
+  context->msg = log_msg_clone_cow(msg, context->path_options);
+  log_msg_unref(msg);
+  filterx_scope_set_message(context->scope, context->msg);
+}
+
 LogMessage *
 filterx_eval_make_message_writable(FilterXEvalContext *context)
 {
-  if (log_msg_is_write_protected(context->msg))
+  if (G_UNLIKELY(filterx_scope_is_frame(context->scope) && !filterx_scope_has_message_of_its_own(context->scope)))
+    _atomic_frame_clone_message(context);
+  else if (log_msg_is_write_protected(context->msg))
     {
       g_assert(context->path_options);
       filterx_scope_set_message(context->scope, log_msg_make_writable(&context->msg, context->path_options));
     }
   return context->msg;
+}
+
+gsize
+filterx_eval_get_atomic_frame_size(FilterXEvalContext *context)
+{
+  return filterx_scope_get_frame_alloc_size(context->scope);
+}
+
+void
+filterx_eval_begin_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame,
+                          FilterXScope *scope_storage, gsize scope_storage_size)
+{
+  filterx_scope_begin_frame(scope_storage, scope_storage_size, context->scope);
+  frame->error_count = context->error_count;
+  context->scope = scope_storage;
+}
+
+/* closes the innermost frame, returns its scope */
+static FilterXScope *
+_end_atomic(FilterXEvalContext *context)
+{
+  FilterXScope *frame_scope = context->scope;
+
+  g_assert(filterx_scope_is_frame(frame_scope));
+  context->scope = frame_scope->parent_scope;
+  return frame_scope;
+}
+
+void
+filterx_eval_commit_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame)
+{
+  FilterXScope *frame_scope = _end_atomic(context);
+  FilterXScope *parent = context->scope;
+
+  if (!filterx_scope_has_message_of_its_own(frame_scope))
+    {
+      filterx_scope_commit_frame(frame_scope);
+      return;
+    }
+
+  g_assert(context->msg == frame_scope->msg);
+
+  /* the message the frame changed: if the parent is a frame that has not
+   * changed it, the parent restores it when it is discarded, and releases
+   * its ack when it is closed, so it stays as it is */
+  LogMessage *original = log_msg_ref(parent->msg);
+  gboolean parent_takes_over = filterx_scope_is_frame(parent) && !filterx_scope_has_message_of_its_own(parent);
+
+  filterx_scope_commit_frame(frame_scope);
+
+  if (parent_takes_over)
+    log_msg_unref(original);
+  else
+    log_msg_drop(original, context->path_options, AT_PROCESSED);
+}
+
+static void
+_discard_errors_since(FilterXEvalContext *context, gint error_count)
+{
+  if (context->error_count <= error_count)
+    return;
+
+  if (debug_flag)
+    {
+      gchar buf[FILTERX_EVAL_ERROR_IDX_FMT_SIZE];
+
+      for (gint err_idx = error_count; err_idx < context->error_count; err_idx++)
+        {
+          msg_debug("FILTERX ATOMIC ROLLBACK",
+                    filterx_eval_format_error_index_tag(err_idx, buf),
+                    filterx_eval_format_error_location_tag(err_idx),
+                    filterx_eval_format_error_tag(err_idx));
+        }
+    }
+
+  for (gint i = error_count; i < context->error_count; i++)
+    filterx_error_clear(&context->errors[i]);
+  context->error_count = error_count;
+}
+
+void
+filterx_eval_discard_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame)
+{
+  FilterXScope *frame_scope = _end_atomic(context);
+
+  if (filterx_scope_has_message_of_its_own(frame_scope))
+    {
+      g_assert(context->msg == frame_scope->msg);
+
+      /* acking the clone acks the message it was made of, see
+       * _atomic_frame_clone_message() */
+      log_msg_drop(context->msg, context->path_options, AT_PROCESSED);
+      context->msg = log_msg_ref(context->scope->msg);
+    }
+
+  filterx_scope_discard_frame(frame_scope);
+  _discard_errors_since(context, frame->error_count);
 }
 
 void
