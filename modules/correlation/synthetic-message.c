@@ -381,6 +381,30 @@ synthetic_message_new(void)
   return self;
 }
 
+/* an independent copy, e.g. for a clone of the parser owning @self */
+SyntheticMessage *
+synthetic_message_clone(SyntheticMessage *self)
+{
+  SyntheticMessage *cloned = synthetic_message_new();
+
+  cloned->inherit_mode = self->inherit_mode;
+  if (self->tags)
+    {
+      cloned->tags = g_array_new(FALSE, FALSE, sizeof(LogTagId));
+      g_array_append_vals(cloned->tags, self->tags->data, self->tags->len);
+    }
+  if (self->values)
+    {
+      for (gint i = 0; i < self->values->len; i++)
+        {
+          SyntheticMessageValue *smv = synthetic_message_values_index(self, i);
+          synthetic_message_add_value_template(cloned, smv->name, smv->value_template);
+        }
+    }
+  synthetic_message_set_prefix(cloned, self->prefix);
+  return cloned;
+}
+
 void
 synthetic_message_free(SyntheticMessage *self)
 {

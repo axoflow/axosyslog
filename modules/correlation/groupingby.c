@@ -209,7 +209,9 @@ _clone(LogPipe *s)
 
   cloned = (GroupingBy *) grouping_by_new(s->cfg);
   grouping_parser_clone_settings(&self->super, &cloned->super);
-  grouping_by_set_synthetic_message(&cloned->super.super.super, self->synthetic_message);
+  /* aggregate() is mandatory, but only checked by init */
+  if (self->synthetic_message)
+    grouping_by_set_synthetic_message(&cloned->super.super.super, synthetic_message_clone(self->synthetic_message));
   grouping_by_set_trigger_condition(&cloned->super.super.super, filter_expr_clone(self->trigger_condition_expr));
   grouping_by_set_where_condition(&cloned->super.super.super, filter_expr_clone(self->where_condition_expr));
   grouping_by_set_having_condition(&cloned->super.super.super, filter_expr_clone(self->having_condition_expr));

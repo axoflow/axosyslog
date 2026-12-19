@@ -71,6 +71,7 @@ void synthetic_message_set_prefix(SyntheticMessage *self, const gchar *prefix);
 void synthetic_message_init(SyntheticMessage *self);
 void synthetic_message_deinit(SyntheticMessage *self);
 SyntheticMessage *synthetic_message_new(void);
+SyntheticMessage *synthetic_message_clone(SyntheticMessage *self);
 void synthetic_message_free(SyntheticMessage *self);
 
 gint synthetic_message_lookup_inherit_mode(const gchar *inherit_mode);
