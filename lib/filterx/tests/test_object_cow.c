@@ -338,6 +338,63 @@ Test(filterx_cow, test_filterx_cow_frozen_value_keeps_its_fx_ref_cnt_and_is_copi
 }
 
 static void
+_set_string_attr(FilterXObject *dict, const gchar *attr, const gchar *value)
+{
+  FilterXObject *new_value = _value_string(value);
+  cr_assert(filterx_object_setattr(dict, _attr_string(attr), &new_value));
+  filterx_object_unref(new_value);
+}
+
+static void
+_assert_json(FilterXObject *object, const gchar *expected)
+{
+  GString *json = scratch_buffers_alloc();
+  cr_assert(filterx_object_to_json(object, json));
+  cr_assert(eq(str, json->str, (gchar *) expected));
+}
+
+/* a copy of @r made for a write, as the first write through a copy of a variable does */
+static FilterXObject *
+_copy_and_write(FilterXObject *r)
+{
+  FilterXObject *copy = filterx_object_copy(r);
+  _set_string_attr(copy, "a", "written");
+  cr_assert(ne(ptr, filterx_ref_unwrap_ro(copy), filterx_ref_unwrap_ro(r)));
+  return copy;
+}
+
+Test(filterx_cow, test_filterx_cow_copy_grows_past_the_table_it_was_copied_with)
+{
+  FilterXObject *r = filterx_object_from_json("{\"a\":\"a\",\"c\":{\"ca\":\"ca\"}}", -1, NULL);
+  FilterXObject *copy = _copy_and_write(r);
+
+  for (gint i = 0; i < 64; i++)
+    {
+      gchar key[16];
+      g_snprintf(key, sizeof(key), "key%d", i);
+      FilterXObject *k = filterx_string_new(key, -1);
+      FilterXObject *v = filterx_integer_new(i);
+      cr_assert(filterx_object_set_subscript(copy, k, &v));
+      filterx_object_unref(v);
+      filterx_object_unref(k);
+    }
+
+  guint64 len;
+  cr_assert(filterx_object_len(copy, &len));
+  cr_assert(eq(int, len, 66));
+  FilterXObject *copy_a = filterx_object_getattr(copy, _attr_string("a"));
+  _assert_json(copy_a, "\"written\"");
+  filterx_object_unref(copy_a);
+  FilterXObject *copy_c = filterx_object_getattr(copy, _attr_string("c"));
+  _assert_json(copy_c, "{\"ca\":\"ca\"}");
+  filterx_object_unref(copy_c);
+  _assert_json(r, "{\"a\":\"a\",\"c\":{\"ca\":\"ca\"}}");
+
+  filterx_object_unref(copy);
+  filterx_object_unref(r);
+}
+
+static void
 setup(void)
 {
   app_startup();
