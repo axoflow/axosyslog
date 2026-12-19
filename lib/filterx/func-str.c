@@ -132,23 +132,26 @@ _expr_format(FilterXExpr *expr, const gchar **str, gsize *str_len, gboolean igno
 }
 
 static gboolean
+_string_with_cache_set_value(FilterXStringWithCache *self, FilterXObject *object, gboolean ignore_case)
+{
+  const gchar *str = NULL;
+  gsize str_len = 0;
+  if (!_obj_format(object, &str, &str_len, ignore_case))
+    return FALSE;
+
+  self->str_value = g_strndup(str, str_len);
+  self->str_len = str_len;
+  return TRUE;
+}
+
+static gboolean
 _string_with_cache_fill_cache(FilterXStringWithCache *self, gboolean ignore_case)
 {
   if (!filterx_expr_is_literal(self->expr))
     return TRUE;
 
-  gboolean result = FALSE;
   FilterXObject *object = filterx_literal_get_value(self->expr);
-
-  const gchar *str = NULL;
-  gsize str_len = 0;
-  if (!_obj_format(object, &str, &str_len, ignore_case))
-    goto error;
-
-  self->str_value = g_strndup(str, str_len);
-  self->str_len = str_len;
-  result = TRUE;
-error:
+  gboolean result = _string_with_cache_set_value(self, object, ignore_case);
   filterx_object_unref(object);
   return result;
 }
@@ -211,15 +214,59 @@ _cache_needle(gsize index, FilterXExpr *value, gpointer user_data)
   return TRUE;
 }
 
+/* A list literal of literals reaches us already folded into a literal
+ * holding a list object: cache its elements one by one. */
+static gboolean
+_cache_needle_list_object(FilterXExprAffix *self, FilterXObject *list)
+{
+  guint64 len;
+  if (!filterx_object_len(list, &len) || len == 0)
+    return FALSE;
+
+  for (guint64 i = 0; i < len; i++)
+    {
+      FilterXStringWithCache *obj_with_cache = g_new0(FilterXStringWithCache, 1);
+      g_ptr_array_add(self->needle.cached_strings, obj_with_cache);
+
+      FilterXObject *elem = filterx_sequence_get_subscript(list, i);
+      gboolean success = elem && _string_with_cache_set_value(obj_with_cache, elem, self->ignore_case);
+      filterx_object_unref(elem);
+      if (!success)
+        return FALSE;
+    }
+  return TRUE;
+}
+
+static gboolean
+_cache_needle_literal(FilterXExprAffix *self)
+{
+  FilterXObject *needle = filterx_literal_get_value(self->needle.expr);
+  FilterXObject *list = filterx_ref_unwrap_ro(needle);
+  gboolean success;
+
+  if (filterx_object_is_type(list, &FILTERX_TYPE_NAME(sequence)))
+    {
+      success = _cache_needle_list_object(self, list);
+    }
+  else
+    {
+      FilterXStringWithCache *obj_with_cache = _string_with_cache_new(self->needle.expr, self->ignore_case);
+      if (obj_with_cache)
+        g_ptr_array_add(self->needle.cached_strings, obj_with_cache);
+      success = !!obj_with_cache;
+    }
+
+  filterx_object_unref(needle);
+  return success;
+}
+
 static gboolean
 _expr_affix_cache_needle(FilterXExprAffix *self)
 {
   if (filterx_expr_is_literal(self->needle.expr))
     {
-      FilterXStringWithCache *obj_with_cache =  _string_with_cache_new(self->needle.expr, self->ignore_case);
-      if (!obj_with_cache)
+      if (!_cache_needle_literal(self))
         goto error;
-      g_ptr_array_add(self->needle.cached_strings, obj_with_cache);
     }
   else if (filterx_expr_is_literal_list(self->needle.expr))
     {
@@ -232,6 +279,8 @@ _expr_affix_cache_needle(FilterXExprAffix *self)
 
 error:
   g_ptr_array_remove_range(self->needle.cached_strings, 0, self->needle.cached_strings->len);
+  /* the needle is evaluated at runtime instead, which reports its own errors */
+  filterx_eval_clear_errors();
   return FALSE;
 }
 
@@ -324,10 +373,11 @@ _eval_against_needle_expr(FilterXExprAffix *self, const gchar *haystack, gsize h
   if (!needle_obj)
     return NULL;
 
-  /* FIXME: why wouldn't this work for a list??? */
-  FilterXObject *result = _eval_against_needle_expr_single(self, haystack, haystack_len, needle_obj);
-  if (!result)
+  FilterXObject *result;
+  if (filterx_object_is_type(filterx_ref_unwrap_ro(needle_obj), &FILTERX_TYPE_NAME(sequence)))
     result = _eval_against_needle_expr_list(self, haystack, haystack_len, needle_obj);
+  else
+    result = _eval_against_needle_expr_single(self, haystack, haystack_len, needle_obj);
   if (!result)
     filterx_eval_push_error("Failed to process needle: Needle must be a string value or a list of strings", needle_obj);
 
