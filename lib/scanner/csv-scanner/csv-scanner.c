@@ -618,6 +618,34 @@ csv_scanner_append_rest(CSVScanner *self)
 }
 
 gboolean
+csv_scanner_options_allow_plain_unquoted_values(CSVScannerOptions *options)
+{
+  return !options->delimiters &&
+         !options->string_delimiters &&
+         !options->quotes_start &&
+         !options->null_value &&
+         (options->flags & CSV_SCANNER_STRIP_WHITESPACE) == 0 &&
+         options->dialect != CSV_SCANNER_ESCAPE_UNQUOTED_DELIMITER;
+}
+
+/*
+ * The generic parser, specialized for an unquoted value and options that
+ * leave it alone: no whitespace stripping, no escaping outside of quotes, no
+ * null value, the default delimiter.  The value is everything up to the next
+ * delimiter, which is consumed.
+ */
+static void
+_parse_plain_unquoted_value(CSVScanner *self)
+{
+  const gchar *delim = strchrnul(self->src, DEFAULT_DELIM_CHAR);
+
+  self->current_quote = 0;
+  self->current_value_start_ofs = self->src - self->input;
+  g_string_append_len(self->current_value, self->src, delim - self->src);
+  self->src = *delim ? delim + 1 : delim;
+}
+
+gboolean
 csv_scanner_scan_next(CSVScanner *self)
 {
   if (!_switch_to_next_column(self))
@@ -634,6 +662,11 @@ csv_scanner_scan_next(CSVScanner *self)
       /* no more input data and a real column, not a greedy one */
       self->state = self->expected_columns == 0 ? CSV_STATE_FINISH : CSV_STATE_PARTIAL_INPUT;
       return FALSE;
+    }
+  else if (self->plain_unquoted_values && self->src[0] != '"' && self->src[0] != '\'')
+    {
+      _parse_plain_unquoted_value(self);
+      return TRUE;
     }
   else
     {
@@ -655,6 +688,7 @@ csv_scanner_init(CSVScanner *scanner, CSVScannerOptions *options, const gchar *i
   scanner->current_value_start_pos = NULL;
   scanner->current_column = 0;
   scanner->options = options;
+  scanner->plain_unquoted_values = csv_scanner_options_allow_plain_unquoted_values(options);
 }
 
 void

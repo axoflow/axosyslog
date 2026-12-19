@@ -864,16 +864,22 @@ filterx_dict_new(void)
 }
 
 FilterXObject *
-filterx_dict_sized_new(gsize init_size)
+filterx_dict_sized_new_bare(gsize init_size)
 {
   if (init_size == 0)
-    return filterx_dict_new();
+    return filterx_dict_new_bare();
 
   if (init_size < FILTERX_DICT_MIN_SIZE)
     init_size = FILTERX_DICT_MIN_SIZE;
   init_size = init_size * 3 / 2;
 
-  FilterXObject *self = _filterx_dict_new_bare_with_table(_table_new(init_size));
+  return _filterx_dict_new_bare_with_table(_table_new(init_size));
+}
+
+FilterXObject *
+filterx_dict_sized_new(gsize init_size)
+{
+  FilterXObject *self = filterx_dict_sized_new_bare(init_size);
   filterx_object_cow_prepare(&self);
   return self;
 }
