@@ -128,6 +128,29 @@ _load_correlation_state(GroupingParser *self, GlobalConfig *cfg)
                                   (GDestroyNotify)log_pipe_unref);
 }
 
+/* the name the state of @self is handed over under on reload: the
+ * instances of an object referenced more than once are told apart by where
+ * they are, see log_pipe_get_clone_path() */
+const gchar *
+grouping_parser_format_persist_name(GroupingParser *self, const gchar *kind)
+{
+  static gchar persist_name[1024];
+  LogPipe *s = &self->super.super.super;
+  gint len;
+
+  if (s->persist_name)
+    len = g_snprintf(persist_name, sizeof(persist_name), "%s.%s", kind, s->persist_name);
+  else
+    len = g_snprintf(persist_name, sizeof(persist_name), "%s(%s,scope=%d)", kind,
+                     self->key_template->template_str, self->scope);
+
+  const gchar *clone_path = log_pipe_get_clone_path(s);
+  if (clone_path && len < sizeof(persist_name))
+    g_snprintf(persist_name + len, sizeof(persist_name) - len, "(path=%s)", clone_path);
+
+  return persist_name;
+}
+
 static void
 _store_data_in_persist(GroupingParser *self, GlobalConfig *cfg)
 {

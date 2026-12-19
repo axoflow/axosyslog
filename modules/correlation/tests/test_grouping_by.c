@@ -186,6 +186,128 @@ Test(grouping_by, cfg_persist_name_equal)
   g_free(persist_name2);
 }
 
+/*
+ * persist names of the instances of a grouping-by() referenced from
+ * several places, see log_pipe_get_clone_path()
+ */
+
+#define GBY_PARSER_DEFINITION \
+  "source s0 { internal(); };\n" \
+  "source s1 { internal(); };\n" \
+  "source s2 { internal(); };\n" \
+  "parser p_gby { grouping-by(key(\"$HOST\") aggregate(value(\"x\" \"y\")) timeout(10)); };\n"
+
+/* the persist names of the grouping-by() instances of @log_paths, in the
+ * order they were compiled in, as a single string: "name1|name2|..." */
+static gchar *
+_compile_persist_names(const gchar *log_paths)
+{
+  cfg_free(configuration);
+  configuration = cfg_new_snippet();
+  cfg_load_module(configuration, "basicfuncs");
+  cfg_load_module(configuration, "correlation");
+
+  gchar *config = g_strconcat(GBY_PARSER_DEFINITION, log_paths, NULL);
+  cr_assert(parse_config(config, LL_CONTEXT_ROOT, NULL, NULL), "%s", config);
+  g_free(config);
+  cr_assert(cfg_tree_compile(&configuration->tree));
+
+  GString *names = g_string_new("");
+  GPtrArray *pipes = configuration->tree.initialized_pipes;
+  for (guint i = 0; i < pipes->len; i++)
+    {
+      LogPipe *pipe = g_ptr_array_index(pipes, i);
+      const gchar *persist_name = log_pipe_get_persist_name(pipe);
+
+      if (!persist_name || !g_str_has_prefix(persist_name, "grouping-by("))
+        continue;
+      if (names->len)
+        g_string_append_c(names, '|');
+      g_string_append(names, persist_name);
+    }
+  return g_string_free(names, FALSE);
+}
+
+#define GBY_NAME "grouping-by($HOST,scope=0)"
+
+Test(grouping_by, single_instance_has_no_path_in_its_persist_name)
+{
+  gchar *names = _compile_persist_names("log { source(s1); parser(p_gby); };\n");
+
+  cr_assert_str_eq(names, GBY_NAME);
+  g_free(names);
+}
+
+Test(grouping_by, instances_are_told_apart_by_the_pipes_before_them)
+{
+  gchar *names = _compile_persist_names("log { source(s1); parser(p_gby); };\n"
+                                        "log { source(s2); parser(p_gby); };\n");
+
+  cr_assert_str_eq(names,
+                   GBY_NAME "(path=source(s1)>parser(p_gby)>parser)|"
+                   GBY_NAME "(path=source(s2)>parser(p_gby)>parser)");
+  g_free(names);
+}
+
+Test(grouping_by, instance_keeps_its_persist_name_when_a_reference_is_added_before_it)
+{
+  gchar *before = _compile_persist_names("log { source(s1); parser(p_gby); };\n"
+                                         "log { source(s2); parser(p_gby); };\n");
+  gchar *after = _compile_persist_names("log { source(s0); parser(p_gby); };\n"
+                                        "log { source(s1); parser(p_gby); };\n"
+                                        "log { source(s2); parser(p_gby); };\n");
+
+  /* the clone that used to be the first one keeps its state */
+  gchar *expected = g_strconcat(GBY_NAME "(path=source(s0)>parser(p_gby)>parser)|", before, NULL);
+  cr_assert_str_eq(after, expected);
+
+  g_free(expected);
+  g_free(before);
+  g_free(after);
+}
+
+Test(grouping_by, branches_of_a_conditional_and_a_junction_have_paths_of_their_own)
+{
+  gchar *names = _compile_persist_names("log { source(s1);\n"
+                                        "  if { parser(p_gby); } else { parser(p_gby); };\n"
+                                        "  junction {\n"
+                                        "    channel { parser(p_gby); };\n"
+                                        "    channel { rewrite { set(\"x\" value(\"y\")); }; parser(p_gby); };\n"
+                                        "  };\n"
+                                        "  parser(p_gby);\n"
+                                        "};\n");
+
+  cr_assert_str_eq(names,
+                   GBY_NAME "(path=source(s1)>if>parser(p_gby)>parser)|"
+                   GBY_NAME "(path=source(s1)>else>parser(p_gby)>parser)|"
+                   GBY_NAME "(path=source(s1)>conditional>parser(p_gby)>parser)|"
+                   GBY_NAME "(path=source(s1)>conditional>rewrite>parser(p_gby)>parser)|"
+                   GBY_NAME "(path=source(s1)>conditional>junction>parser(p_gby)>parser)");
+  g_free(names);
+}
+
+Test(grouping_by, instances_at_the_same_path_are_numbered)
+{
+  gchar *names = _compile_persist_names("log { source(s1); parser(p_gby); destination { }; };\n"
+                                        "log { source(s1); parser(p_gby); };\n");
+
+  cr_assert_str_eq(names,
+                   GBY_NAME "(path=source(s1)>parser(p_gby)>parser)|"
+                   GBY_NAME "(path=source(s1)>parser(p_gby)>parser#1)");
+  g_free(names);
+}
+
+Test(grouping_by, named_log_path_is_part_of_the_path)
+{
+  gchar *names = _compile_persist_names("log first { source(s1); parser(p_gby); };\n"
+                                        "log second { source(s1); parser(p_gby); };\n");
+
+  cr_assert_str_eq(names,
+                   GBY_NAME "(path=log(first)>source(s1)>parser(p_gby)>parser)|"
+                   GBY_NAME "(path=log(second)>source(s1)>parser(p_gby)>parser)");
+  g_free(names);
+}
+
 static void
 setup(void)
 {
