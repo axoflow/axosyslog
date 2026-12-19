@@ -8,6 +8,7 @@ set(FILTERX_HEADERS
     filterx/expr-break.h
     filterx/expr-comparison.h
     filterx/expr-compound.h
+    filterx/expr-atomic.h
     filterx/expr-condition.h
     filterx/expr-done.h
     filterx/expr-drop.h
@@ -46,6 +47,7 @@ set(FILTERX_HEADERS
     filterx/filterx-metrics.h
     filterx/filterx-object.h
     filterx/filterx-parser.h
+    filterx/filterx-named-body.h
     filterx/filterx-pipe.h
     filterx/filterx-private.h
     filterx/filterx-ref.h
@@ -107,6 +109,7 @@ set(FILTERX_SOURCES
     filterx/expr-break.c
     filterx/expr-comparison.c
     filterx/expr-compound.c
+    filterx/expr-atomic.c
     filterx/expr-condition.c
     filterx/expr-done.c
     filterx/expr-drop.c
@@ -145,6 +148,7 @@ set(FILTERX_SOURCES
     filterx/filterx-metrics.c
     filterx/filterx-object.c
     filterx/filterx-parser.c
+    filterx/filterx-named-body.c
     filterx/filterx-pipe.c
     filterx/filterx-private.c
     filterx/filterx-ref.c
@@ -263,7 +267,7 @@ if(SYSLOG_NG_ENABLE_JIT)
       OUTPUT "${_bc}"
       COMMAND ${CMAKE_COMMAND} -E make_directory "${_bc_dir}"
       COMMAND ${LLVM_CLANG}
-              -D_GNU_SOURCE=1 -D_LARGEFILE64_SOURCE=1
+              -D_GNU_SOURCE=1 -D_LARGEFILE64_SOURCE=1 -DSYSLOG_NG_FILTERX_JIT_BITCODE=1
               "-I$<JOIN:$<TARGET_PROPERTY:syslog-ng,INCLUDE_DIRECTORIES>,;-I>"
               -emit-llvm -O3 --no-warnings -mno-outline-atomics
               -MMD -MP -MT "${_bc}" -MF "${_bc}.d"

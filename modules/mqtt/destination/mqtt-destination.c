@@ -157,6 +157,33 @@ _set_client_id(LogPipe *d)
   g_free(tmp_client_id);
 }
 
+/* The workers create their client when starting up, and a worker failing to
+ * start aborts syslog-ng.  MQTTClient_create() rejects some options (e.g. a
+ * client-id that is not valid UTF-8, or a TLS address with a paho library
+ * built without TLS): create one here, so that those fail the configuration
+ * instead.  It doesn't connect. */
+static gboolean
+_check_client_options(MQTTDestinationDriver *self)
+{
+  MQTTClient client;
+  gint rc;
+
+  if ((rc = MQTTClient_create(&client, mqtt_client_options_get_address(&self->options),
+                              mqtt_client_options_get_client_id(&self->options),
+                              MQTTCLIENT_PERSISTENCE_NONE, NULL)) != MQTTCLIENT_SUCCESS)
+    {
+      msg_error("mqtt: error creating mqtt client",
+                evt_tag_str("address", mqtt_client_options_get_address(&self->options)),
+                evt_tag_str("error_code", MQTTClient_strerror(rc)),
+                evt_tag_str("client_id", mqtt_client_options_get_client_id(&self->options)),
+                log_pipe_location_tag(&self->super.super.super.super));
+      return FALSE;
+    }
+
+  MQTTClient_destroy(&client);
+  return TRUE;
+}
+
 static gboolean
 _init(LogPipe *d)
 {
@@ -200,7 +227,7 @@ _init(LogPipe *d)
   if (mqtt_client_options_get_client_id(&self->options) == NULL)
     _set_client_id(d);
 
-  return TRUE;
+  return _check_client_options(self);
 }
 
 static void

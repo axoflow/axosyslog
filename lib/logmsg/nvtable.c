@@ -870,32 +870,62 @@ nv_table_unref(NVTable *self)
     }
 }
 
-/**
- * nv_table_clone:
- * @self: payload to clone
- * @additional_space: specifies how much additional space is needed in
- *                    the newly allocated clone
- *
- **/
-NVTable *
-nv_table_clone(NVTable *self, guint32 memory_needed)
+/*
+ * The size of a clone of @self that has room for a new value of
+ * @memory_needed bytes, see nv_table_clone().
+ */
+gsize
+nv_table_get_clone_size(NVTable *self, guint32 memory_needed)
 {
-  NVTable *new;
-  gsize new_size;
+  return nv_table_get_next_size(self, NV_TABLE_BOUND(memory_needed) + sizeof(NVEntry) + sizeof(NVIndexEntry));
+}
 
-  new_size = nv_table_get_next_size(self, NV_TABLE_BOUND(memory_needed) + sizeof(NVEntry) + sizeof(NVIndexEntry));
-  new = g_malloc(new_size);
+static NVTable *
+_copy_into(NVTable *self, gpointer space, gsize size, gboolean borrowed)
+{
+  NVTable *new = (NVTable *) space;
+
   memcpy(new, self, sizeof(NVTable) + self->num_static_entries * sizeof(self->static_entries[0]) + self->index_size *
          sizeof(NVIndexEntry));
-  new->size = new_size;
+  new->size = size;
   new->ref_cnt = 1;
-  new->borrowed = FALSE;
+  new->borrowed = borrowed;
 
   memcpy(NV_TABLE_ADDR(new, new->size - new->used),
          NV_TABLE_ADDR(self, self->size - self->used),
          self->used);
 
   return new;
+}
+
+/**
+ * nv_table_clone:
+ * @self: payload to clone
+ * @memory_needed: specifies how much additional space is needed in
+ *                 the newly allocated clone
+ *
+ **/
+NVTable *
+nv_table_clone(NVTable *self, guint32 memory_needed)
+{
+  gsize new_size = nv_table_get_clone_size(self, memory_needed);
+
+  return _copy_into(self, g_malloc(new_size), new_size, FALSE);
+}
+
+/*
+ * Clone @self into @space, memory owned by the caller (e.g. the LogMessage
+ * allocation), just like nv_table_init_borrowed() does for an empty table.
+ * @space_len is normally nv_table_get_clone_size().  The clone is moved to
+ * its own allocation by nv_table_realloc() once it outgrows @space.
+ */
+NVTable *
+nv_table_clone_borrowed(NVTable *self, gpointer space, gsize space_len)
+{
+  space_len &= ~3;
+  g_assert(space_len >= self->size - nv_table_get_available(self));
+
+  return _copy_into(self, space, space_len, TRUE);
 }
 
 

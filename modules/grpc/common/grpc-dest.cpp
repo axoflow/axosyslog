@@ -111,6 +111,17 @@ DestDriver::init()
       return false;
     }
 
+  /* built once and shared by the workers: building them may fail (e.g. a
+   * key file that doesn't contain a service account key, or no application
+   * default credentials), which should fail the config, not a worker
+   * starting up later */
+  credentials = credentials_builder.build();
+  if (!credentials)
+    {
+      msg_error("Error querying gRPC credentials", log_pipe_location_tag(&super->super.super.super.super));
+      return false;
+    }
+
   if (this->worker_partition_key.rdbuf()->in_avail() && !this->set_worker_partition_key())
     return false;
 
@@ -133,7 +144,9 @@ bool
 DestDriver::deinit()
 {
   metrics.deinit();
-  return log_threaded_dest_driver_deinit_method(&super->super.super.super.super);
+  bool result = log_threaded_dest_driver_deinit_method(&super->super.super.super.super);
+  credentials.reset();
+  return result;
 }
 
 bool

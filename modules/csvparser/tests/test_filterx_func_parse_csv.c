@@ -35,6 +35,7 @@
 #include "filterx/filterx-sequence.h"
 #include "scanner/csv-scanner/csv-scanner.h"
 #include "filterx/object-primitive.h"
+#include "filterx/object-extractor.h"
 
 static FilterXObject *
 _generate_string_list(const gchar *elts, ...)
@@ -507,6 +508,116 @@ Test(filterx_func_parse_csv, test_optional_argument_delimiter_unable_to_set_with
 
   filterx_expr_unref(func);
   g_error_free(err);
+}
+
+static FilterXObject *
+_eval_parse_csv_greedy(const gchar *input, FilterXObject *col_names, gboolean greedy)
+{
+  GList *args = NULL;
+  args = g_list_append(args, filterx_function_arg_new(NULL, filterx_literal_new(filterx_string_new(input, -1))));
+  if (col_names)
+    args = g_list_append(args, filterx_function_arg_new(FILTERX_FUNC_PARSE_CSV_ARG_NAME_COLUMNS,
+                                                        filterx_literal_new(col_names)));
+  if (greedy)
+    args = g_list_append(args, filterx_function_arg_new(FILTERX_FUNC_PARSE_CSV_ARG_NAME_GREEDY,
+                                                        filterx_literal_new(filterx_boolean_new(TRUE))));
+
+  GError *err = NULL;
+  GError *args_err = NULL;
+  FilterXExpr *func = filterx_function_parse_csv_new(filterx_function_args_new(args, &args_err), &err);
+  cr_assert_null(args_err);
+  cr_assert_null(err);
+
+  FilterXObject *obj = init_and_eval_expr(func);
+  cr_assert_not_null(obj);
+  filterx_expr_unref(func);
+  return obj;
+}
+
+static FilterXObject *
+_eval_parse_csv(const gchar *input, FilterXObject *col_names)
+{
+  return _eval_parse_csv_greedy(input, col_names, FALSE);
+}
+
+static void
+_assert_marshals_to(FilterXObject *obj, const gchar *input, const gchar *expected_json)
+{
+  GString *repr = scratch_buffers_alloc();
+  LogMessageValueType lmvt;
+  cr_assert(filterx_object_marshal(obj, repr, &lmvt));
+  cr_assert_str_eq(repr->str, expected_json, "input: %s", input);
+  filterx_object_unref(obj);
+}
+
+static void
+_assert_parse_csv_columns(const gchar *input, FilterXObject *col_names, const gchar *expected_json)
+{
+  _assert_marshals_to(_eval_parse_csv(input, col_names), input, expected_json);
+}
+
+static void
+_assert_parse_csv_list(const gchar *input, const gchar **expected, gsize expected_len)
+{
+  FilterXObject *obj = _eval_parse_csv(input, NULL);
+
+  guint64 len;
+  cr_assert(filterx_object_len(obj, &len));
+  cr_assert_eq(len, expected_len, "input: %s", input);
+  for (gsize i = 0; i < expected_len; i++)
+    {
+      FilterXObject *elt = filterx_sequence_get_subscript(obj, i);
+      const gchar *value;
+      gsize value_len;
+      cr_assert(filterx_object_extract_string_ref(elt, &value, &value_len));
+      cr_assert_eq(value_len, strlen(expected[i]), "input: %s, index: %" G_GSIZE_FORMAT, input, i);
+      cr_assert(memcmp(value, expected[i], value_len) == 0, "input: %s, index: %" G_GSIZE_FORMAT, input, i);
+      filterx_object_unref(elt);
+    }
+  filterx_object_unref(obj);
+}
+
+Test(filterx_func_parse_csv, test_empty_values_and_trailing_delimiter)
+{
+  _assert_parse_csv_columns("a,,b,", _generate_string_list("1", "2", "3", "4", "5", NULL),
+                            "{\"1\":\"a\",\"2\":\"\",\"3\":\"b\"}");
+  _assert_parse_csv_columns(",", _generate_string_list("1", "2", NULL), "{\"1\":\"\"}");
+}
+
+Test(filterx_func_parse_csv, test_fewer_and_more_values_than_columns)
+{
+  _assert_parse_csv_columns("a,b", _generate_string_list("1", "2", "3", "4", NULL), "{\"1\":\"a\",\"2\":\"b\"}");
+  _assert_parse_csv_columns("a,b,c,d", _generate_string_list("1", "2", NULL), "{\"1\":\"a\",\"2\":\"b\"}");
+}
+
+Test(filterx_func_parse_csv, test_quote_characters_in_the_input)
+{
+  /* a value starting with a quote is quoted, a quote inside a value is literal */
+  _assert_parse_csv_columns("a,\"b,c\",d'e", _generate_string_list("1", "2", "3", NULL),
+                            "{\"1\":\"a\",\"2\":\"b,c\",\"3\":\"d'e\"}");
+  _assert_parse_csv_columns("a,'b,c'", _generate_string_list("1", "2", NULL),
+                            "{\"1\":\"a\",\"2\":\"b,c\"}");
+  /* values after a quoted one */
+  _assert_parse_csv_columns("a,\"b,c\",d,,e,f", _generate_string_list("1", "2", "3", "4", "5", NULL),
+                            "{\"1\":\"a\",\"2\":\"b,c\",\"3\":\"d\",\"4\":\"\",\"5\":\"e\"}");
+  _assert_parse_csv_columns("\"a\",b", _generate_string_list("1", "2", NULL),
+                            "{\"1\":\"a\",\"2\":\"b\"}");
+}
+
+Test(filterx_func_parse_csv, test_greedy_last_column_of_an_empty_input)
+{
+  _assert_marshals_to(_eval_parse_csv_greedy("", _generate_string_list("1st", NULL), TRUE), "", "{\"1st\":\"\"}");
+}
+
+Test(filterx_func_parse_csv, test_values_without_columns)
+{
+  const gchar *with_empty_values[] = { "", "x", "", "y" };
+  _assert_parse_csv_list(",x,,y,", with_empty_values, G_N_ELEMENTS(with_empty_values));
+
+  const gchar *with_a_quoted_value[] = { "x", "y,z", "", "w" };
+  _assert_parse_csv_list("x,\"y,z\",,w", with_a_quoted_value, G_N_ELEMENTS(with_a_quoted_value));
+
+  _assert_parse_csv_list("", NULL, 0);
 }
 
 static void

@@ -32,9 +32,10 @@
 
 #define FILTERX_EVAL_SNAPSHOT_INITIAL_AREA_SIZE 512
 
+TLS_BLOCK_DEFINE(filterx_eval);
+
 TLS_BLOCK_START
 {
-  FilterXEvalContext *eval_context;
   FilterXAllocator eval_allocator;
   /* the weak refs and the kept environments of the root evaluations of
    * the thread: emptied, not freed, when one ends, see
@@ -44,7 +45,7 @@ TLS_BLOCK_START
 }
 TLS_BLOCK_END;
 
-#define eval_context   __tls_deref(eval_context)
+#define eval_context   __tls_deref_named(filterx_eval, context)
 #define eval_allocator __tls_deref(eval_allocator)
 #define eval_weak_refs __tls_deref(eval_weak_refs)
 #define eval_kept_envs __tls_deref(eval_kept_envs)
@@ -56,7 +57,7 @@ TLS_BLOCK_END;
 #define FAILURE_INFO_PREALLOC_SIZE 16
 
 FilterXEvalContext *
-filterx_eval_get_context(void)
+filterx_eval_get_context_func(void)
 {
   return eval_context;
 }
@@ -70,7 +71,7 @@ filterx_eval_get_scope(void)
 }
 
 void
-filterx_eval_set_context(FilterXEvalContext *context)
+filterx_eval_set_context_func(FilterXEvalContext *context)
 {
   eval_context = context;
 }
@@ -86,9 +87,9 @@ _push_new_error(FilterXEvalContext *context)
       return NULL;
     }
 
-  context->error_count++;
-
-  return &context->errors[context->error_count - 1];
+  FilterXError *error = &context->errors[context->error_count++];
+  memset(error, 0, sizeof(*error));
+  return error;
 }
 
 static void
@@ -168,7 +169,7 @@ filterx_eval_push_error_info_printf(const gchar *message, const gchar *fmt, ...)
 }
 
 static void
-_clear_errors(FilterXEvalContext *context)
+_clear_pushed_errors(FilterXEvalContext *context)
 {
   for (gint i = 0; i < context->error_count; i++)
     {
@@ -176,6 +177,21 @@ _clear_errors(FilterXEvalContext *context)
     }
 
   context->error_count = 0;
+}
+
+static inline void
+_clear_errors(FilterXEvalContext *context)
+{
+  if (G_LIKELY(context->error_count == 0))
+    return;
+
+  _clear_pushed_errors(context);
+}
+
+static inline void
+_zero_context(FilterXEvalContext *context)
+{
+  memset(context, 0, G_STRUCT_OFFSET(FilterXEvalContext, errors));
 }
 
 void
@@ -415,7 +431,7 @@ filterx_eval_begin_context(FilterXEvalContext *context,
 {
   filterx_scope_set_message(scope, msg);
 
-  memset(context, 0, sizeof(*context));
+  _zero_context(context);
   context->msg = msg;
   context->scope = scope;
 
@@ -431,6 +447,7 @@ filterx_eval_begin_context(FilterXEvalContext *context,
            * they reach a fork point.
            */
           filterx_allocator_save_position(context->allocator, &context->allocator_position);
+          context->allocator_position_saved = TRUE;
         }
       context->failure_info = previous_context->failure_info;
       context->failure_info_collect_falsy = previous_context->failure_info_collect_falsy;
@@ -465,13 +482,28 @@ filterx_eval_end_context(FilterXEvalContext *context)
           g_array_free(context->failure_info, TRUE);
         }
     }
-  else if (filterx_scope_is_fork_point(context->previous_context->scope))
+  else if (context->allocator_position_saved)
     {
       /* we can only drop our weakrefs/allocator if we are not reusing variables
        * from previous scopes (this is only allowed until a fork point is reached).
+       *
+       * NOTE: the fork may end while we are running (see
+       * filterx_eval_end_fork()), our descendants may move variables out of
+       * the previous scopes from then on.  The position saved in
+       * filterx_eval_begin_context() is discarded then instead of being
+       * restored: our allocations are released by the outermost context,
+       * like those of a scope that did not start at a fork point.  It has
+       * to be dropped all the same, as the positions are restored in order.
        */
-      g_ptr_array_set_size(context->weak_refs, context->weak_refs_offset);
-      filterx_allocator_restore_position(context->allocator, &context->allocator_position);
+      if (filterx_scope_is_fork_point(context->previous_context->scope))
+        {
+          g_ptr_array_set_size(context->weak_refs, context->weak_refs_offset);
+          filterx_allocator_restore_position(context->allocator, &context->allocator_position);
+        }
+      else
+        {
+          filterx_allocator_discard_position(context->allocator, &context->allocator_position);
+        }
     }
 
   context->failure_info = NULL;
@@ -483,10 +515,35 @@ filterx_eval_end_context(FilterXEvalContext *context)
   filterx_eval_set_context(context->previous_context);
 }
 
+/*
+ * The first direct change of the message in an atomic frame: the frame
+ * keeps the message as it is and the change goes to a clone, even if the
+ * message is writable, so the frame can be discarded.
+ *
+ * The clone takes over the ack the path owes for the message when it is
+ * acked (log_msg_clone_ack()), which happens on a discard too.  So the
+ * message gets an ack of its own here, released when the frame closes:
+ * by acking the clone on a discard, by acking the message on a commit.
+ */
+static void
+_atomic_frame_clone_message(FilterXEvalContext *context, FilterXAtomicFrame *frame)
+{
+  g_assert(context->path_options);
+
+  LogMessage *msg = context->msg;
+
+  log_msg_add_ack(msg, context->path_options);
+  frame->saved_msg = msg;
+  context->msg = log_msg_clone_cow(msg, context->path_options);
+  filterx_scope_set_message(context->scope, context->msg);
+}
+
 LogMessage *
 filterx_eval_make_message_writable(FilterXEvalContext *context)
 {
-  if (log_msg_is_write_protected(context->msg))
+  if (G_UNLIKELY(context->atomic_frame && !context->atomic_frame->saved_msg))
+    _atomic_frame_clone_message(context, context->atomic_frame);
+  else if (log_msg_is_write_protected(context->msg))
     {
       g_assert(context->path_options);
       filterx_scope_set_message(context->scope, log_msg_make_writable(&context->msg, context->path_options));
@@ -494,10 +551,103 @@ filterx_eval_make_message_writable(FilterXEvalContext *context)
   return context->msg;
 }
 
+gsize
+filterx_eval_get_atomic_frame_size(FilterXEvalContext *context, FilterXScopeVariableLayout *layout)
+{
+  return filterx_scope_get_frame_alloc_size(context->scope, layout);
+}
+
+void
+filterx_eval_begin_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame, FilterXScopeVariableLayout *layout,
+                          FilterXScope *scope_storage, gsize scope_storage_size)
+{
+  filterx_scope_begin_frame(scope_storage, scope_storage_size, context->scope, layout);
+
+  frame->outer = context->atomic_frame;
+  frame->scope = context->scope;
+  frame->saved_msg = NULL;
+  frame->error_count = context->error_count;
+
+  context->scope = scope_storage;
+  context->atomic_frame = frame;
+}
+
+static void
+_end_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame)
+{
+  g_assert(context->atomic_frame == frame);
+
+  context->scope = frame->scope;
+  context->atomic_frame = frame->outer;
+}
+
+void
+filterx_eval_commit_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame)
+{
+  FilterXScope *frame_scope = context->scope;
+
+  _end_atomic(context, frame);
+  filterx_scope_commit_frame(frame_scope);
+
+  if (!frame->saved_msg)
+    return;
+
+  /* the outer frame has to be able to restore the message as it was
+   * before the outer frame changed it */
+  FilterXAtomicFrame *outer = frame->outer;
+  if (outer && !outer->saved_msg)
+    outer->saved_msg = frame->saved_msg;
+  else
+    log_msg_drop(frame->saved_msg, context->path_options, AT_PROCESSED);
+  frame->saved_msg = NULL;
+}
+
+static void
+_discard_errors_since(FilterXEvalContext *context, gint error_count)
+{
+  if (context->error_count <= error_count)
+    return;
+
+  if (debug_flag)
+    {
+      gchar buf[FILTERX_EVAL_ERROR_IDX_FMT_SIZE];
+
+      for (gint err_idx = error_count; err_idx < context->error_count; err_idx++)
+        {
+          msg_debug("FILTERX ATOMIC ROLLBACK",
+                    filterx_eval_format_error_index_tag(err_idx, buf),
+                    filterx_eval_format_error_location_tag(err_idx),
+                    filterx_eval_format_error_tag(err_idx));
+        }
+    }
+
+  for (gint i = error_count; i < context->error_count; i++)
+    filterx_error_clear(&context->errors[i]);
+  context->error_count = error_count;
+}
+
+void
+filterx_eval_discard_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame, gboolean drop_errors)
+{
+  FilterXScope *frame_scope = context->scope;
+
+  _end_atomic(context, frame);
+  filterx_scope_discard_frame(frame_scope);
+  if (drop_errors)
+    _discard_errors_since(context, frame->error_count);
+
+  if (!frame->saved_msg)
+    return;
+
+  log_msg_drop(context->msg, context->path_options, AT_PROCESSED);
+  context->msg = frame->saved_msg;
+  frame->saved_msg = NULL;
+}
+
 void
 filterx_eval_begin_restricted_context(FilterXEvalContext *context, FilterXEnvironment *env)
 {
-  memset(context, 0, sizeof(*context));
+  _zero_context(context);
   context->weak_refs = env->weak_refs;
   context->eval_control_modifier = FXC_UNSET;
   context->previous_context = filterx_eval_get_context();

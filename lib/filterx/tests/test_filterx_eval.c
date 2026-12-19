@@ -73,14 +73,18 @@ _create_embedded_exprs(gint depth, gboolean set_location)
 static void
 _assert_error_in_logs(gint index)
 {
+  GString *error_log = scratch_buffers_alloc();
+
   if (index == 0)
     {
-      assert_grabbed_log_contains("FILTERX ERROR; err_idx='[1/32]', expr='syslog-ng.conf:0:0|\t"
-                                  "dummy-error-0', error='Dummy error'");
+      g_string_printf(error_log,
+                      "FILTERX ERROR; err_idx='[1/%d]', expr='syslog-ng.conf:0:0|\t"
+                      "dummy-error-0', error='Dummy error'",
+                      FILTERX_CONTEXT_ERROR_STACK_SIZE);
+      assert_grabbed_log_contains(error_log->str);
       return;
     }
 
-  GString *error_log = scratch_buffers_alloc();
   g_string_printf(error_log,
                   "FILTERX ERROR; err_idx='[%d/%d]', expr='syslog-ng.conf:%d:0|\t"
                   "dummy-error-%d', error='Failed to evaluate non-literal: Failed to evaluate expression'",
@@ -222,6 +226,49 @@ Test(filterx_eval, test_filterx_eval_context_dup_keeps_cloned_parent_containers_
 
   filterx_object_unref(cc_dup);
   filterx_eval_context_free_dup(dup_context);
+}
+
+/* a filterx block starts at a fork point, and a final branch further down
+ * its path ends the fork while it runs (see filterx_eval_end_fork()): it
+ * keeps its allocations, but its saved position must not linger for the
+ * enclosing block to trip over when that restores its own */
+Test(filterx_eval, test_filterx_eval_fork_ending_within_a_context_drops_its_allocator_position)
+{
+  LogMessage *msg = log_msg_new_empty();
+  FilterXScope *root_scope = filterx_scope_new(NULL, NULL);
+  FilterXScope *outer_scope = filterx_scope_new(root_scope, NULL);
+  FilterXScope *inner_scope = filterx_scope_new(outer_scope, NULL);
+  FilterXEvalContext root, outer, inner;
+
+  filterx_eval_begin_context(&root, NULL, root_scope, msg);
+  FilterXAllocator *allocator = root.allocator;
+  gint base_position = allocator->position_index;
+
+  filterx_scope_mark_fork_point(root_scope);
+  filterx_eval_begin_context(&outer, &root, outer_scope, msg);
+  cr_assert(eq(int, allocator->position_index, base_position + 1));
+
+  filterx_scope_mark_fork_point(outer_scope);
+  filterx_eval_begin_context(&inner, &outer, inner_scope, msg);
+  cr_assert(eq(int, allocator->position_index, base_position + 2));
+  cr_assert_not_null(filterx_allocator_malloc(allocator, 64, 64));
+
+  /* the fork of the outer scope ends while the inner context runs */
+  filterx_scope_unmark_fork_point(outer_scope);
+  filterx_eval_end_context(&inner);
+  cr_assert(eq(int, allocator->position_index, base_position + 1));
+
+  /* the root scope is still forked: the outer context rolls back */
+  filterx_eval_end_context(&outer);
+  cr_assert(eq(int, allocator->position_index, base_position));
+
+  filterx_scope_unmark_fork_point(root_scope);
+  filterx_eval_end_context(&root);
+
+  filterx_scope_free(inner_scope);
+  filterx_scope_free(outer_scope);
+  filterx_scope_free(root_scope);
+  log_msg_unref(msg);
 }
 
 static void

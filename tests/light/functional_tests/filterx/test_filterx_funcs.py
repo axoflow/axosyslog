@@ -603,7 +603,101 @@ def test_metrics_labels_duplicates(config, syslog_ng):
             labels = metrics_labels();
             labels["foo"] = "foovalue";
             labels["foo"] = "foovalue2";
-            $MSG.dupes = string(labels);
+            $MSG.dupes = repr(labels);
+            dedup_metrics_labels(labels);
+            $MSG.deduped = repr(labels);
+    """,
+    )
+    syslog_ng.start(config)
+
+    assert file_final.get_stats()["processed"] == 1
+    assert file_final.read_log() == r"""{"dupes":"metrics_labels('{foo=\"foovalue\",foo=\"foovalue2\"}')","deduped":"metrics_labels('{foo=\"foovalue2\"}')"}"""
+
+
+def test_metrics_labels_dedup_empty_value_drops_label(config, syslog_ng):
+    (file_final,) = create_config(
+        config, r"""
+            $MSG = {};
+
+            labels = metrics_labels();
+            labels["foo"] = "foovalue";
+            labels["foo"] = "";
+            labels["bar"] = "barvalue";
+            labels["bar"] = null;
+            labels["baz"] = "";
+            labels["baz"] = "bazvalue";
+            dedup_metrics_labels(labels);
+            $MSG.deduped = string(labels);
+
+            update_metric("test_dedup_empty", labels=labels);
+    """,
+    )
+    syslog_ng.start(config)
+
+    assert file_final.get_stats()["processed"] == 1
+    assert file_final.read_log() == r"""{"deduped":"metrics_labels('{baz=\"bazvalue\"}')"}"""
+
+    metric_filters = [MetricFilter("syslogng_test_dedup_empty", {"baz": "bazvalue"})]
+    samples = config.prometheus_stats_handler.get_samples(metric_filters)
+    assert len(samples) == 1
+    assert samples[0].labels == {"baz": "bazvalue"}
+
+
+def test_update_metric_dedups_metrics_labels(config, syslog_ng):
+    (file_final,) = create_config(
+        config, r"""
+            $MSG = {};
+
+            labels = metrics_labels();
+            labels["foo"] = "foovalue";
+            labels["foo"] = "foovalue2";
+            labels["bar"] = "barvalue";
+            labels["bar"] = "";
+            $MSG.dupes = repr(labels);
+
+            update_metric("test_update_dedup", labels=labels);
+            $MSG.used = repr(labels);
+    """,
+    )
+    syslog_ng.start(config)
+
+    assert file_final.get_stats()["processed"] == 1
+    assert file_final.read_log() == r"""{"dupes":"metrics_labels('{foo=\"foovalue\",foo=\"foovalue2\",bar=\"barvalue\"}')","used":"metrics_labels('{foo=\"foovalue2\"}')"}"""
+
+    metric_filters = [MetricFilter("syslogng_test_update_dedup", {"foo": "foovalue2"})]
+    samples = config.prometheus_stats_handler.get_samples(metric_filters)
+    assert len(samples) == 1
+    assert samples[0].labels == {"foo": "foovalue2"}
+
+
+def test_update_metric_with_temporary_metrics_labels(config, syslog_ng):
+    (file_final,) = create_config(
+        config, r"""
+            d = {"foo": "foovalue", "bar": "barvalue"};
+            update_metric("test_temporary_labels", labels=metrics_labels(d));
+    """,
+    )
+    syslog_ng.start(config)
+
+    assert file_final.get_stats()["processed"] == 1
+
+    metric_filters = [MetricFilter("syslogng_test_temporary_labels", {"foo": "foovalue"})]
+    samples = config.prometheus_stats_handler.get_samples(metric_filters)
+    assert len(samples) == 1
+    assert samples[0].labels == {"bar": "barvalue", "foo": "foovalue"}
+
+
+def test_dedup_metrics_labels_keeps_distinct_labels(config, syslog_ng):
+    (file_final,) = create_config(
+        config, r"""
+            $MSG = {};
+
+            labels = metrics_labels();
+            labels["c"] = "1";
+            labels["a"] = "2";
+            labels["b"] = "3";
+            labels["a"] = "4";
+            $MSG.dupes = repr(labels);
             dedup_metrics_labels(labels);
             $MSG.deduped = string(labels);
     """,
@@ -611,7 +705,10 @@ def test_metrics_labels_duplicates(config, syslog_ng):
     syslog_ng.start(config)
 
     assert file_final.get_stats()["processed"] == 1
-    assert file_final.read_log() == r"""{"dupes":"metrics_labels('{foo=\"foovalue\",foo=\"foovalue2\"}')","deduped":"metrics_labels('{foo=\"foovalue2\"}')"}"""
+    assert json.loads(file_final.read_log()) == {
+        "dupes": """metrics_labels('{c="1",a="2",b="3",a="4"}')""",
+        "deduped": """metrics_labels('{a="4",b="3",c="1"}')""",
+    }
 
 
 def test_metrics_labels_empty_value_and_null_value(config, syslog_ng):
