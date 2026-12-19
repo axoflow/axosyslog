@@ -101,19 +101,175 @@ stats_cluster_key_labels_equal(StatsClusterLabel *l1, gsize l1_len, StatsCluster
   return TRUE;
 }
 
-guint
-stats_cluster_key_labels_hash(StatsClusterLabel *labels, gsize labels_len)
+/* sorts by name, stable: a binary insertion sort, the arrays are short (a
+ * few dozen labels at most) and this way sorting allocates nothing */
+void
+stats_cluster_labels_sort(StatsClusterLabel *labels, gsize labels_len)
 {
-  guint hash = 0;
-  for (gsize i = 0; i < labels_len; ++i)
+  for (gsize i = 1; i < labels_len; i++)
     {
-      StatsClusterLabel *label = &labels[i];
-      hash += strn_hash(label->name, label->name_len);
-      if (label->value)
-        hash += strn_hash(label->value, label->value_len);
+      StatsClusterLabel label = labels[i];
+
+      /* the first position whose name sorts after label's: equal names keep
+       * their order */
+      gsize lo = 0, hi = i;
+      while (lo < hi)
+        {
+          gsize mid = lo + (hi - lo) / 2;
+          if (stats_cluster_label_name_cmp(&labels[mid], &label) <= 0)
+            lo = mid + 1;
+          else
+            hi = mid;
+        }
+
+      if (lo == i)
+        continue;
+      memmove(&labels[lo + 1], &labels[lo], (i - lo) * sizeof(labels[0]));
+      labels[lo] = label;
+    }
+}
+
+/*
+ * The labels are packed as one block: for each label the length of its
+ * name, the name, the length of its value and the value.  The lengths make
+ * it unambiguous, so two label arrays give equal blocks if and only if
+ * stats_cluster_key_labels_equal() finds them equal (a NULL and an empty
+ * value are both of length 0 there too).
+ *
+ * A length below 255 is one byte, most label names and values are short.
+ * A longer one is 255 followed by the length in four bytes.  The block
+ * lives in memory only, those four bytes are in host byte order.
+ */
+#define LABELS_BLOB_LONG_LEN 255
+
+static inline gsize
+_packed_len_size(guint32 len)
+{
+  return len < LABELS_BLOB_LONG_LEN ? 1 : 1 + sizeof(len);
+}
+
+static inline gchar *
+_pack_bytes(gchar *dst, const gchar *src, guint32 len)
+{
+  if (len < LABELS_BLOB_LONG_LEN)
+    {
+      *dst++ = (gchar) len;
+    }
+  else
+    {
+      *dst++ = (gchar) LABELS_BLOB_LONG_LEN;
+      memcpy(dst, &len, sizeof(len));
+      dst += sizeof(len);
     }
 
+  /* a missing value is NULL, which memcpy() must not get even for 0 bytes */
+  if (len)
+    memcpy(dst, src, len);
+  return dst + len;
+}
+
+gsize
+stats_cluster_labels_packed_size(const StatsClusterLabel *labels, gsize labels_len)
+{
+  gsize size = 0;
+  for (gsize i = 0; i < labels_len; ++i)
+    size += _packed_len_size(labels[i].name_len) + labels[i].name_len
+            + _packed_len_size(labels[i].value_len) + labels[i].value_len;
+  return size;
+}
+
+/* @dst has room for stats_cluster_labels_packed_size() bytes */
+void
+stats_cluster_labels_pack_to(const StatsClusterLabel *labels, gsize labels_len, gchar *dst)
+{
+  for (gsize i = 0; i < labels_len; ++i)
+    {
+      dst = _pack_bytes(dst, labels[i].name, labels[i].name_len);
+      dst = _pack_bytes(dst, labels[i].value, labels[i].value_len);
+    }
+}
+
+void
+stats_cluster_labels_pack(const StatsClusterLabel *labels, gsize labels_len, GString *blob)
+{
+  gsize start = blob->len;
+  g_string_set_size(blob, start + stats_cluster_labels_packed_size(labels, labels_len));
+  stats_cluster_labels_pack_to(labels, labels_len, blob->str + start);
+}
+
+/* a multiplicative hash, eight bytes at a time */
+guint
+stats_cluster_labels_blob_hash(const gchar *data, gsize len)
+{
+  const guint64 k = G_GUINT64_CONSTANT(0x9E3779B97F4A7C15);
+  guint64 h = G_GUINT64_CONSTANT(0xCBF29CE484222325) ^ (len * k);
+  guint64 w;
+
+  for (; len >= sizeof(w); data += sizeof(w), len -= sizeof(w))
+    {
+      memcpy(&w, data, sizeof(w));
+      h = (h ^ w) * k;
+      h ^= h >> 29;
+    }
+  if (len > 0)
+    {
+      w = 0;
+      memcpy(&w, data, len);
+      h = (h ^ w) * k;
+      h ^= h >> 29;
+    }
+
+  h *= G_GUINT64_CONSTANT(0xBF58476D1CE4E5B9);
+  return (guint) (h ^ (h >> 32));
+}
+
+/* @data is borrowed */
+void
+stats_cluster_labels_blob_init(StatsClusterLabelsBlob *self, const gchar *data, gsize len)
+{
+  self->data = data;
+  self->len = len;
+  self->hash = stats_cluster_labels_blob_hash(data, len);
+}
+
+/* @blob is borrowed, it has to match the labels of @self */
+void
+stats_cluster_key_set_labels_blob(StatsClusterKey *self, const StatsClusterLabelsBlob *blob)
+{
+  self->labels_blob = *blob;
+}
+
+/* the most a key without a block packs its labels into on the stack to hash
+ * them, a larger block goes to the heap */
+#define LABELS_HASH_MAX_STACK_SIZE 4096
+
+static guint
+_labels_hash(const StatsClusterKey *self)
+{
+  if (self->labels_blob.data)
+    return self->labels_blob.hash;
+
+  gsize size = stats_cluster_labels_packed_size(self->labels, self->labels_len);
+  gboolean on_heap = size > LABELS_HASH_MAX_STACK_SIZE;
+  gchar *blob = on_heap ? g_malloc(size) : g_alloca(size);
+
+  stats_cluster_labels_pack_to(self->labels, self->labels_len, blob);
+  guint hash = stats_cluster_labels_blob_hash(blob, size);
+
+  if (on_heap)
+    g_free(blob);
   return hash;
+}
+
+static gboolean
+_labels_equal(const StatsClusterKey *key1, const StatsClusterKey *key2)
+{
+  if (key1->labels_blob.data && key2->labels_blob.data)
+    return key1->labels_blob.hash == key2->labels_blob.hash
+           && key1->labels_blob.len == key2->labels_blob.len
+           && memcmp(key1->labels_blob.data, key2->labels_blob.data, key1->labels_blob.len) == 0;
+
+  return stats_cluster_key_labels_equal(key1->labels, key1->labels_len, key2->labels, key2->labels_len);
 }
 
 StatsClusterLabel *
@@ -151,6 +307,21 @@ stats_cluster_key_clone(StatsClusterKey *dst, const StatsClusterKey *src)
   dst->name = g_strdup(src->name);
   dst->labels = stats_cluster_key_labels_clone(src->labels, src->labels_len);
   dst->labels_len = src->labels_len;
+
+  /* a cloned key always has its own block: it is the one stored in the hash
+   * tables, so every lookup that brings a block compares with a memcmp() */
+  if (src->labels_blob.data)
+    {
+      dst->labels_blob = src->labels_blob;
+      dst->labels_blob.data = g_memdup2(src->labels_blob.data, src->labels_blob.len ? : 1);
+    }
+  else
+    {
+      gsize size = stats_cluster_labels_packed_size(src->labels, src->labels_len);
+      gchar *blob = g_malloc(size ? : 1);
+      stats_cluster_labels_pack_to(src->labels, src->labels_len, blob);
+      stats_cluster_labels_blob_init(&dst->labels_blob, blob, size);
+    }
 
   dst->formatting = src->formatting;
 
@@ -215,6 +386,7 @@ stats_cluster_key_cloned_free(StatsClusterKey *self)
 {
   g_free((gchar *)(self->name));
   stats_cluster_key_labels_free(self->labels, self->labels_len);
+  g_free((gchar *)(self->labels_blob.data));
 
   g_free((gchar *)(self->legacy.id));
   g_free((gchar *)(self->legacy.instance));
@@ -322,7 +494,7 @@ stats_cluster_key_equal(const StatsClusterKey *key1, const StatsClusterKey *key2
     }
 
   return strcmp(key1->name, key2->name) == 0
-         && stats_cluster_key_labels_equal(key1->labels, key1->labels_len, key2->labels, key2->labels_len)
+         && _labels_equal(key1, key2)
          && stats_counter_group_init_equals(&key1->counter_group_init, &key2->counter_group_init);
 }
 
@@ -332,7 +504,7 @@ stats_cluster_key_hash(const StatsClusterKey *self)
   if (stats_cluster_key_is_legacy(self))
     return g_str_hash(self->legacy.id) + g_str_hash(self->legacy.instance) + self->legacy.component;
 
-  return g_str_hash(self->name) + stats_cluster_key_labels_hash(self->labels, self->labels_len);
+  return g_str_hash(self->name) + _labels_hash(self);
 }
 
 StatsCounterItem *
