@@ -34,6 +34,7 @@
 #include "filterx/filterx-config.h"
 #include "filterx/filterx-pipe.h"
 #include "filterx/expr-compound.h"
+#include "filterx/expr-condition.h"
 #include "filterx/expr-literal.h"
 #include "filterx/expr-variable.h"
 #include "filterx/object-primitive.h"
@@ -253,7 +254,7 @@ Test(filterx_continuation, test_each_statement_of_a_compound_gets_its_own_contin
     {
       SuspendExpr *s = _as_suspend(statements[i]);
       cr_assert(s->captured, "statement %" G_GSIZE_FORMAT " captured no continuation", i);
-      cr_assert_eq(s->continuation.parent_compound, block);
+      cr_assert_eq(s->continuation.parent, block);
       cr_assert_eq(s->continuation.statement_expr, statements[i]);
       cr_assert_eq(s->continuation.statement_index, i);
       cr_assert_null(s->continuation.outer);
@@ -274,7 +275,7 @@ Test(filterx_continuation, test_non_compound_parent_inherits_the_enclosing_state
 
   SuspendExpr *s = _as_suspend(suspend);
   cr_assert(s->captured);
-  cr_assert_eq(s->continuation.parent_compound, block);
+  cr_assert_eq(s->continuation.parent, block);
   cr_assert_eq(s->continuation.statement_expr, statement);
   cr_assert_eq(s->continuation.statement_index, 1);
 
@@ -291,13 +292,13 @@ Test(filterx_continuation, test_nested_compound_links_to_the_enclosing_statement
   cr_assert(filterx_expr_init(outer, configuration));
 
   const FilterXEvalContinuation *c = &_as_suspend(suspend)->continuation;
-  cr_assert_eq(c->parent_compound, inner);
+  cr_assert_eq(c->parent, inner);
   cr_assert_eq(c->statement_expr, suspend);
   cr_assert_eq(c->statement_index, 1);
 
   /* the statement of the outer block the inner one is nested in */
   cr_assert_not_null(c->outer);
-  cr_assert_eq(c->outer->parent_compound, outer);
+  cr_assert_eq(c->outer->parent, outer);
   cr_assert_eq(c->outer->statement_expr, if_like);
   cr_assert_eq(c->outer->statement_index, 1);
   cr_assert_null(c->outer->outer);
@@ -322,7 +323,7 @@ Test(filterx_continuation, test_continuations_outlive_init_and_compile_continuat
   /* the chain is owned by the compounds, not by the stack of init: it
    * still reads the same after init returned */
   const FilterXEvalContinuation *c = &_as_suspend(suspend)->continuation;
-  cr_assert_eq(c->outer->parent_compound, outer);
+  cr_assert_eq(c->outer->parent, outer);
   cr_assert_eq(c->outer->outer, &top);
   cr_assert_eq(c->outer->outer->outer, NULL);
 
@@ -476,6 +477,103 @@ Test(filterx_continuation, test_resume_value_is_one_shot)
   _free_expr(block);
 }
 
+/* if (@condition) { t; } else { f; } */
+static FilterXExpr *
+_if_else_new(FilterXExpr *condition)
+{
+  FilterXExpr *conditional = filterx_conditional_new(condition);
+
+  filterx_conditional_set_true_branch(conditional, filterx_compound_expr_new_va(FALSE, _trace_new("t"), NULL));
+  filterx_conditional_set_false_branch(conditional, filterx_compound_expr_new_va(FALSE, _trace_new("f"), NULL));
+  return conditional;
+}
+
+static FilterXEvalResult
+_resume_suspend_with(FilterXExpr *suspend, gboolean value)
+{
+  FilterXObject *resume_value = filterx_boolean_new(value);
+  FilterXEvalResult result = _resume_in_new_context(&_as_suspend(suspend)->continuation, resume_value);
+  filterx_object_unref(resume_value);
+  return result;
+}
+
+Test(filterx_continuation, test_condition_has_a_continuation_of_its_own)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *conditional = _if_else_new(suspend);
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, _trace_new("a"), conditional, NULL);
+
+  cr_assert(filterx_expr_init(block, configuration));
+
+  const FilterXEvalContinuation *c = &_as_suspend(suspend)->continuation;
+  cr_assert_eq(c->parent, conditional);
+  cr_assert_eq(c->statement_expr, suspend);
+  cr_assert_not_null(c->continue_after);
+  cr_assert_eq(c->outer->parent, block);
+  cr_assert_eq(c->outer->statement_index, 1);
+
+  _free_expr(block);
+}
+
+Test(filterx_continuation, test_branches_of_a_conditional_continue_the_enclosing_statement)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *conditional = filterx_conditional_new(_trace_new("cond"));
+  filterx_conditional_set_true_branch(conditional, filterx_compound_expr_new_va(FALSE, suspend, NULL));
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, conditional, _trace_new("c"), NULL);
+
+  cr_assert(filterx_expr_init(block, configuration));
+
+  const FilterXEvalContinuation *c = &_as_suspend(suspend)->continuation;
+  cr_assert(filterx_expr_is_compound(c->parent));
+  cr_assert_eq(c->outer->parent, block);
+
+  cr_assert_eq(_resume_suspend_in_new_context(suspend), FXE_SUCCESS);
+  cr_assert_str_eq(trace->str, "s,c");
+
+  _free_expr(block);
+}
+
+Test(filterx_continuation, test_resume_in_the_condition_picks_the_branch)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, _if_else_new(suspend), _trace_new("c"), NULL);
+  cr_assert(filterx_expr_init(block, configuration));
+
+  cr_assert_eq(_resume_suspend_with(suspend, TRUE), FXE_SUCCESS);
+  cr_assert_str_eq(trace->str, "s,t,c");
+
+  g_string_truncate(trace, 0);
+  cr_assert_eq(_resume_suspend_with(suspend, FALSE), FXE_SUCCESS);
+  cr_assert_str_eq(trace->str, "s,f,c");
+
+  _free_expr(block);
+}
+
+/* the shape of "if atomic { ... } else { ... }": the condition is a block */
+Test(filterx_continuation, test_resume_in_a_block_in_the_condition_picks_the_branch)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *condition = filterx_compound_expr_new_va(FALSE, suspend, _trace_new("after-s"), NULL);
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, _if_else_new(condition), _trace_new("c"), NULL);
+  cr_assert(filterx_expr_init(block, configuration));
+
+  const FilterXEvalContinuation *c = &_as_suspend(suspend)->continuation;
+  cr_assert_eq(c->parent, condition);
+  cr_assert_eq(c->outer->statement_expr, condition);
+
+  cr_assert_eq(_resume_suspend_with(suspend, TRUE), FXE_SUCCESS);
+  cr_assert_str_eq(trace->str, "s,after-s,t,c");
+
+  /* a falsy statement fails the block of the condition and so the
+   * conditional, as without a resume (an atomic turns it into false) */
+  g_string_truncate(trace, 0);
+  cr_assert_eq(_resume_suspend_with(suspend, FALSE), FXE_FAILURE);
+  cr_assert_str_eq(trace->str, "s");
+
+  _free_expr(block);
+}
+
 Test(filterx_continuation, test_unconsumed_resume_value_is_released)
 {
   FilterXExpr *suspend = _suspend_new("s");
@@ -498,7 +596,7 @@ Test(filterx_continuation, test_unconsumed_resume_value_is_released)
   _free_expr(block);
 }
 
-Test(filterx_continuation, test_resume_without_parent_compound_runs_the_statement_alone)
+Test(filterx_continuation, test_resume_without_parent_runs_the_statement_alone)
 {
   FilterXExpr *suspend = _suspend_new("s");
   cr_assert(filterx_expr_init(suspend, configuration));

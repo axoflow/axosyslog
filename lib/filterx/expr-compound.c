@@ -300,9 +300,17 @@ _compound_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
   return filterx_expr_list_foreach_ref(&self->exprs, _expr_walk_cb, args);
 }
 
+static FilterXObject *
+_continue_after_statement(const FilterXEvalContinuation *continuation, FilterXObject *statement_result)
+{
+  if (!statement_result)
+    return NULL;
+  return filterx_compound_expr_continue_after(continuation->parent, continuation->statement_index, statement_result);
+}
+
 /*
  * Give each of our own statements a FilterXEvalContinuation of their own,
- * with parent_compound = s, so that resuming it later re-enters us at the
+ * with parent = s, so that resuming it later re-enters us at the
  * right index (via filterx_compound_expr_eval_ext()) instead of just
  * re-running the statement in isolation.  The continuation of the
  * statement we are nested in becomes outer, so that the enclosing
@@ -317,33 +325,17 @@ static gboolean
 _init_child_with_own_continuation(FilterXExpr *s, FilterXExpr *child, GlobalConfig *cfg)
 {
   FilterXCompoundExpr *self = (FilterXCompoundExpr *) s;
-  FilterXEvalContext *compile_context = filterx_eval_get_context();
 
   /* no context, no continuation to track (e.g. a bare init in a test) */
-  if (!compile_context)
+  if (!filterx_eval_get_context())
     return filterx_expr_init(child, cfg);
-
-  const FilterXEvalContinuation *outer_continuation = compile_context->continuation;
 
   if (!self->continuations)
     self->continuations = g_new0(FilterXEvalContinuation, filterx_expr_list_get_length(&self->exprs));
 
   gsize statement_index = filterx_expr_list_index_of(&self->exprs, child);
-  FilterXEvalContinuation *continuation = &self->continuations[statement_index];
-
-  *continuation = (FilterXEvalContinuation)
-  {
-    .statement_expr = child,
-    .parent_compound = s,
-    .statement_index = statement_index,
-    .outer = outer_continuation,
-  };
-  compile_context->continuation = continuation;
-
-  gboolean ok = filterx_expr_init(child, cfg);
-
-  compile_context->continuation = outer_continuation;
-  return ok;
+  return filterx_eval_init_child_with_continuation(s, child, cfg, &self->continuations[statement_index],
+                                                   statement_index, _continue_after_statement);
 }
 
 #if SYSLOG_NG_ENABLE_JIT
