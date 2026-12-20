@@ -837,17 +837,22 @@ filterx_eval_context_dup(FilterXEvalContext *context, FilterXEnvironment *config
   g_assert(config_env);
 
   /* A snapshot is a fork that runs later, so sync first, like
-   * filterx_eval_begin_fork(). */
-  g_assert(context->path_options || !log_msg_is_write_protected(context->msg));
+   * filterx_eval_begin_fork().  Not in an atomic frame, though: that would
+   * commit the changes of the frame early, filterx_scope_dup() writes them
+   * to the messages of the snapshot instead. */
+  if (!filterx_scope_is_frame(context->scope))
+    {
+      g_assert(context->path_options || !log_msg_is_write_protected(context->msg));
 
-  /* The dirty flag gates filterx_scope_sync(), but an assignment does not set
-   * it: filterx_eval_exec() does, when a block returns.  A fork happens
-   * between blocks, so the flag is already set there, while a snapshot is
-   * taken in the middle of a block, whose changes are not flagged yet.
-   * Forcing it costs a walk at most: the sync only writes the variables
-   * that are assigned or hold a dirty value. */
-  filterx_scope_set_dirty(context->scope);
-  filterx_scope_sync(context->scope, &context->msg, context->path_options);
+      /* The dirty flag gates filterx_scope_sync(), but an assignment does not set
+       * it: filterx_eval_exec() does, when a block returns.  A fork happens
+       * between blocks, so the flag is already set there, while a snapshot is
+       * taken in the middle of a block, whose changes are not flagged yet.
+       * Forcing it costs a walk at most: the sync only writes the variables
+       * that are assigned or hold a dirty value. */
+      filterx_scope_set_dirty(context->scope);
+      filterx_scope_sync(context->scope, &context->msg, context->path_options);
+    }
   g_assert(context->scope->msg == context->msg);
 
   FilterXEvalContext *new_context = g_new0(FilterXEvalContext, 1);
