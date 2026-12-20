@@ -36,6 +36,8 @@ struct _FilterXConditional
   FilterXExpr *condition;
   FilterXExpr *true_branch;
   FilterXExpr *false_branch;
+  /* that of the condition, see _init_child() */
+  FilterXEvalContinuation condition_continuation;
 };
 
 static void
@@ -78,11 +80,10 @@ _condition_is_truthy(FilterXConditional *self, FilterXObject *condition_value)
   return truthy;
 }
 
+/* @condition_value is consumed */
 static FilterXObject *
-_eval_conditional(FilterXExpr *s)
+_eval_branch(FilterXConditional *self, FilterXObject *condition_value)
 {
-  FilterXConditional *self = (FilterXConditional *) s;
-  FilterXObject *condition_value = filterx_expr_eval(self->condition);
   FilterXObject *result = NULL;
 
   if (!condition_value)
@@ -108,6 +109,33 @@ _eval_conditional(FilterXExpr *s)
 
   filterx_object_unref(condition_value);
   return result;
+}
+
+static FilterXObject *
+_eval_conditional(FilterXExpr *s)
+{
+  FilterXConditional *self = (FilterXConditional *) s;
+
+  return _eval_branch(self, filterx_expr_eval(self->condition));
+}
+
+static FilterXObject *
+_continue_after_condition(const FilterXEvalContinuation *continuation, FilterXObject *condition_value)
+{
+  return _eval_branch((FilterXConditional *) continuation->parent, condition_value);
+}
+
+/* a resume in the condition (e.g. aggregate() in it, or the body of "if
+ * atomic") has to pick the branch, too */
+static gboolean
+_init_child(FilterXExpr *s, FilterXExpr *child, GlobalConfig *cfg)
+{
+  FilterXConditional *self = (FilterXConditional *) s;
+
+  if (child != self->condition)
+    return filterx_expr_init(child, cfg);
+  return filterx_eval_init_child_with_continuation(s, child, cfg, &self->condition_continuation, 0,
+                                                   _continue_after_condition);
 }
 
 static FilterXExpr *
@@ -302,6 +330,7 @@ filterx_conditional_new(FilterXExpr *condition)
   self->super.eval = _eval_conditional;
   self->super.optimize = _optimize;
   self->super.walk_children = _conditional_walk;
+  self->super.init_child = _init_child;
   self->super.free_fn = _free;
 #if SYSLOG_NG_ENABLE_JIT
   self->super.infer_types = _conditional_infer_types;

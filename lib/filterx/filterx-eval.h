@@ -83,19 +83,37 @@ struct _FilterXAtomicFrame
  * a delayed continuation is needed.
  *
  * Each statement of a compound has one, owned by the compound: it lives as
- * long as the expression tree does, so a pointer to it can be kept.
- * Resuming re-enters parent_compound at statement_index, then continues
- * each enclosing compound after the statement holding the inner one,
- * following outer, until the top level (outer == NULL) is done.
+ * long as the expression tree does, so a pointer to it can be kept.  So
+ * does a child of an expression that has to do something once the child
+ * is evaluated, e.g. the condition of a conditional, which picks the
+ * branch to evaluate next (see filterx_eval_init_child_with_continuation()).
+ * Other expressions are transparent: a continuation of theirs is that of
+ * the statement they are in, whose result is the result of the compound
+ * nested in them.
  *
- * Without parent_compound, statement_expr is evaluated on its own.
+ * Resuming re-enters a compound parent at statement_index, or evaluates
+ * statement_expr and hands its result to continue_after() of the parent.
+ * Then it continues each enclosing parent after the child holding the
+ * inner one with continue_after(), following outer, until the top level
+ * (outer == NULL) is done.
+ *
+ * Without a parent, statement_expr is evaluated on its own.
  */
 typedef struct _FilterXEvalContinuation FilterXEvalContinuation;
+
+/* continues @continuation->parent once its child @continuation->statement_expr
+ * evaluated to @child_result (consumed, NULL on an error), returns what
+ * the evaluation of the parent would have returned */
+typedef FilterXObject *(*FilterXEvalContinueFunc)(const FilterXEvalContinuation *continuation,
+                                                  FilterXObject *child_result);
+
 struct _FilterXEvalContinuation
 {
   FilterXExpr *statement_expr;
-  FilterXExpr *parent_compound;
+  FilterXExpr *parent;
+  /* the index of statement_expr if parent is a compound */
   gsize statement_index;
+  FilterXEvalContinueFunc continue_after;
   const FilterXEvalContinuation *outer;
 };
 
@@ -190,6 +208,13 @@ filterx_eval_get_continuation(void)
   FilterXEvalContext *context = filterx_eval_get_context();
   return context ? context->continuation : NULL;
 }
+
+/* inits @child of @parent with @continuation (owned by @parent, so it
+ * lives as long as the expression tree) as the continuation of the
+ * expressions in @child, see FilterXEvalContinuation */
+gboolean filterx_eval_init_child_with_continuation(FilterXExpr *parent, FilterXExpr *child, GlobalConfig *cfg,
+                                                   FilterXEvalContinuation *continuation, gsize statement_index,
+                                                   FilterXEvalContinueFunc continue_after);
 
 /* one-shot: clears resume_value as it returns it */
 static inline FilterXObject *

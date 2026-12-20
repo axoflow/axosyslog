@@ -397,22 +397,58 @@ filterx_eval_exec(FilterXEvalContext *context, FilterXExpr *expr, FilterXJITExec
   return _finish_eval(context, expr, res);
 }
 
-/* re-enter the innermost compound, then continue each enclosing one after
- * the statement the inner one is nested in */
+gboolean
+filterx_eval_init_child_with_continuation(FilterXExpr *parent, FilterXExpr *child, GlobalConfig *cfg,
+                                          FilterXEvalContinuation *continuation, gsize statement_index,
+                                          FilterXEvalContinueFunc continue_after)
+{
+  FilterXEvalContext *compile_context = filterx_eval_get_context();
+
+  /* no context, no continuation to track (e.g. a bare init in a test) */
+  if (!compile_context)
+    return filterx_expr_init(child, cfg);
+
+  const FilterXEvalContinuation *outer_continuation = compile_context->continuation;
+
+  *continuation = (FilterXEvalContinuation)
+  {
+    .statement_expr = child,
+    .parent = parent,
+    .statement_index = statement_index,
+    .continue_after = continue_after,
+    .outer = outer_continuation,
+  };
+  compile_context->continuation = continuation;
+
+  gboolean ok = filterx_expr_init(child, cfg);
+
+  compile_context->continuation = outer_continuation;
+  return ok;
+}
+
+/* re-enter the innermost parent, then continue each enclosing one after
+ * the child the inner one is nested in */
 static FilterXObject *
 _resume_frames(FilterXEvalContext *context, const FilterXEvalContinuation *frame)
 {
-  if (!frame->parent_compound)
+  if (!frame->parent)
     return filterx_expr_eval(frame->statement_expr);
 
-  FilterXObject *res = filterx_compound_expr_eval_ext(frame->parent_compound, frame->statement_index);
-  for (; res && frame->outer; frame = frame->outer)
+  FilterXObject *res;
+  if (filterx_expr_is_compound(frame->parent))
+    res = filterx_compound_expr_eval_ext(frame->parent, frame->statement_index);
+  else
+    res = frame->continue_after(frame, filterx_expr_eval(frame->statement_expr));
+
+  for (; frame->outer; frame = frame->outer)
     {
       /* the body of a switch is done: a break ends there, see expr-switch.c */
-      if (context->eval_control_modifier == FXC_BREAK && filterx_compound_expr_is_break_target(frame->parent_compound))
+      if (context->eval_control_modifier == FXC_BREAK && filterx_expr_is_compound(frame->parent) &&
+          filterx_compound_expr_is_break_target(frame->parent))
         context->eval_control_modifier = FXC_UNSET;
 
-      res = filterx_compound_expr_continue_after(frame->outer->parent_compound, frame->outer->statement_index, res);
+      /* called on an error too: a parent may have to clean up */
+      res = frame->outer->continue_after(frame->outer, res);
     }
   return res;
 }
@@ -424,7 +460,7 @@ _continuation_block(const FilterXEvalContinuation *frame)
 {
   while (frame->outer)
     frame = frame->outer;
-  return frame->parent_compound ? frame->parent_compound : frame->statement_expr;
+  return frame->parent ? frame->parent : frame->statement_expr;
 }
 
 /*
