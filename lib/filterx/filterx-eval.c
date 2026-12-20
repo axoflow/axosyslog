@@ -692,6 +692,7 @@ filterx_eval_commit_atomic(FilterXEvalContext *context, FilterXAtomicFrame *fram
   if (!filterx_scope_has_message_of_its_own(frame_scope))
     {
       filterx_scope_commit_frame(frame_scope);
+      filterx_scope_free_closed_frame(frame_scope);
       return;
     }
 
@@ -704,6 +705,7 @@ filterx_eval_commit_atomic(FilterXEvalContext *context, FilterXAtomicFrame *fram
   gboolean parent_takes_over = filterx_scope_is_frame(parent) && !filterx_scope_has_message_of_its_own(parent);
 
   filterx_scope_commit_frame(frame_scope);
+  filterx_scope_free_closed_frame(frame_scope);
 
   if (parent_takes_over)
     log_msg_unref(original);
@@ -751,6 +753,7 @@ filterx_eval_discard_atomic(FilterXEvalContext *context, FilterXAtomicFrame *fra
     }
 
   filterx_scope_discard_frame(frame_scope);
+  filterx_scope_free_closed_frame(frame_scope);
   if (drop_errors)
     _discard_errors_since(context, frame->error_count);
 }
@@ -919,8 +922,10 @@ filterx_eval_context_dup(FilterXEvalContext *context, FilterXEnvironment *config
 
   _keep_envs_alive(new_context, context);
   new_context->scope = filterx_scope_dup(context->scope, _snapshot_value);
-  /* borrowed, the scope holds the reference */
-  new_context->msg = new_context->scope->msg;
+  /* a reference of our own, like that of the path in a live evaluation:
+   * the close of a resumed atomic frame and filterx_eval_make_message_writable()
+   * move it to another message */
+  new_context->msg = log_msg_ref(new_context->scope->msg);
   new_context->current_frame_meta = _snapshot_value(context->current_frame_meta);
 
   filterx_eval_set_context(context);
@@ -934,6 +939,7 @@ filterx_eval_context_free_dup(FilterXEvalContext *context)
   if (!context)
     return;
 
+  log_msg_unref(context->msg);
   filterx_scope_free(context->scope);
   log_pipe_unref(context->pipe);
 

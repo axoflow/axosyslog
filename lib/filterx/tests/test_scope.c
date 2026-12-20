@@ -1104,6 +1104,37 @@ Test(filterx_scope, test_scope_dup_of_nested_frames_gives_each_a_message)
   filterx_scope_free(dup);
 }
 
+/* the block of the frame owns no variable, still the frame may only copy those of the ancestors */
+Test(filterx_scope, test_discarding_the_dup_of_a_frame_leaves_the_variables_of_the_ancestors_alone)
+{
+  FilterXVariableHandle declared = filterx_map_varname_to_handle("declaredvar", FX_VAR_DECLARED_FLOATING);
+  FilterXVariableHandle handles[] = { declared };
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+
+  LogMessage *msg = log_msg_new_empty();
+  FilterXScope *owner = filterx_scope_new(NULL, l);
+  filterx_scope_set_message(owner, msg);
+  _set_string(owner, FX_VAR_DECLARED_FLOATING, declared, "value");
+  FilterXScope *block = filterx_scope_new(owner, l);
+  FilterXScope *frame = _begin_frame(block, NULL);
+
+  FilterXScope *dup = filterx_scope_dup(frame, _snapshot_value_by_ref);
+
+  _discard_frame(frame);
+  filterx_scope_free(block);
+  filterx_scope_free(owner);
+  filterx_scope_variable_layout_free(l);
+  log_msg_unref(msg);
+
+  FilterXScope *dup_block = dup->parent_scope;
+  _assert_string_variable(dup, declared, "value");
+  filterx_scope_discard_frame(dup);
+  filterx_scope_free_closed_frame(dup);
+  _assert_string_variable(dup_block, declared, "value");
+
+  filterx_scope_free(dup_block);
+}
+
 /* the frame of a named body has a layout of its own: so does its duplicate */
 Test(filterx_scope, test_scope_dup_of_a_frame_of_another_block)
 {

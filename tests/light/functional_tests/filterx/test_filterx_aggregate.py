@@ -107,6 +107,55 @@ log {{
     return network_source, file_destination
 
 
+def create_atomic_config(config, port_allocator, committing_status):
+    """aggregate() in an "if atomic" block, which commits only if aggregate()
+    returned @committing_status, the live evaluation or the timeout"""
+    network_source = config.create_network_source(port=port_allocator(), flags="no-parse")
+    file_destination = config.create_file_destination(file_name="output.log", template="'$MSG\n'")
+
+    raw_config = f"""
+@version: {config.get_version()}
+
+options {{ stats(level(1)); }};
+
+source s_net {{
+    {render_statement(network_source)};
+}};
+
+destination d_file {{
+    {render_statement(file_destination)};
+}};
+
+log {{
+    source(s_net);
+    filterx {{
+        input = parse_json($MSG);
+        before = "b";
+        $before_mt = "B";
+        if atomic {{
+            inside = "committed";
+            $inside_mt = "I";
+            (status, values) = aggregate(key=(input["key"]), values={{"cnt": input["cnt"]}}, timeout=1);
+            status == "{committing_status}";
+            total = values["cnt"];
+        }} else {{
+            inside = "rolled back";
+            total = -1;
+        }};
+        $MSG = json();
+        $MSG.before = before;
+        $MSG.before_mt = isset($before_mt);
+        $MSG.inside = inside;
+        $MSG.inside_mt = isset($inside_mt);
+        $MSG.total = total;
+    }};
+    destination(d_file);
+}};
+"""
+    config.set_raw_config(raw_config)
+    return network_source, file_destination
+
+
 def send_messages(network_source, messages):
     network_source.write_logs([json.dumps(message) for message in messages])
 
@@ -624,3 +673,32 @@ log {{
     assert read_results(file_destination, 3)[2] == {
         "records": {"SYSCALL": messages[0], "PATH": messages[1], "EOE": messages[2]},
     }
+
+
+COMMITTED = {"before": "b", "before_mt": True, "inside": "committed", "inside_mt": True, "total": 7}
+ROLLED_BACK = {"before": "b", "before_mt": True, "inside": "rolled back", "inside_mt": False, "total": -1}
+
+
+@pytest.mark.timing
+def test_timeout_resumes_in_an_atomic_block_and_commits_it(config, port_allocator, syslog_ng):
+    network_source, file_destination = create_atomic_config(config, port_allocator, "timeout")
+    syslog_ng.start(config)
+
+    send_messages(network_source, [{"key": "host-a", "cnt": 7}])
+
+    # the live evaluation rolls the block back, the resumed one commits it
+    assert read_results(file_destination, 1)[0] == ROLLED_BACK
+    assert read_results(file_destination, 1)[0] == COMMITTED
+
+
+@pytest.mark.timing
+def test_timeout_resumes_in_an_atomic_block_and_rolls_it_back(config, port_allocator, syslog_ng):
+    network_source, file_destination = create_atomic_config(config, port_allocator, "absorbed")
+    syslog_ng.start(config)
+
+    send_messages(network_source, [{"key": "host-a", "cnt": 7}])
+
+    # the snapshot was taken in the block before the live evaluation
+    # committed it: the resumed one rolls it back
+    assert read_results(file_destination, 1)[0] == COMMITTED
+    assert read_results(file_destination, 1)[0] == ROLLED_BACK

@@ -117,6 +117,9 @@ void filterx_scope_begin_frame(FilterXScope *storage, gsize storage_size, Filter
                                FilterXScopeVariableLayout *layout);
 void filterx_scope_commit_frame(FilterXScope *self);
 void filterx_scope_discard_frame(FilterXScope *self);
+/* after a commit or a discard: frees a frame of a duplicate (see
+ * filterx_scope_dup()), but not its parent, a no-op for a live frame */
+void filterx_scope_free_closed_frame(FilterXScope *self);
 
 static inline gboolean
 filterx_scope_is_frame(FilterXScope *self)
