@@ -404,6 +404,38 @@ _filterx_scope_make_nvtable_backed_variables_direct(FilterXScope *self)
     }
 }
 
+/* filterx_scope_sync() writes the message-tied @v to the message: it was
+ * unset, assigned or changed in place since it was taken from there */
+static inline gboolean
+_variable_is_out_of_sync(FilterXVariable *v, LogMessage *msg)
+{
+  if (!v->value)
+    return log_msg_is_value_set(msg, filterx_variable_get_nv_handle(v));
+  return filterx_variable_is_assigned(v) || filterx_object_is_dirty(v->value);
+}
+
+/* the message-tied @v to @msg, which is writable, @v is left alone */
+static void
+_write_variable_to_message(FilterXVariable *v, LogMessage *msg, GString **buffer)
+{
+  NVHandle handle = filterx_variable_get_nv_handle(v);
+
+  if (!v->value)
+    {
+      log_msg_unset_value(msg, handle);
+      return;
+    }
+
+  LogMessageValueType t;
+
+  if (!*buffer)
+    *buffer = scratch_buffers_alloc();
+  g_string_truncate(*buffer, 0);
+  if (!filterx_object_marshal(v->value, *buffer, &t))
+    g_assert_not_reached();
+  log_msg_set_value_with_type(msg, handle, (*buffer)->str, (*buffer)->len, t);
+}
+
 /*
  * 1) sync objects to message
  * 2) drop undeclared objects
@@ -468,38 +500,24 @@ filterx_scope_sync(FilterXScope *self, LogMessage **pmsg, const LogPathOptions *
                * With that said, let's not clear these.
                */
             }
-          else if (v->value == NULL)
+          else if (_variable_is_out_of_sync(v, self->msg))
             {
-              if (log_msg_is_value_set(self->msg, filterx_variable_get_nv_handle(v)))
-                {
-                  filterx_scope_set_message(self, log_msg_make_writable(pmsg, path_options));
-                  g_assert(v->generation == msg_generation);
+              filterx_scope_set_message(self, log_msg_make_writable(pmsg, path_options));
+              g_assert(v->generation == msg_generation);
 
-                  msg_trace("Filterx sync: whiteout variable, unsetting in message",
-                            evt_tag_str("variable", log_msg_get_value_name(filterx_variable_get_nv_handle(v), NULL)));
-                  log_msg_unset_value(self->msg, filterx_variable_get_nv_handle(v));
-                }
-
+              msg_trace(v->value
+                        ? "Filterx sync: changed variable in scope, overwriting in message"
+                        : "Filterx sync: whiteout variable, unsetting in message",
+                        evt_tag_str("variable", log_msg_get_value_name(filterx_variable_get_nv_handle(v), NULL)));
+              _write_variable_to_message(v, self->msg, &buffer);
+              if (v->value)
+                filterx_object_set_dirty(v->value, FALSE);
               filterx_variable_unassign(v);
               v->generation++;
             }
-          else if (filterx_variable_is_assigned(v) || filterx_object_is_dirty(v->value))
+          else if (v->value == NULL)
             {
-              LogMessageValueType t;
-
-              if (!buffer)
-                buffer = scratch_buffers_alloc();
-
-              filterx_scope_set_message(self, log_msg_make_writable(pmsg, path_options));
-              g_assert(v->generation == msg_generation);
-              msg_trace("Filterx sync: changed variable in scope, overwriting in message",
-                        evt_tag_str("variable", log_msg_get_value_name(filterx_variable_get_nv_handle(v), NULL)));
-
-              g_string_truncate(buffer, 0);
-              if (!filterx_object_marshal(v->value, buffer, &t))
-                g_assert_not_reached();
-              log_msg_set_value_with_type(self->msg, filterx_variable_get_nv_handle(v), buffer->str, buffer->len, t);
-              filterx_object_set_dirty(v->value, FALSE);
+              /* unset in the message too */
               filterx_variable_unassign(v);
               v->generation++;
             }
@@ -676,16 +694,16 @@ filterx_scope_discard_frame(FilterXScope *self)
   filterx_scope_clear(self);
 }
 
-/* the parent scope of a live scope is borrowed, see owns_parent_and_layout
- * for a duplicate */
+/* the parent scope of a live scope is borrowed, see owns_parent for a
+ * duplicate */
 void
 filterx_scope_free(FilterXScope *self)
 {
   if (!self)
     return;
 
-  FilterXScope *parent_scope = self->owns_parent_and_layout ? self->parent_scope : NULL;
-  FilterXScopeVariableLayout *layout = self->owns_parent_and_layout ? self->layout : NULL;
+  FilterXScope *parent_scope = self->owns_parent ? self->parent_scope : NULL;
+  FilterXScopeVariableLayout *layout = self->owns_layout ? self->layout : NULL;
 
   filterx_scope_clear(self);
   g_free(self);
@@ -713,9 +731,11 @@ _is_hidden_by_a_nearer_scope(FilterXScope *self, FilterXScope *scope, FilterXVar
   return FALSE;
 }
 
-/* @variable is of @self or one of its ancestors */
+/* @variable is of @self or one of its ancestors.  The message-tied ones
+ * are never duplicated: they are in the message of the duplicate, either
+ * @synced (by the caller) or written there by the duplication */
 static gboolean
-_variable_needs_dup(FilterXScope *self, FilterXVariable *variable)
+_variable_needs_dup(FilterXScope *self, FilterXVariable *variable, gboolean synced)
 {
   if (!variable->variable_type)
     return FALSE;
@@ -725,8 +745,8 @@ _variable_needs_dup(FilterXScope *self, FilterXVariable *variable)
   if (filterx_variable_is_message_tied(variable))
     {
       /* synced before the dup: nothing filterx_scope_sync() would write */
-      g_assert(!filterx_variable_is_assigned(variable));
-      g_assert(!variable->value || !filterx_object_is_dirty(variable->value));
+      g_assert(!synced || !filterx_variable_is_assigned(variable));
+      g_assert(!synced || !variable->value || !filterx_object_is_dirty(variable->value));
       return FALSE;
     }
   return variable->value != NULL;
@@ -752,7 +772,8 @@ _new_dup_scope(FilterXScope *parent, FilterXScopeVariableLayout *layout, LogMess
 {
   FilterXScope *new_scope = filterx_scope_new(parent, layout);
 
-  new_scope->owns_parent_and_layout = TRUE;
+  new_scope->owns_parent = TRUE;
+  new_scope->owns_layout = TRUE;
   if (msg)
     {
       filterx_scope_set_message(new_scope, msg);
@@ -769,7 +790,7 @@ _new_dup_scope(FilterXScope *parent, FilterXScopeVariableLayout *layout, LogMess
 /* the declared floating variables visible from @self through its ancestors,
  * flattened into a scope of their own, NULL if there are none */
 static FilterXScope *
-_dup_ancestors(FilterXScope *self, LogMessage *msg, FilterXScopeValueSnapshotFunc snapshot_value)
+_dup_ancestors(FilterXScope *self, LogMessage *msg, gboolean synced, FilterXScopeValueSnapshotFunc snapshot_value)
 {
   GPtrArray *variables = g_ptr_array_new();
 
@@ -781,7 +802,7 @@ _dup_ancestors(FilterXScope *self, LogMessage *msg, FilterXScopeValueSnapshotFun
 
           if (variable->variable_type && !variable->borrowed &&
               !_is_hidden_by_a_nearer_scope(self, scope, variable->handle) &&
-              _variable_needs_dup(self, variable) &&
+              _variable_needs_dup(self, variable, synced) &&
               filterx_variable_is_declared(variable))
             g_ptr_array_add(variables, variable);
         }
@@ -810,32 +831,164 @@ _dup_ancestors(FilterXScope *self, LogMessage *msg, FilterXScopeValueSnapshotFun
   return ancestor_scope;
 }
 
+/* @self (a block scope, not a frame) under its own layout on top of its
+ * flattened ancestors, all with @msg */
+static FilterXScope *
+_dup_block_scope(FilterXScope *self, LogMessage *msg, gboolean synced, FilterXScopeValueSnapshotFunc snapshot_value)
+{
+  /* the layout of @self, its handles in the same (sorted) order: every
+   * scope_var_idx the compiler assigned stays valid, slot i is slot i */
+  FilterXScopeVariableLayout *layout =
+    filterx_scope_variable_layout_new_from_handles(self->layout ? self->layout->handles : NULL,
+                                                   self->layout ? self->layout->num_variables : 0);
+  FilterXScope *new_scope = _new_dup_scope(_dup_ancestors(self, msg, synced, snapshot_value), layout, msg);
+
+  foreach_taken_slot(self, i)
+    {
+      FilterXVariable *variable = &self->variables[i];
+
+      if (_variable_needs_dup(self, variable, synced))
+        _dup_variable(new_scope, i, variable, snapshot_value);
+    }
+  return new_scope;
+}
+
+/* the message-tied changes of @scope to @msg, as filterx_scope_sync()
+ * would write them, but leaving @scope alone */
+static void
+_write_unsynced_variables(FilterXScope *scope, LogMessage *msg, GString **buffer)
+{
+  foreach_taken_slot(scope, i)
+    {
+      FilterXVariable *v = &scope->variables[i];
+
+      if (!v->variable_type || v->borrowed || filterx_variable_is_floating(v))
+        continue;
+      if (_variable_is_out_of_sync(v, msg))
+        _write_variable_to_message(v, msg, buffer);
+    }
+}
+
+/* the message-tied changes of @block and of the ancestors a sync of
+ * @block would walk (see filterx_scope_sync()), the farthest first, so
+ * that the nearest wins */
+static void
+_write_unsynced_variables_of_block(FilterXScope *block, LogMessage *msg, GString **buffer)
+{
+  GPtrArray *scopes = g_ptr_array_new();
+
+  /* @block is a fork point, but only because of the frames open on it */
+  g_ptr_array_add(scopes, block);
+  for (FilterXScope *scope = block->parent_scope;
+       scope && filterx_scope_is_dirty(scope) && !filterx_scope_is_fork_point(scope);
+       scope = scope->parent_scope)
+    g_ptr_array_add(scopes, scope);
+
+  for (gint i = scopes->len - 1; i >= 0; i--)
+    _write_unsynced_variables(g_ptr_array_index(scopes, i), msg, buffer);
+  g_ptr_array_free(scopes, TRUE);
+}
+
+/* the open frame @frame on top of @parent, the duplicate of the level
+ * below, with @msg */
+static FilterXScope *
+_dup_frame(FilterXScope *frame, FilterXScope *parent, LogMessage *msg, FilterXScopeValueSnapshotFunc snapshot_value)
+{
+  /* see filterx_scope_begin_frame() and filterx_scope_commit_frame(): the
+   * layout tells whether the frame runs a part of the block of its parent */
+  gboolean same_block = frame->layout == frame->parent_scope->layout;
+  FilterXScopeVariableLayout *layout = same_block
+                                       ? parent->layout
+                                       : filterx_scope_variable_layout_new_from_handles(frame->layout->handles,
+                                         frame->layout->num_variables);
+  FilterXScope *new_scope = _new_dup_scope(parent, layout, msg);
+
+  new_scope->owns_layout = !same_block;
+  new_scope->is_frame = TRUE;
+  if (same_block)
+    new_scope->generation = parent->generation;
+  filterx_scope_mark_fork_point(parent);
+
+  foreach_taken_slot(frame, i)
+    {
+      FilterXVariable *variable = &frame->variables[i];
+
+      if (!variable->variable_type || variable->borrowed || filterx_variable_is_message_tied(variable))
+        continue;
+      if (!_validate_variable(frame, variable))
+        continue;
+      /* an unset one too: it hides the variable of the parent once committed */
+      _dup_variable(new_scope, i, variable, snapshot_value);
+    }
+  return new_scope;
+}
+
+static LogMessage *
+_clone_message(LogMessage *msg)
+{
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT_NOACK;
+  return log_msg_clone_cow(msg, &path_options);
+}
+
+/* @self is a frame, see the header */
+static FilterXScope *
+_dup_frames(FilterXScope *self, FilterXScopeValueSnapshotFunc snapshot_value)
+{
+  /* the open frames, the outermost first: frames are opened and closed
+   * within the evaluation of a block, so they are on top of its scope */
+  GPtrArray *frames = g_ptr_array_new();
+  FilterXScope *block = self;
+  for (; filterx_scope_is_frame(block); block = block->parent_scope)
+    g_ptr_array_insert(frames, 0, block);
+
+  GString *buffer = NULL;
+
+  LogMessage *msg = _clone_message(block->msg);
+  _write_unsynced_variables_of_block(block, msg, &buffer);
+  FilterXScope *new_scope = _dup_block_scope(block, msg, FALSE, snapshot_value);
+  log_msg_unref(msg);
+
+  for (guint i = 0; i < frames->len; i++)
+    {
+      FilterXScope *frame = g_ptr_array_index(frames, i);
+
+      if (filterx_scope_has_message_of_its_own(frame))
+        {
+          /* the changes below, then those of the frame, like a sync at the
+           * end of the block after the frame is committed */
+          msg = _clone_message(frame->msg);
+          _write_unsynced_variables_of_block(block, msg, &buffer);
+          for (guint j = 0; j < i; j++)
+            _write_unsynced_variables(g_ptr_array_index(frames, j), msg, &buffer);
+        }
+      else
+        {
+          /* the changes below are in the message of the level below */
+          msg = _clone_message(new_scope->msg);
+        }
+      _write_unsynced_variables(frame, msg, &buffer);
+      new_scope = _dup_frame(frame, new_scope, msg, snapshot_value);
+      log_msg_unref(msg);
+    }
+
+  g_ptr_array_free(frames, TRUE);
+  return new_scope;
+}
+
 FilterXScope *
 filterx_scope_dup(FilterXScope *self, FilterXScopeValueSnapshotFunc snapshot_value)
 {
+  if (filterx_scope_is_frame(self))
+    return _dup_frames(self, snapshot_value);
+
   /* see the header: @self is synced to the message first.  An ancestor can
    * stay dirty: the sync does not walk them unless @self is syncable */
   g_assert(!filterx_scope_is_dirty(self));
 
   /* the message as it is right now: the live path goes on writing (and
    * bumping the generation of) the original */
-  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT_NOACK;
-  LogMessage *msg = self->msg ? log_msg_clone_cow(self->msg, &path_options) : NULL;
-
-  /* the layout of @self, its handles in the same (sorted) order: every
-   * scope_var_idx the compiler assigned stays valid, slot i is slot i */
-  FilterXScopeVariableLayout *layout =
-    filterx_scope_variable_layout_new_from_handles(self->layout ? self->layout->handles : NULL,
-                                                   self->layout ? self->layout->num_variables : 0);
-  FilterXScope *new_scope = _new_dup_scope(_dup_ancestors(self, msg, snapshot_value), layout, msg);
-
-  foreach_taken_slot(self, i)
-    {
-      FilterXVariable *variable = &self->variables[i];
-
-      if (_variable_needs_dup(self, variable))
-        _dup_variable(new_scope, i, variable, snapshot_value);
-    }
+  LogMessage *msg = self->msg ? _clone_message(self->msg) : NULL;
+  FilterXScope *new_scope = _dup_block_scope(self, msg, TRUE, snapshot_value);
 
   if (msg)
     log_msg_unref(msg);
@@ -845,7 +998,9 @@ filterx_scope_dup(FilterXScope *self, FilterXScopeValueSnapshotFunc snapshot_val
 FilterXScope *
 filterx_scope_new_resumed(FilterXScope *snapshot, FilterXScopeVariableLayout *layout)
 {
-  g_assert(snapshot->owns_parent_and_layout);
+  g_assert(snapshot->owns_parent);
+  /* FIXME: the levels of the open frames need the new layout too */
+  g_assert(!filterx_scope_is_frame(snapshot));
 
   FilterXScopeVariableLayout *layout_copy =
     filterx_scope_variable_layout_new_from_handles(layout ? layout->handles : NULL,

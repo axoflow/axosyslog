@@ -42,14 +42,15 @@
 typedef struct _FilterXScope FilterXScope;
 struct _FilterXScope
 {
-  /* owns_parent_and_layout: a filterx_scope_dup() result, which owns its
-   * parent scope and its layout, freed along with it
+  /* owns_parent, owns_layout: a filterx_scope_dup() result, which owns its
+   * parent scope and (unless it shares the layout of its parent) its
+   * layout, freed along with it
    *
    * owns_msg: we hold a reference to @msg; a new scope borrows the message
    * of its parent, which outlives it and does not change while it exists
    *
    * is_frame: an atomic frame, see filterx_scope_begin_frame() */
-  guint16 dirty:1, syncable:1, owns_parent_and_layout:1, owns_msg:1, is_frame:1;
+  guint16 dirty:1, syncable:1, owns_parent:1, owns_layout:1, owns_msg:1, is_frame:1;
   /* the number of forks in progress on this scope, see filterx_eval_begin_fork() */
   guint16 forks;
   FilterXGenCounter generation;
@@ -139,12 +140,23 @@ void filterx_scope_free(FilterXScope *self);
  * flattened snapshot of the declared floating variables visible through
  * @self's ancestor chain (plain floating variables don't survive a scope
  * boundary by design, see filterx_variable_is_declared()).
- * @self has to be synced to the message first (filterx_scope_sync()):
+ * Unless it is an atomic frame (see below), @self has to be synced to the
+ * message first (filterx_scope_sync()):
  * message-tied variables are left out altogether, the copy holds a
  * copy-on-write clone of the message as it is at this point and pulls them
  * from there on demand.  Every value is copied with @snapshot_value.
- * Each scope in the returned chain owns its parent scope and its own
- * FilterXScopeVariableLayout, filterx_scope_free() releases them too. */
+ *
+ * If @self is an atomic frame, the open frames are duplicated one by one
+ * on top of the duplicate of the scope they are open on (the block), so a
+ * resume can still commit or discard each of them.  Nothing is synced
+ * then: a sync would commit the changes of the frames early.  Instead,
+ * every level gets a message of its own, a clone with the message-tied
+ * changes of its own and the levels below written into it, as a sync
+ * would write them at the end of the block if the frames were committed.
+ *
+ * Each scope in the returned chain owns its parent scope and its
+ * FilterXScopeVariableLayout (a frame of the same block shares that of its
+ * parent), filterx_scope_free() releases them too. */
 FilterXScope *filterx_scope_dup(FilterXScope *self, FilterXScopeValueSnapshotFunc snapshot_value);
 
 /* A scope to resume @snapshot (a filterx_scope_dup() result) under

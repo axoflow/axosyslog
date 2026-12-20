@@ -761,6 +761,232 @@ Test(filterx_scope, test_plain_assignment_of_an_undeclared_variable_registers_a_
   cfg_free(cfg);
 }
 
+/* assigns @value (taken over) to the variable of @handle in @scope */
+static void
+_set_string(FilterXScope *scope, FilterXVariableType type, FilterXVariableHandle handle, const gchar *value)
+{
+  gint idx = filterx_scope_variable_layout_get_index(scope->layout, handle);
+  cr_assert_geq(idx, 0);
+
+  FilterXVariable *v = filterx_scope_lookup_variable_for_overwrite(scope, handle, idx);
+  if (!v)
+    v = filterx_scope_register_variable(scope, type, handle, idx);
+
+  FilterXObject *o = filterx_string_new(value, -1);
+  filterx_scope_set_variable(scope, v, &o, TRUE);
+  filterx_object_unref(o);
+}
+
+static void
+_assert_string_variable(FilterXScope *scope, FilterXVariableHandle handle, const gchar *expected)
+{
+  gint idx = filterx_scope_variable_layout_get_index(scope->layout, handle);
+  cr_assert_geq(idx, 0);
+
+  FilterXVariable *v = filterx_scope_lookup_variable(scope, handle, idx);
+  cr_assert_not_null(v);
+  cr_assert_not_null(v->value);
+
+  gsize len;
+  const gchar *str = filterx_string_get_value_ref(v->value, &len);
+  cr_assert_eq(len, strlen(expected));
+  cr_assert(memcmp(str, expected, len) == 0);
+}
+
+static void
+_assert_message_value(LogMessage *msg, FilterXVariableHandle handle, const gchar *expected)
+{
+  NVHandle nv_handle = filterx_variable_handle_to_nv_handle(handle);
+
+  if (!expected)
+    {
+      cr_assert_not(log_msg_is_value_set(msg, nv_handle), "%s is set in the message",
+                    log_msg_get_value_name(nv_handle, NULL));
+      return;
+    }
+
+  gssize len;
+  LogMessageValueType type;
+  const gchar *value = log_msg_get_value_if_set_with_type(msg, nv_handle, &len, &type);
+  cr_assert_not_null(value, "%s is not set in the message", log_msg_get_value_name(nv_handle, NULL));
+  cr_assert_eq(len, strlen(expected));
+  cr_assert(memcmp(value, expected, len) == 0);
+}
+
+static FilterXScope *
+_begin_frame(FilterXScope *parent, FilterXScopeVariableLayout *layout)
+{
+  gsize size = filterx_scope_get_frame_alloc_size(parent, layout);
+  FilterXScope *frame = g_malloc(size);
+
+  filterx_scope_begin_frame(frame, size, parent, layout);
+  return frame;
+}
+
+static void
+_discard_frame(FilterXScope *frame)
+{
+  filterx_scope_discard_frame(frame);
+  g_free(frame);
+}
+
+/* a sync would commit the changes of the frame early: the duplicate keeps
+ * them in a level of their own, the frame, with a message of its own */
+Test(filterx_scope, test_scope_dup_of_a_frame_keeps_its_changes_apart)
+{
+  FilterXVariableHandle block_mt = filterx_map_varname_to_handle("$block", FX_VAR_MESSAGE_TIED);
+  FilterXVariableHandle frame_mt = filterx_map_varname_to_handle("$frame", FX_VAR_MESSAGE_TIED);
+  FilterXVariableHandle block_floating = filterx_map_varname_to_handle("blockvar", FX_VAR_FLOATING);
+  FilterXVariableHandle frame_floating = filterx_map_varname_to_handle("framevar", FX_VAR_FLOATING);
+  FilterXVariableHandle handles[] = { block_mt, frame_mt, block_floating, frame_floating };
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+
+  LogMessage *msg = log_msg_new_empty();
+  FilterXScope *block = filterx_scope_new(NULL, l);
+  filterx_scope_set_message(block, msg);
+  _set_string(block, FX_VAR_MESSAGE_TIED, block_mt, "b");
+  _set_string(block, FX_VAR_FLOATING, block_floating, "bv");
+
+  FilterXScope *frame = _begin_frame(block, NULL);
+  _set_string(frame, FX_VAR_MESSAGE_TIED, frame_mt, "f");
+  _set_string(frame, FX_VAR_FLOATING, frame_floating, "fv");
+
+  FilterXScope *dup = filterx_scope_dup(frame, _snapshot_value_by_ref);
+
+  /* the live scopes are left alone: nothing was written to the message */
+  _assert_message_value(msg, block_mt, NULL);
+  _assert_message_value(msg, frame_mt, NULL);
+  FilterXVariable *v = filterx_scope_lookup_own_variable(block, filterx_scope_variable_layout_get_index(l, block_mt));
+  cr_assert(v && filterx_variable_is_assigned(v));
+
+  _discard_frame(frame);
+  filterx_scope_free(block);
+  filterx_scope_variable_layout_free(l);
+  log_msg_unref(msg);
+
+  cr_assert(filterx_scope_is_frame(dup));
+  FilterXScope *dup_block = dup->parent_scope;
+  cr_assert_not_null(dup_block);
+  cr_assert_not(filterx_scope_is_frame(dup_block));
+  cr_assert(filterx_scope_is_fork_point(dup_block));
+
+  /* the same block: the same layout and generation */
+  cr_assert(dup->layout == dup_block->layout);
+  cr_assert_eq(dup->generation, dup_block->generation);
+
+  /* the changes of the block in both messages, those of the frame only in its own */
+  cr_assert(filterx_scope_has_message_of_its_own(dup));
+  _assert_message_value(dup_block->msg, block_mt, "b");
+  _assert_message_value(dup_block->msg, frame_mt, NULL);
+  _assert_message_value(dup->msg, block_mt, "b");
+  _assert_message_value(dup->msg, frame_mt, "f");
+
+  /* the plain floating variable of the block survives, it is the same block */
+  _assert_string_variable(dup_block, block_floating, "bv");
+  _assert_string_variable(dup, frame_floating, "fv");
+  _assert_string_variable(dup, block_floating, "bv");
+
+  filterx_scope_free(dup);
+}
+
+/* a frame that changed the message directly has a message of its own: the
+ * changes below it are written there too, a frame borrowing the message
+ * of its parent gets the message of the level below */
+Test(filterx_scope, test_scope_dup_of_nested_frames_gives_each_a_message)
+{
+  FilterXVariableHandle block_mt = filterx_map_varname_to_handle("$block", FX_VAR_MESSAGE_TIED);
+  FilterXVariableHandle outer_mt = filterx_map_varname_to_handle("$outer", FX_VAR_MESSAGE_TIED);
+  FilterXVariableHandle inner_mt = filterx_map_varname_to_handle("$inner", FX_VAR_MESSAGE_TIED);
+  FilterXVariableHandle direct = filterx_map_varname_to_handle("$direct", FX_VAR_MESSAGE_TIED);
+  FilterXVariableHandle handles[] = { block_mt, outer_mt, inner_mt };
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+
+  LogMessage *msg = log_msg_new_empty();
+  FilterXScope *block = filterx_scope_new(NULL, l);
+  filterx_scope_set_message(block, msg);
+  _set_string(block, FX_VAR_MESSAGE_TIED, block_mt, "b");
+
+  FilterXScope *outer = _begin_frame(block, NULL);
+  _set_string(outer, FX_VAR_MESSAGE_TIED, outer_mt, "o");
+
+  /* what filterx_eval_make_message_writable() does in a frame */
+  FilterXScope *inner = _begin_frame(outer, NULL);
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT_NOACK;
+  LogMessage *inner_msg = log_msg_clone_cow(msg, &path_options);
+  log_msg_set_value(inner_msg, filterx_variable_handle_to_nv_handle(direct), "d", -1);
+  filterx_scope_set_message(inner, inner_msg);
+  log_msg_unref(inner_msg);
+  _set_string(inner, FX_VAR_MESSAGE_TIED, inner_mt, "i");
+
+  FilterXScope *dup = filterx_scope_dup(inner, _snapshot_value_by_ref);
+
+  _discard_frame(inner);
+  _discard_frame(outer);
+  filterx_scope_free(block);
+  filterx_scope_variable_layout_free(l);
+  log_msg_unref(msg);
+
+  FilterXScope *dup_outer = dup->parent_scope;
+  FilterXScope *dup_block = dup_outer->parent_scope;
+  cr_assert(filterx_scope_is_frame(dup));
+  cr_assert(filterx_scope_is_frame(dup_outer));
+  cr_assert_not(filterx_scope_is_frame(dup_block));
+
+  _assert_message_value(dup_block->msg, block_mt, "b");
+  _assert_message_value(dup_block->msg, outer_mt, NULL);
+  _assert_message_value(dup_block->msg, direct, NULL);
+
+  _assert_message_value(dup_outer->msg, block_mt, "b");
+  _assert_message_value(dup_outer->msg, outer_mt, "o");
+  _assert_message_value(dup_outer->msg, inner_mt, NULL);
+  _assert_message_value(dup_outer->msg, direct, NULL);
+
+  _assert_message_value(dup->msg, block_mt, "b");
+  _assert_message_value(dup->msg, outer_mt, "o");
+  _assert_message_value(dup->msg, inner_mt, "i");
+  _assert_message_value(dup->msg, direct, "d");
+
+  filterx_scope_free(dup);
+}
+
+/* the frame of a named body has a layout of its own: so does its duplicate */
+Test(filterx_scope, test_scope_dup_of_a_frame_of_another_block)
+{
+  FilterXVariableHandle block_floating = filterx_map_varname_to_handle("blockvar", FX_VAR_FLOATING);
+  FilterXVariableHandle body_floating = filterx_map_varname_to_handle("bodyvar", FX_VAR_FLOATING);
+  FilterXVariableHandle block_handles[] = { block_floating, body_floating };
+  FilterXVariableHandle body_handles[] = { body_floating };
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(block_handles,
+                                  G_N_ELEMENTS(block_handles));
+  FilterXScopeVariableLayout *body_l = filterx_scope_variable_layout_new_from_handles(body_handles,
+                                       G_N_ELEMENTS(body_handles));
+
+  LogMessage *msg = log_msg_new_empty();
+  FilterXScope *block = filterx_scope_new(NULL, l);
+  filterx_scope_set_message(block, msg);
+  _set_string(block, FX_VAR_FLOATING, block_floating, "bv");
+
+  FilterXScope *frame = _begin_frame(block, body_l);
+  _set_string(frame, FX_VAR_FLOATING, body_floating, "body");
+
+  FilterXScope *dup = filterx_scope_dup(frame, _snapshot_value_by_ref);
+
+  _discard_frame(frame);
+  filterx_scope_free(block);
+  filterx_scope_variable_layout_free(body_l);
+  filterx_scope_variable_layout_free(l);
+  log_msg_unref(msg);
+
+  cr_assert(filterx_scope_is_frame(dup));
+  cr_assert(dup->layout != dup->parent_scope->layout);
+  cr_assert_eq(dup->layout->num_variables, 1);
+  cr_assert_neq(dup->generation, dup->parent_scope->generation);
+  _assert_string_variable(dup, body_floating, "body");
+  _assert_string_variable(dup->parent_scope, block_floating, "bv");
+
+  filterx_scope_free(dup);
+}
+
 static void
 setup(void)
 {
