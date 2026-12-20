@@ -694,6 +694,18 @@ filterx_scope_discard_frame(FilterXScope *self)
   filterx_scope_clear(self);
 }
 
+/* a live frame is in the storage of the evaluation that opened it */
+void
+filterx_scope_free_closed_frame(FilterXScope *self)
+{
+  if (!self->owns_parent)
+    return;
+
+  if (self->owns_layout)
+    filterx_scope_variable_layout_free(self->layout);
+  g_free(self);
+}
+
 /* the parent scope of a live scope is borrowed, see owns_parent for a
  * duplicate */
 void

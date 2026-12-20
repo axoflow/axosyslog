@@ -29,7 +29,29 @@ typedef struct _FilterXAtomic
 {
   FilterXExpr super;
   FilterXExpr *body;
+  /* that of the body, see _init_child() */
+  FilterXEvalContinuation body_continuation;
 } FilterXAtomic;
+
+/* closes @frame by the @result (consumed) of the body */
+static FilterXObject *
+_end_frame(FilterXAtomic *self, FilterXEvalContext *context, FilterXAtomicFrame *frame, FilterXObject *result)
+{
+  gboolean success = result && filterx_object_truthy(result);
+  filterx_object_unref(result);
+
+  if (success)
+    {
+      filterx_eval_commit_atomic(context, frame);
+    }
+  else
+    {
+      msg_trace("FILTERX ATOMIC ROLLBACK",
+                filterx_expr_format_location_tag(&self->super));
+      filterx_eval_discard_atomic(context, frame, TRUE);
+    }
+  return filterx_boolean_new(success);
+}
 
 static FilterXObject *
 _eval_atomic(FilterXExpr *s)
@@ -42,21 +64,27 @@ _eval_atomic(FilterXExpr *s)
   FilterXScope *scope = (FilterXScope *) g_alloca(scope_size);
   filterx_eval_begin_atomic(context, &frame, NULL, scope, scope_size);
 
-  FilterXObject *result = filterx_expr_eval(self->body);
-  gboolean success = result && filterx_object_truthy(result);
-  filterx_object_unref(result);
+  return _end_frame(self, context, &frame, filterx_expr_eval(self->body));
+}
 
-  if (success)
-    {
-      filterx_eval_commit_atomic(context, &frame);
-    }
-  else
-    {
-      msg_trace("FILTERX ATOMIC ROLLBACK",
-                filterx_expr_format_location_tag(s));
-      filterx_eval_discard_atomic(context, &frame, TRUE);
-    }
-  return filterx_boolean_new(success);
+/* a resume in the body: the frame is the innermost one open in the
+ * snapshot (see filterx_scope_dup()) */
+static FilterXObject *
+_continue_after_body(const FilterXEvalContinuation *continuation, FilterXObject *result)
+{
+  /* opened before the snapshot was taken, which has no errors: all of
+   * them were pushed in the frame */
+  FilterXAtomicFrame frame = { .error_count = 0 };
+
+  return _end_frame((FilterXAtomic *) continuation->parent, filterx_eval_get_context(), &frame, result);
+}
+
+static gboolean
+_init_child(FilterXExpr *s, FilterXExpr *child, GlobalConfig *cfg)
+{
+  FilterXAtomic *self = (FilterXAtomic *) s;
+
+  return filterx_eval_init_child_with_continuation(s, child, cfg, &self->body_continuation, 0, _continue_after_body);
 }
 
 static gboolean
@@ -102,6 +130,7 @@ filterx_atomic_new(FilterXExpr *body)
   filterx_expr_init_instance(&self->super, "atomic", FXE_READ);
   self->super.eval = _eval_atomic;
   self->super.walk_children = _atomic_walk;
+  self->super.init_child = _init_child;
   self->super.free_fn = _free;
 #if SYSLOG_NG_ENABLE_JIT
   self->super.infer_types = _atomic_infer_types;

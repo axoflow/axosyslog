@@ -35,6 +35,7 @@
 #include "filterx/filterx-pipe.h"
 #include "filterx/expr-compound.h"
 #include "filterx/expr-condition.h"
+#include "filterx/expr-atomic.h"
 #include "filterx/expr-literal.h"
 #include "filterx/expr-variable.h"
 #include "filterx/object-primitive.h"
@@ -147,20 +148,26 @@ _suspend_init(FilterXExpr *s, GlobalConfig *cfg)
   return filterx_expr_init_method(s, cfg);
 }
 
+/* @resume_value is consumed */
 static FilterXObject *
-_suspend_eval(FilterXExpr *s)
+_suspend_eval_with(FilterXExpr *s, FilterXObject *resume_value)
 {
   SuspendExpr *self = (SuspendExpr *) s;
 
   _trace_append(self->name);
+  filterx_object_unref(self->resumed_with);
+  self->resumed_with = filterx_object_ref(resume_value);
+  return resume_value;
+}
 
+static FilterXObject *
+_suspend_eval(FilterXExpr *s)
+{
   FilterXObject *resume_value = filterx_eval_take_resume_value();
   if (resume_value)
-    {
-      filterx_object_unref(self->resumed_with);
-      self->resumed_with = filterx_object_ref(resume_value);
-      return resume_value;
-    }
+    return _suspend_eval_with(s, resume_value);
+
+  _trace_append(((SuspendExpr *) s)->name);
   return filterx_boolean_new(TRUE);
 }
 
@@ -1216,6 +1223,269 @@ Test(filterx_continuation, test_resume_after_a_reload_falls_back_to_the_initiali
   _resume_after_a_reload_into_two_instances("source(s3)>log", &count1, &count2);
   cr_assert_eq(count1, 1);
   cr_assert_eq(count2, 0);
+}
+
+/*
+ * Resuming in an atomic frame ("if atomic")
+ */
+
+/* sets a variable of the current scope to a string */
+typedef struct _SetExpr
+{
+  FilterXExpr super;
+  FilterXVariableHandle handle;
+  gchar *value;
+} SetExpr;
+
+static FilterXObject *
+_set_eval(FilterXExpr *s)
+{
+  SetExpr *self = (SetExpr *) s;
+  FilterXScope *scope = filterx_eval_get_scope();
+  gint idx = filterx_scope_variable_layout_get_index(scope->layout, self->handle);
+  g_assert(idx >= 0);
+
+  _trace_append("set");
+  FilterXVariable *v = filterx_scope_lookup_variable_for_overwrite(scope, self->handle, idx);
+  if (!v)
+    v = filterx_scope_register_variable(scope,
+                                        (self->handle & FILTERX_HANDLE_FLOATING_BIT) ? FX_VAR_FLOATING : FX_VAR_MESSAGE_TIED,
+                                        self->handle, idx);
+  FilterXObject *o = filterx_string_new(self->value, -1);
+  filterx_scope_set_variable(scope, v, &o, TRUE);
+  filterx_object_unref(o);
+  return filterx_boolean_new(TRUE);
+}
+
+static void
+_set_free(FilterXExpr *s)
+{
+  SetExpr *self = (SetExpr *) s;
+
+  g_free(self->value);
+  filterx_expr_free_method(s);
+}
+
+static FilterXExpr *
+_set_new(FilterXVariableHandle handle, const gchar *value)
+{
+  SetExpr *self = g_new0(SetExpr, 1);
+
+  filterx_expr_init_instance(&self->super, "test-set", FXE_WRITE);
+  self->super.eval = _set_eval;
+  self->super.walk_children = _leaf_walk;
+  self->super.free_fn = _set_free;
+  self->handle = handle;
+  self->value = g_strdup(value);
+  return &self->super;
+}
+
+/* a suspend that takes a snapshot, like aggregate() does for the first
+ * message of a group */
+static FilterXEvalContext *snapshot_taken;
+
+static FilterXObject *
+_snapshot_eval(FilterXExpr *s)
+{
+  FilterXObject *resume_value = filterx_eval_take_resume_value();
+  if (resume_value)
+    return _suspend_eval_with(s, resume_value);
+
+  _trace_append(_as_suspend(s)->name);
+  g_assert(!snapshot_taken);
+  snapshot_taken = filterx_eval_context_dup(filterx_eval_get_context(), filterx_config_get(configuration)->global_env);
+  return filterx_boolean_new(TRUE);
+}
+
+static FilterXExpr *
+_snapshot_new(const gchar *name)
+{
+  FilterXExpr *self = _suspend_new(name);
+
+  self->eval = _snapshot_eval;
+  return self;
+}
+
+static FilterXVariableHandle block_var, frame_var, frame_floating;
+static FilterXScopeVariableLayout *frame_test_layout;
+
+static void
+_setup_frame_test_variables(void)
+{
+  block_var = filterx_map_varname_to_handle("$block", FX_VAR_MESSAGE_TIED);
+  frame_var = filterx_map_varname_to_handle("$frame", FX_VAR_MESSAGE_TIED);
+  frame_floating = filterx_map_varname_to_handle("framevar", FX_VAR_FLOATING);
+  FilterXVariableHandle handles[] = { block_var, frame_var, frame_floating };
+  frame_test_layout = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+}
+
+/* evaluates @block live on a fresh message, returns the snapshot taken in it */
+static FilterXEvalContext *
+_eval_and_take_snapshot(FilterXExpr *block, FilterXEvalResult expected_result)
+{
+  LogMessage *msg = log_msg_new_empty();
+  FilterXEvalContext eval_context, *prev_eval_context = NULL;
+
+  FILTERX_EVAL_BEGIN_CONTEXT(eval_context, prev_eval_context, msg, frame_test_layout)
+  {
+    cr_assert_eq(filterx_eval_exec(&eval_context, block, NULL), expected_result);
+  }
+  FILTERX_EVAL_END_CONTEXT(eval_context);
+  log_msg_unref(msg);
+
+  FilterXEvalContext *snapshot = snapshot_taken;
+  snapshot_taken = NULL;
+  cr_assert_not_null(snapshot);
+  g_string_truncate(trace, 0);
+  return snapshot;
+}
+
+static FilterXEvalResult
+_resume_snapshot(FilterXEvalContext *snapshot, FilterXExpr *suspend, gboolean value)
+{
+  FilterXEvalContext *outer_context = filterx_eval_get_context();
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT_NOACK;
+  FilterXObject *resume_value = filterx_boolean_new(value);
+
+  filterx_eval_set_context(snapshot);
+  snapshot->path_options = &path_options;
+  FilterXEvalResult result = filterx_eval_resume_continuation(snapshot, &_as_suspend(suspend)->continuation,
+                                                              resume_value);
+  /* what log_filterx_pipe_resume_and_forward() does with the message */
+  filterx_eval_sync_message(snapshot, &snapshot->msg, &path_options);
+  snapshot->path_options = NULL;
+  filterx_eval_set_context(outer_context);
+
+  filterx_object_unref(resume_value);
+  return result;
+}
+
+static void
+_assert_snapshot_message(FilterXEvalContext *snapshot, FilterXVariableHandle handle, const gchar *expected)
+{
+  NVHandle nv_handle = filterx_variable_handle_to_nv_handle(handle);
+  gssize len;
+  LogMessageValueType type;
+  const gchar *value = log_msg_get_value_if_set_with_type(snapshot->msg, nv_handle, &len, &type);
+
+  if (!expected)
+    {
+      cr_assert_null(value, "%s is set in the message", log_msg_get_value_name(nv_handle, NULL));
+      return;
+    }
+  cr_assert_not_null(value, "%s is not set in the message", log_msg_get_value_name(nv_handle, NULL));
+  cr_assert_eq(len, strlen(expected));
+  cr_assert(memcmp(value, expected, len) == 0);
+}
+
+static gboolean
+_snapshot_has_floating_value(FilterXEvalContext *snapshot, FilterXVariableHandle handle)
+{
+  gint idx = filterx_scope_variable_layout_get_index(snapshot->scope->layout, handle);
+  FilterXVariable *v = filterx_scope_lookup_variable(snapshot->scope, handle, idx);
+  return v && v->value;
+}
+
+/* $block = "b"; if atomic { $frame = "f"; framevar = "f"; snap; after } else { else }; c */
+static FilterXExpr *
+_if_atomic_block_new(FilterXExpr *snapshot)
+{
+  FilterXExpr *body = filterx_compound_expr_new_va(FALSE, _set_new(frame_var, "f"), _set_new(frame_floating, "f"),
+                                                   snapshot, _trace_new("after"), NULL);
+  FilterXExpr *conditional = filterx_conditional_new(filterx_atomic_new(body));
+  filterx_conditional_set_false_branch(conditional, filterx_compound_expr_new_va(FALSE, _trace_new("else"), NULL));
+  return filterx_compound_expr_new_va(FALSE, _set_new(block_var, "b"), conditional, _trace_new("c"), NULL);
+}
+
+Test(filterx_continuation, test_body_of_an_atomic_has_a_continuation_of_its_own)
+{
+  FilterXExpr *snapshot = _snapshot_new("snap");
+  FilterXExpr *block = _if_atomic_block_new(snapshot);
+  cr_assert(filterx_expr_init(block, configuration));
+
+  /* the body, the atomic, the conditional, the block */
+  const FilterXEvalContinuation *c = &_as_suspend(snapshot)->continuation;
+  cr_assert(filterx_expr_is_compound(c->parent));
+  cr_assert_eq(c->outer->statement_expr, c->parent);
+  cr_assert_eq(c->outer->outer->statement_expr, c->outer->parent);
+  cr_assert_eq(c->outer->outer->outer->parent, block);
+  cr_assert_null(c->outer->outer->outer->outer);
+
+  _free_expr(block);
+}
+
+Test(filterx_continuation, test_resume_in_an_atomic_commits_it_on_success)
+{
+  _setup_frame_test_variables();
+  FilterXExpr *snapshot_expr = _snapshot_new("snap");
+  FilterXExpr *block = _if_atomic_block_new(snapshot_expr);
+  cr_assert(filterx_expr_init(block, configuration));
+
+  FilterXEvalContext *snapshot = _eval_and_take_snapshot(block, FXE_SUCCESS);
+  cr_assert(filterx_scope_is_frame(snapshot->scope));
+
+  cr_assert_eq(_resume_snapshot(snapshot, snapshot_expr, TRUE), FXE_SUCCESS);
+  cr_assert_str_eq(trace->str, "snap,after,c");
+  cr_assert_not(filterx_scope_is_frame(snapshot->scope));
+  _assert_snapshot_message(snapshot, block_var, "b");
+  _assert_snapshot_message(snapshot, frame_var, "f");
+  cr_assert(_snapshot_has_floating_value(snapshot, frame_floating));
+
+  filterx_eval_context_free_dup(snapshot);
+  filterx_scope_variable_layout_free(frame_test_layout);
+  _free_expr(block);
+}
+
+Test(filterx_continuation, test_resume_in_an_atomic_discards_it_on_failure)
+{
+  _setup_frame_test_variables();
+  FilterXExpr *snapshot_expr = _snapshot_new("snap");
+  FilterXExpr *block = _if_atomic_block_new(snapshot_expr);
+  cr_assert(filterx_expr_init(block, configuration));
+
+  FilterXEvalContext *snapshot = _eval_and_take_snapshot(block, FXE_SUCCESS);
+
+  /* the falsy resume value fails the body: the else branch runs */
+  cr_assert_eq(_resume_snapshot(snapshot, snapshot_expr, FALSE), FXE_SUCCESS);
+  cr_assert_str_eq(trace->str, "snap,else,c");
+  cr_assert_not(filterx_scope_is_frame(snapshot->scope));
+  _assert_snapshot_message(snapshot, block_var, "b");
+  _assert_snapshot_message(snapshot, frame_var, NULL);
+  cr_assert_not(_snapshot_has_floating_value(snapshot, frame_floating));
+
+  filterx_eval_context_free_dup(snapshot);
+  filterx_scope_variable_layout_free(frame_test_layout);
+  _free_expr(block);
+}
+
+/* if atomic { $block = "outer"; if atomic { $frame = "f"; snap; } falsy; } c */
+Test(filterx_continuation, test_resume_in_nested_atomics_closes_each)
+{
+  _setup_frame_test_variables();
+  FilterXExpr *snapshot_expr = _snapshot_new("snap");
+  FilterXExpr *inner = filterx_conditional_new(filterx_atomic_new(
+                                                 filterx_compound_expr_new_va(FALSE, _set_new(frame_var, "f"),
+                                                     snapshot_expr, NULL)));
+  FilterXExpr *outer_body = filterx_compound_expr_new_va(FALSE, _set_new(block_var, "outer"), inner,
+                                                         _trace_new_ext("falsy", FALSE, FXC_UNSET), NULL);
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, filterx_conditional_new(filterx_atomic_new(outer_body)),
+                                                    _trace_new("c"), NULL);
+  cr_assert(filterx_expr_init(block, configuration));
+
+  FilterXEvalContext *snapshot = _eval_and_take_snapshot(block, FXE_SUCCESS);
+  cr_assert(filterx_scope_is_frame(snapshot->scope));
+  cr_assert(filterx_scope_is_frame(snapshot->scope->parent_scope));
+
+  /* the inner one commits, the outer one fails after it: nothing is left */
+  cr_assert_eq(_resume_snapshot(snapshot, snapshot_expr, TRUE), FXE_SUCCESS);
+  cr_assert_str_eq(trace->str, "snap,falsy,c");
+  cr_assert_not(filterx_scope_is_frame(snapshot->scope));
+  _assert_snapshot_message(snapshot, block_var, NULL);
+  _assert_snapshot_message(snapshot, frame_var, NULL);
+
+  filterx_eval_context_free_dup(snapshot);
+  filterx_scope_variable_layout_free(frame_test_layout);
+  _free_expr(block);
 }
 
 static void
