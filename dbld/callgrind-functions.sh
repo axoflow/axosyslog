@@ -50,7 +50,7 @@ callgrind_setup_outdir()
 
 	(cd /source && git log -1) > "$outdir/git-commit"
 
-	export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so
+	export LD_PRELOAD=/usr/lib/$(uname -m)-linux-gnu/libjemalloc.so
 	export MALLOC_CONF="tcache_gc_incr_bytes:1073741824"
 }
 
