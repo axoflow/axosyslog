@@ -333,6 +333,31 @@ _new_owner_pipe(void)
   return owner_pipe;
 }
 
+/* a filterx pipe running @block (taken over) at @expr_path of the running
+ * configuration, as the cfg-tree places it: a resume after a reload looks
+ * the pipe up there, see log_filterx_pipe_resume_and_forward() */
+static LogPipe *
+_new_placed_pipe_of_block(FilterXExpr *block, const gchar *expr_path)
+{
+  LogPipe *pipe = log_filterx_pipe_new(block, configuration);
+  pipe->expr_path = g_strdup(expr_path);
+
+  FilterXEvalContext *standing_context = filterx_eval_get_context();
+  filterx_eval_set_context(NULL);
+  cr_assert(log_pipe_init(pipe));
+  filterx_eval_set_context(standing_context);
+
+  g_ptr_array_add(configuration->tree.initialized_pipes, log_pipe_ref(pipe));
+  return pipe;
+}
+
+static void
+_unplace_pipe(LogPipe *pipe)
+{
+  cr_assert(g_ptr_array_remove(configuration->tree.initialized_pipes, pipe));
+  log_pipe_unref(pipe);
+}
+
 /* the evaluations of the test run as if @owner_pipe was evaluating them,
  * like log_filterx_pipe_queue() does: a snapshot keeps the pipe to forward
  * the replayed message to */
@@ -531,6 +556,7 @@ Test(func_aggregate, test_shared_state_survives_a_simulated_reload_when_id_is_se
   LogPipeMock *sink1 = log_pipe_mock_new(configuration);
   cr_assert(log_pipe_init(&sink1->super));
   LogPipe *owner_pipe1 = _new_owner_pipe();
+  owner_pipe1->expr_path = g_strdup("source(s)>log");
   log_pipe_append(owner_pipe1, &sink1->super);
 
   _init_aggregate_as_sole_statement(agg1, owner_pipe1);
@@ -548,16 +574,17 @@ Test(func_aggregate, test_shared_state_survives_a_simulated_reload_when_id_is_se
   log_pipe_unref(&sink1->super);
   log_pipe_unref(owner_pipe1);
 
-  /* the "new" config's instance: same id, same key -- must pick up where
-   * agg1 left off, both the accumulated value and the timer */
+  /* the "new" config's instance: same id, same key, in a block at the same
+   * place -- must pick up where agg1 left off, both the accumulated value
+   * and the timer, and replay there */
   FilterXExpr *agg2 = _new_aggregate_with_id("reloadkey", 1, 60, "myagg");
 
   LogPipeMock *sink2 = log_pipe_mock_new(configuration);
   cr_assert(log_pipe_init(&sink2->super));
-  LogPipe *owner_pipe2 = _new_owner_pipe();
+  LogPipe *owner_pipe2 = _new_placed_pipe_of_block(filterx_compound_expr_new_va(FALSE, filterx_expr_ref(agg2), NULL),
+                                                   "source(s)>log");
   log_pipe_append(owner_pipe2, &sink2->super);
-
-  _init_aggregate_as_sole_statement(agg2, owner_pipe2);
+  _evaluate_in_pipe(owner_pipe2);
 
   FilterXObject *result2 = filterx_expr_eval(agg2);
   cr_assert_not_null(result2);
@@ -578,8 +605,8 @@ Test(func_aggregate, test_shared_state_survives_a_simulated_reload_when_id_is_se
 
   cr_assert_eq(sink2->captured_messages->len, 1);
 
-  filterx_expr_deinit(agg2, configuration);
   filterx_expr_unref(agg2);
+  _unplace_pipe(owner_pipe2);
   log_pipe_deinit(owner_pipe2);
   log_pipe_deinit(&sink2->super);
   log_pipe_unref(&sink2->super);

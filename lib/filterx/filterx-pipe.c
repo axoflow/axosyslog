@@ -41,29 +41,38 @@ typedef struct _LogFilterXPipe
 
 static void log_filterx_pipe_free(LogPipe *s);
 
-/* the instance of the block of @current_pipe (an instance itself) at the
- * place of @old_pipe in the configuration: the same expression path, see
- * log_pipe_get_clone_path(). The block may be referenced a different
- * number of times than in the configuration of @old_pipe, so the paths of
- * single instances count too. @current_pipe if there is no such place
- * anymore */
-static LogFilterXPipe *
-_find_instance_at_the_place_of(LogFilterXPipe *current_pipe, LogPipe *old_pipe)
+/* the block @continuation belongs to: the parent of its outermost entry,
+ * or its statement if it has none (see FilterXEvalContinuation) */
+static FilterXExpr *
+_get_block_of_continuation(const FilterXEvalContinuation *continuation)
 {
-  if (!(current_pipe->super.flags & PIF_CLONED))
-    return current_pipe;
+  while (continuation->outer)
+    continuation = continuation->outer;
+  return continuation->parent ? : continuation->statement_expr;
+}
 
-  GPtrArray *pipes = current_pipe->super.cfg->tree.initialized_pipes;
+/* the filterx pipe of @cfg at the place of @old_pipe in the configuration
+ * (the same expression path, see log_pipe_get_clone_path()) if it runs the
+ * block of @continuation, NULL otherwise */
+static LogFilterXPipe *
+_find_pipe_at_the_place_of(GlobalConfig *cfg, LogPipe *old_pipe, const FilterXEvalContinuation *continuation)
+{
+  if (!old_pipe->expr_path)
+    return NULL;
+
+  FilterXExpr *block = _get_block_of_continuation(continuation);
+  GPtrArray *pipes = cfg->tree.initialized_pipes;
   for (guint i = 0; i < pipes->len; i++)
     {
       LogPipe *pipe = g_ptr_array_index(pipes, i);
 
-      if (pipe->free_fn != log_filterx_pipe_free || ((LogFilterXPipe *) pipe)->block != current_pipe->block)
+      if (pipe->free_fn != log_filterx_pipe_free || g_strcmp0(pipe->expr_path, old_pipe->expr_path) != 0)
         continue;
-      if (g_strcmp0(pipe->expr_path, old_pipe->expr_path) == 0)
-        return (LogFilterXPipe *) pipe;
+      if (((LogFilterXPipe *) pipe)->block != block)
+        return NULL;
+      return (LogFilterXPipe *) pipe;
     }
-  return current_pipe;
+  return NULL;
 }
 
 /* @saved_context was taken in an earlier configuration, @self is the
@@ -87,15 +96,16 @@ _move_snapshot_to_pipe(FilterXEvalContext *saved_context, LogFilterXPipe *self)
  * through if the block succeeds, dropped (and marked unmatched on failure)
  * otherwise.
  *
- * @current_pipe is the filterx pipe that initialized the block of
- * @continuation (see FilterXEvalContext.pipe), NULL if unknown. When the
- * configuration the snapshot was taken in has been replaced since, the
- * message has not gone through any pipe of the running one, so the block
- * resumes in the instance of it at the place of the old pipe, or in
- * @current_pipe if the configuration has none, under its variable layout.
+ * @cfg is the configuration @continuation belongs to, the running one.
+ * When the configuration the snapshot was taken in has been replaced since,
+ * the message has not gone through any pipe of the running one: the block
+ * resumes in the filterx pipe of @cfg at the place of the old pipe, under
+ * its variable layout.  If @cfg has no such pipe, or it runs another
+ * block, there is nothing to resume, the message is dropped with a
+ * warning.  Returns whether it was resumed.
  */
-void
-log_filterx_pipe_resume_and_forward(FilterXEvalContext *saved_context, LogPipe *current_pipe,
+gboolean
+log_filterx_pipe_resume_and_forward(FilterXEvalContext *saved_context, GlobalConfig *cfg,
                                     const FilterXEvalContinuation *continuation, FilterXObject *resume_value)
 {
   LogPathOptions path_options = LOG_PATH_OPTIONS_INIT_NOACK;
@@ -105,9 +115,18 @@ log_filterx_pipe_resume_and_forward(FilterXEvalContext *saved_context, LogPipe *
    * same address), unlike the one of a configuration restored after a failed
    * reload */
   g_assert(saved_context->pipe);
-  if (current_pipe && current_pipe != saved_context->pipe && !(saved_context->pipe->flags & PIF_INITIALIZED))
-    _move_snapshot_to_pipe(saved_context,
-                           _find_instance_at_the_place_of((LogFilterXPipe *) current_pipe, saved_context->pipe));
+  if (!(saved_context->pipe->flags & PIF_INITIALIZED))
+    {
+      LogFilterXPipe *pipe = cfg ? _find_pipe_at_the_place_of(cfg, saved_context->pipe, continuation) : NULL;
+      if (!pipe)
+        {
+          msg_warning("FilterX block to resume is not in the configuration anymore, dropping the message",
+                      evt_tag_str("expr_path", saved_context->pipe->expr_path),
+                      evt_tag_msg_reference(saved_context->msg));
+          return FALSE;
+        }
+      _move_snapshot_to_pipe(saved_context, pipe);
+    }
 
   LogFilterXPipe *self = (LogFilterXPipe *) saved_context->pipe;
   /* we must not already be in the middle of some other filterx evaluation
@@ -163,6 +182,7 @@ log_filterx_pipe_resume_and_forward(FilterXEvalContext *saved_context, LogPipe *
 
   saved_context->path_options = NULL;
   filterx_eval_set_context(NULL);
+  return TRUE;
 }
 
 static inline const gchar *
