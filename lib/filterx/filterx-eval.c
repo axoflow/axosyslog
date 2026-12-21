@@ -426,6 +426,24 @@ filterx_eval_init_child_with_continuation(FilterXExpr *parent, FilterXExpr *chil
   return ok;
 }
 
+/* continue each parent enclosing @frame after the child the inner one is
+ * nested in, with @res, what @frame->parent evaluated to */
+static FilterXObject *
+_continue_enclosing_frames(FilterXEvalContext *context, const FilterXEvalContinuation *frame, FilterXObject *res)
+{
+  for (; frame->outer; frame = frame->outer)
+    {
+      /* the body of a switch is done: a break ends there, see expr-switch.c */
+      if (context->eval_control_modifier == FXC_BREAK && filterx_expr_is_compound(frame->parent) &&
+          filterx_compound_expr_is_break_target(frame->parent))
+        context->eval_control_modifier = FXC_UNSET;
+
+      /* called on an error too: a parent may have to clean up */
+      res = frame->outer->continue_after(frame->outer, res);
+    }
+  return res;
+}
+
 /* re-enter the innermost parent, then continue each enclosing one after
  * the child the inner one is nested in */
 static FilterXObject *
@@ -440,15 +458,53 @@ _resume_frames(FilterXEvalContext *context, const FilterXEvalContinuation *frame
   else
     res = frame->continue_after(frame, filterx_expr_eval(frame->statement_expr));
 
-  for (; frame->outer; frame = frame->outer)
-    {
-      /* the body of a switch is done: a break ends there, see expr-switch.c */
-      if (context->eval_control_modifier == FXC_BREAK && filterx_expr_is_compound(frame->parent) &&
-          filterx_compound_expr_is_break_target(frame->parent))
-        context->eval_control_modifier = FXC_UNSET;
+  return _continue_enclosing_frames(context, frame, res);
+}
 
-      /* called on an error too: a parent may have to clean up */
-      res = frame->outer->continue_after(frame->outer, res);
+/* the caller of a call that returned @result (consumed): the statement it
+ * is in is evaluated again, with @result as the resume value the call takes
+ * (see _eval_call() in filterx-named-body.c), the way an expression that
+ * suspended the evaluation takes its own.  A failed call fails the
+ * statement, and with it the parents it is in */
+static FilterXObject *
+_resume_after_call(FilterXEvalContext *context, const FilterXEvalContinuation *frame, FilterXObject *result)
+{
+  if (result)
+    {
+      context->resume_value = result;
+      FilterXObject *res = _resume_frames(context, frame);
+      filterx_object_unref(context->resume_value);
+      context->resume_value = NULL;
+      return res;
+    }
+
+  FilterXObject *res = NULL;
+  if (frame->parent && !filterx_expr_is_compound(frame->parent))
+    res = frame->continue_after(frame, NULL);
+  return _continue_enclosing_frames(context, frame, res);
+}
+
+/* the body of the innermost call evaluated to @res: close the frame of the
+ * call and continue in the caller, call by call */
+static FilterXObject *
+_resume_calls(FilterXEvalContext *context, FilterXObject *res, const FilterXEvalContinuation **block_continuation)
+{
+  while (context->call)
+    {
+      FilterXEvalCall *call = context->call;
+      context->call = call->outer;
+
+      /* opened before the snapshot was taken, which has no errors: all of
+       * them were pushed in the frame */
+      FilterXAtomicFrame frame = { .error_count = 0 };
+      res = call->end(call->expr, context, &frame, res);
+
+      /* see filterx_eval_is_resumable() */
+      g_assert(call->continuation);
+      *block_continuation = call->continuation;
+      res = _resume_after_call(context, call->continuation, res);
+
+      g_free(call);
     }
   return res;
 }
@@ -485,7 +541,11 @@ filterx_eval_resume_continuation(FilterXEvalContext *context, const FilterXEvalC
   filterx_object_unref(context->resume_value);
   context->resume_value = NULL;
 
-  return _finish_eval(context, _continuation_block(continuation), res);
+  /* the block evaluated as a whole: that of the outermost caller */
+  const FilterXEvalContinuation *block_continuation = continuation;
+  res = _resume_calls(context, res, &block_continuation);
+
+  return _finish_eval(context, _continuation_block(block_continuation), res);
 }
 
 static GPtrArray *
@@ -913,6 +973,17 @@ filterx_eval_context_dup(FilterXEvalContext *context, FilterXEnvironment *config
   new_context->allocations_shared = FALSE;
   new_context->pipe = log_pipe_ref(context->pipe);
 
+  FilterXEvalCall **next_call = &new_context->call;
+  for (FilterXEvalCall *call = context->call; call; call = call->outer)
+    {
+      FilterXEvalCall *new_call = g_new(FilterXEvalCall, 1);
+
+      *new_call = *call;
+      new_call->outer = NULL;
+      *next_call = new_call;
+      next_call = &new_call->outer;
+    }
+
   /* the clones made below store their weak refs in the current context,
    * which has to be the new one */
   filterx_eval_set_context(new_context);
@@ -942,6 +1013,13 @@ filterx_eval_context_free_dup(FilterXEvalContext *context)
   log_msg_unref(context->msg);
   filterx_scope_free(context->scope);
   log_pipe_unref(context->pipe);
+  while (context->call)
+    {
+      FilterXEvalCall *call = context->call;
+
+      context->call = call->outer;
+      g_free(call);
+    }
 
   filterx_object_unref(context->current_frame_meta);
   _clear_errors(context);

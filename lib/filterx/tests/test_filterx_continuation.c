@@ -38,6 +38,7 @@
 #include "filterx/expr-atomic.h"
 #include "filterx/expr-literal.h"
 #include "filterx/expr-variable.h"
+#include "filterx/expr-assign.h"
 #include "filterx/expr-function.h"
 #include "filterx/filterx-named-body.h"
 #include "filterx/object-primitive.h"
@@ -1566,6 +1567,179 @@ Test(filterx_continuation, test_resume_in_nested_atomics_closes_each)
   _free_expr(block);
 }
 
+/*
+ * Resuming in a named body called as name()
+ */
+
+/* filterx "@name" { $frame = "f"; @snapshot; after_@name }; */
+static void
+_define_body_with(const gchar *name, FilterXExpr *snapshot)
+{
+  gchar *after = g_strdup_printf("after_%s", name);
+  FilterXExpr *assign = filterx_assign_new(filterx_msg_variable_expr_new("$frame"),
+                                           filterx_literal_new(filterx_string_new("f", -1)));
+  FilterXExpr *body = filterx_compound_expr_new_va(FALSE, assign, snapshot, _trace_new(after), NULL);
+  g_free(after);
+
+  GError *error = NULL;
+  cr_assert(filterx_named_body_define(configuration, name, body, &error), "%s", error ? error->message : "");
+}
+
+static FilterXExpr *
+_call_new(const gchar *name)
+{
+  GError *error = NULL;
+  FilterXExpr *call = filterx_function_lookup(configuration, name, NULL, &error);
+
+  cr_assert_not_null(call, "%s", error ? error->message : "");
+  return call;
+}
+
+/* $block = "b"; @name(); c */
+static FilterXExpr *
+_caller_block_new(const gchar *name)
+{
+  return filterx_compound_expr_new_va(FALSE, _set_new(block_var, "b"), _call_new(name), _trace_new("c"), NULL);
+}
+
+Test(filterx_continuation, test_snapshot_in_a_called_body_keeps_the_call)
+{
+  _setup_frame_test_variables();
+  FilterXExpr *snapshot_expr = _snapshot_new("snap");
+  _define_body_with("body", snapshot_expr);
+  FilterXExpr *block = _caller_block_new("body");
+  cr_assert(filterx_expr_init(block, configuration));
+
+  FilterXEvalContext *snapshot = _eval_and_take_snapshot(block, FXE_SUCCESS);
+
+  /* the body continues at its top, the caller after the call */
+  cr_assert_null(_as_suspend(snapshot_expr)->continuation.outer);
+  cr_assert_not_null(snapshot->call);
+  cr_assert_null(snapshot->call->outer);
+  cr_assert_not_null(snapshot->call->continuation);
+  cr_assert_eq(snapshot->call->continuation->parent, block);
+  cr_assert_eq(snapshot->call->continuation->statement_index, 1);
+  /* the frame of the call has the layout of the body */
+  cr_assert(filterx_scope_is_frame(snapshot->scope));
+  cr_assert(snapshot->scope->layout != snapshot->scope->parent_scope->layout);
+
+  filterx_eval_context_free_dup(snapshot);
+  filterx_scope_variable_layout_free(frame_test_layout);
+  _free_expr(block);
+}
+
+Test(filterx_continuation, test_resume_in_a_called_body_continues_the_caller)
+{
+  _setup_frame_test_variables();
+  FilterXExpr *snapshot_expr = _snapshot_new("snap");
+  _define_body_with("body", snapshot_expr);
+  FilterXExpr *block = _caller_block_new("body");
+  cr_assert(filterx_expr_init(block, configuration));
+
+  FilterXEvalContext *snapshot = _eval_and_take_snapshot(block, FXE_SUCCESS);
+  _assert_snapshot_message(snapshot, frame_var, "f");
+
+  cr_assert_eq(_resume_snapshot(snapshot, snapshot_expr, TRUE), FXE_SUCCESS);
+  cr_assert_str_eq(trace->str, "snap,after_body,c");
+  cr_assert_null(snapshot->call);
+  cr_assert_not(filterx_scope_is_frame(snapshot->scope));
+  _assert_snapshot_message(snapshot, block_var, "b");
+  _assert_snapshot_message(snapshot, frame_var, "f");
+
+  filterx_eval_context_free_dup(snapshot);
+  filterx_scope_variable_layout_free(frame_test_layout);
+  _free_expr(block);
+}
+
+Test(filterx_continuation, test_failing_resume_in_a_called_body_discards_it_and_fails_the_caller)
+{
+  _setup_frame_test_variables();
+  FilterXExpr *snapshot_expr = _snapshot_new("snap");
+  _define_body_with("body", snapshot_expr);
+  FilterXExpr *block = _caller_block_new("body");
+  cr_assert(filterx_expr_init(block, configuration));
+
+  FilterXEvalContext *snapshot = _eval_and_take_snapshot(block, FXE_SUCCESS);
+
+  /* a falsy statement fails the body, and the call fails the caller */
+  cr_assert_eq(_resume_snapshot(snapshot, snapshot_expr, FALSE), FXE_FAILURE);
+  cr_assert_str_eq(trace->str, "snap");
+  cr_assert_null(snapshot->call);
+  cr_assert_not(filterx_scope_is_frame(snapshot->scope));
+  _assert_snapshot_message(snapshot, block_var, "b");
+  _assert_snapshot_message(snapshot, frame_var, NULL);
+
+  filterx_eval_context_free_dup(snapshot);
+  filterx_scope_variable_layout_free(frame_test_layout);
+  _free_expr(block);
+}
+
+Test(filterx_continuation, test_resume_in_nested_calls_continues_each_caller)
+{
+  _setup_frame_test_variables();
+  FilterXExpr *snapshot_expr = _snapshot_new("snap");
+  _define_body_with("inner", snapshot_expr);
+  /* filterx "outer" { inner(); after_outer }; */
+  FilterXExpr *outer = filterx_compound_expr_new_va(FALSE, _call_new("inner"), _trace_new("after_outer"), NULL);
+  GError *error = NULL;
+  cr_assert(filterx_named_body_define(configuration, "outer", outer, &error), "%s", error ? error->message : "");
+  FilterXExpr *block = _caller_block_new("outer");
+  cr_assert(filterx_expr_init(block, configuration));
+
+  FilterXEvalContext *snapshot = _eval_and_take_snapshot(block, FXE_SUCCESS);
+  cr_assert_not_null(snapshot->call);
+  cr_assert_not_null(snapshot->call->outer);
+  cr_assert_eq(snapshot->call->continuation->parent, outer);
+  cr_assert_eq(snapshot->call->outer->continuation->parent, block);
+
+  cr_assert_eq(_resume_snapshot(snapshot, snapshot_expr, TRUE), FXE_SUCCESS);
+  cr_assert_str_eq(trace->str, "snap,after_inner,after_outer,c");
+  cr_assert_null(snapshot->call);
+  cr_assert_not(filterx_scope_is_frame(snapshot->scope));
+  _assert_snapshot_message(snapshot, frame_var, "f");
+
+  filterx_eval_context_free_dup(snapshot);
+  filterx_scope_variable_layout_free(frame_test_layout);
+  _free_expr(block);
+}
+
+Test(filterx_continuation, test_resume_after_a_reload_drops_a_snapshot_taken_in_a_call)
+{
+  _setup_frame_test_variables();
+  FilterXExpr *snapshot_expr = _snapshot_new("snap");
+  _define_body_with("body", snapshot_expr);
+  FilterXExpr *block = _caller_block_new("body");
+  cr_assert(filterx_expr_init(block, configuration));
+
+  CapturePipe old_capture = { 0 };
+  LogPipe *old_pipe = _new_filterx_pipe_into(&old_capture);
+  old_pipe->expr_path = g_strdup("source(s1)>log");
+  FilterXEvalContext *snapshot = NULL;
+  {
+    LogMessage *msg = log_msg_new_empty();
+    FilterXEvalContext eval_context, *prev_eval_context = NULL;
+    FILTERX_EVAL_BEGIN_CONTEXT(eval_context, prev_eval_context, msg, frame_test_layout)
+    {
+      eval_context.pipe = old_pipe;
+      cr_assert_eq(filterx_eval_exec(&eval_context, block, NULL), FXE_SUCCESS);
+    }
+    FILTERX_EVAL_END_CONTEXT(eval_context);
+    log_msg_unref(msg);
+    snapshot = snapshot_taken;
+    snapshot_taken = NULL;
+  }
+  log_pipe_deinit(old_pipe);
+
+  cr_assert_not(_resume_and_forward(snapshot, snapshot_expr));
+  assert_grabbed_log_contains("FilterX body to resume was called in an earlier configuration");
+
+  filterx_eval_context_free_dup(snapshot);
+  log_msg_unref(old_capture.last_msg);
+  log_pipe_unref(old_pipe);
+  filterx_scope_variable_layout_free(frame_test_layout);
+  _free_expr(block);
+}
+
 static void
 setup(void)
 {
@@ -1583,8 +1757,9 @@ teardown(void)
 {
   g_string_free(trace, TRUE);
   stop_grabbing_messages();
-  deinit_libtest_filterx();
+  /* the named bodies hold objects frozen in the environment of the test context */
   cfg_free(configuration);
+  deinit_libtest_filterx();
   scratch_buffers_explicit_gc();
   app_shutdown();
 }
