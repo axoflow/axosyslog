@@ -9,8 +9,7 @@
 #       Prints the routing table as markdown, for the job summary.
 #
 #   callgrind-report.sh comment BASE_HEAD PR_HEAD OUTPUT
-#       Writes the PR comment to OUTPUT as {"body": ..., "triggered": ...},
-#       or leaves OUTPUT empty if there is nothing to report.
+#       Writes the PR comment to OUTPUT as {"body": ..., "triggered": ...}.
 #       comment-callgrind-changes.yml creates the comment only when it is
 #       triggered, but keeps updating it once it exists.
 
@@ -157,11 +156,6 @@ comment() {
 	filterx_section "${base_head}" "${pr_head}"
 	routing_section
 
-	if [[ -z "${FILTERX_SECTION}" && -z "${ROUTING_SECTION}" ]]; then
-		echo "::notice::No callgrind results to report"
-		return
-	fi
-
 	if [[ -n "${FILTERX_SECTION}" || -n "${ROUTING_CHANGED}" ]]; then
 		triggered=true
 	else
@@ -172,6 +166,7 @@ comment() {
 		echo "#### Callgrind instruction count changes"
 		[[ -z "${FILTERX_SECTION}" ]] || printf '\n%s\n' "${FILTERX_SECTION}"
 		[[ -z "${ROUTING_SECTION}" ]] || printf '\n%s\n' "${ROUTING_SECTION}"
+		[[ -n "${FILTERX_SECTION}${ROUTING_SECTION}" ]] || printf '\nNo callgrind results for this revision, see the log of the callgrind job.\n'
 	)
 
 	jq -n --arg body "${body}" --argjson triggered "${triggered}" '{body: $body, triggered: $triggered}' > "${output}"
