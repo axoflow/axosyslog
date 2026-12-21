@@ -189,8 +189,8 @@ _named_body_init(FilterXNamedBody *self, GlobalConfig *cfg)
   /* the body is shared by every call, while the compile context is that of
    * the first caller: its continuation and pipe would make the expressions
    * of the body resume in that caller, whichever one they were called from.
-   * The continuations of the body end at its top instead, see
-   * filterx_eval_is_in_call() */
+   * The continuations of the body end at its top instead, a call continues
+   * the caller, see FilterXEvalCall */
   FilterXEvalContext *compile_context = filterx_eval_get_context();
   const FilterXEvalContinuation *caller_continuation = NULL;
   LogPipe *caller_pipe = NULL;
@@ -267,39 +267,29 @@ typedef struct _FilterXNamedBodyCall
 {
   FilterXExpr super;
   FilterXNamedBody *body;
+  /* where the caller continues after the call, see FilterXEvalCall */
+  const FilterXEvalContinuation *continuation;
 } FilterXNamedBodyCall;
 
 FILTERX_EXPR_DEFINE_TYPE(named_body_call);
 
+/* see FilterXEvalEndCallFunc */
 static FilterXObject *
-_eval_call(FilterXExpr *s)
+_end_call(FilterXExpr *s, FilterXEvalContext *context, FilterXAtomicFrame *frame, FilterXObject *result)
 {
-  FilterXNamedBodyCall *self = (FilterXNamedBodyCall *) s;
-  FilterXNamedBody *body = self->body;
-  FilterXEvalContext *context = filterx_eval_get_context();
-  FilterXAtomicFrame frame;
-
-  gsize scope_size = filterx_eval_get_atomic_frame_size(context, body->layout);
-  FilterXScope *scope = (FilterXScope *) g_alloca(scope_size);
-  filterx_eval_begin_atomic(context, &frame, body->layout, scope, scope_size);
-
-  context->call_depth++;
-  FilterXObject *result = filterx_expr_eval(body->block);
-  context->call_depth--;
-
   /* done returns from the body */
   if (context->eval_control_modifier == FXC_DONE)
     context->eval_control_modifier = FXC_UNSET;
 
   if (result && filterx_object_truthy(result))
     {
-      filterx_eval_commit_atomic(context, &frame);
+      filterx_eval_commit_atomic(context, frame);
       filterx_object_unref(result);
       return filterx_boolean_new(TRUE);
     }
 
   /* a failing call, whose errors are those of the body */
-  filterx_eval_discard_atomic(context, &frame, FALSE);
+  filterx_eval_discard_atomic(context, frame, FALSE);
   if (!result)
     return NULL;
 
@@ -307,10 +297,44 @@ _eval_call(FilterXExpr *s)
   return filterx_boolean_new(FALSE);
 }
 
+static FilterXObject *
+_eval_call(FilterXExpr *s)
+{
+  FilterXNamedBodyCall *self = (FilterXNamedBodyCall *) s;
+  FilterXNamedBody *body = self->body;
+  FilterXEvalContext *context = filterx_eval_get_context();
+
+  /* the caller of a resumed call evaluates the statement of the call
+   * again, see FilterXEvalCall */
+  FilterXObject *resumed_result = filterx_eval_take_resume_value();
+  if (resumed_result)
+    return resumed_result;
+
+  FilterXAtomicFrame frame;
+  gsize scope_size = filterx_eval_get_atomic_frame_size(context, body->layout);
+  FilterXScope *scope = (FilterXScope *) g_alloca(scope_size);
+  filterx_eval_begin_atomic(context, &frame, body->layout, scope, scope_size);
+
+  FilterXEvalCall call =
+  {
+    .expr = s,
+    .continuation = self->continuation,
+    .end = _end_call,
+    .outer = context->call,
+  };
+  context->call = &call;
+  FilterXObject *result = filterx_expr_eval(body->block);
+  context->call = call.outer;
+
+  return _end_call(s, context, &frame, result);
+}
+
 static gboolean
 _init_call(FilterXExpr *s, GlobalConfig *cfg)
 {
   FilterXNamedBodyCall *self = (FilterXNamedBodyCall *) s;
+
+  self->continuation = filterx_eval_get_continuation();
 
   if (!_named_body_init(self->body, cfg))
     return FALSE;

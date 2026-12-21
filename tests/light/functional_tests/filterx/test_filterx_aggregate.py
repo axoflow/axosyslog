@@ -759,10 +759,19 @@ def test_timeout_resumes_in_an_atomic_block_after_a_config_reload(
 
 
 @pytest.mark.timing
-def test_aggregate_in_a_called_named_body_groups_without_a_timeout(config, port_allocator, syslog_ng):
+@pytest.mark.parametrize(
+    "fail_in_replay",
+    [False, True],
+    ids=["commits", "fails"],
+)
+def test_timeout_in_a_called_named_body_replays_through_the_call(
+    config, port_allocator, syslog_ng, fail_in_replay,
+):
     network_source = config.create_network_source(port=port_allocator(), flags="no-parse")
     file_destination = config.create_file_destination(file_name="output.log", template="'$MSG\n'")
 
+    # a falsy statement fails the body in the replay if fail_in_replay is
+    # set: the call fails, and with it the caller, as in a live evaluation
     config.set_raw_config(f"""
 @version: {config.get_version()}
 
@@ -772,31 +781,34 @@ source s_net {{
 
 filterx "aggregate_in_body" {{
     input = parse_json($MSG);
-    (status, values) = aggregate(key=(input["key"]), values={{"cnt": input["cnt"]}}, close=input["close"], timeout=1);
+    (status, values) = aggregate(key=(input["key"]), values={{"cnt": input["cnt"]}}, timeout=1);
     $MSG = json();
     $MSG.status = status;
     $MSG.values = values;
+    status == "absorbed" or not {str(fail_in_replay).lower()};
 }};
 
 log {{
     source(s_net);
     filterx {{
         aggregate_in_body();
+        $MSG.caller = "continued";
     }};
     destination {{ {render_statement(file_destination)}; }};
 }};
 """)
     syslog_ng.start(config)
 
-    send_messages(network_source, [{"key": "host-a", "cnt": 7, "close": False}])
-    assert read_results(file_destination, 1)[0] == {"status": "absorbed", "values": {"cnt": 7}}
-    assert syslog_ng.is_message_in_console_log("timeout= is not supported in a FilterX body called as a function yet")
+    send_messages(network_source, [{"key": "host-a", "cnt": 7}])
 
-    # past the timeout nothing is replayed (it would be the next line), and
-    # the group is still open
-    time.sleep(2)
-    send_messages(network_source, [{"key": "host-a", "cnt": 3, "close": True}])
-    assert read_results(file_destination, 1)[0] == {"status": "closed", "values": {"cnt": 10}}
+    assert read_results(file_destination, 1)[0] == {"status": "absorbed", "values": {"cnt": 7}, "caller": "continued"}
+    if not fail_in_replay:
+        assert read_results(file_destination, 1)[0] == {"status": "timeout", "values": {"cnt": 7}, "caller": "continued"}
+    else:
+        # the replay is dropped
+        time.sleep(2)
+        assert len(file_destination.read_all()) == 0
+    assert not syslog_ng.is_message_in_console_log("timeout= is not supported")
 
 
 def create_body_reference_config(config, port_allocator, second_path_filterx):
@@ -854,7 +866,7 @@ def test_timeout_replays_in_the_log_path_of_a_referenced_body(config, port_alloc
 
 
 @pytest.mark.timing
-def test_timeout_of_a_body_both_referenced_and_called_replays_only_the_reference(config, port_allocator, syslog_ng):
+def test_timeout_of_a_body_both_referenced_and_called_replays_in_both(config, port_allocator, syslog_ng):
     source_1, source_2, destination_1, destination_2 = create_body_reference_config(
         config, port_allocator, 'filterx { aggregate_in_body(); };',
     )
@@ -867,7 +879,7 @@ def test_timeout_of_a_body_both_referenced_and_called_replays_only_the_reference
         {"status": "absorbed", "values": {"cnt": 7}},
         {"status": "timeout", "values": {"cnt": 7}},
     ]
-    assert read_results(destination_2, 1) == [{"status": "absorbed", "values": {"cnt": 3}}]
-    assert syslog_ng.is_message_in_console_log("timeout= is not supported in a FilterX body called as a function yet")
-    time.sleep(2)
-    assert len(destination_2.read_all()) == 0
+    assert read_results(destination_2, 2) == [
+        {"status": "absorbed", "values": {"cnt": 3}},
+        {"status": "timeout", "values": {"cnt": 3}},
+    ]

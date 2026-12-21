@@ -118,6 +118,33 @@ struct _FilterXEvalContinuation
 };
 
 typedef struct _FilterXEvalContext FilterXEvalContext;
+typedef struct _FilterXEvalCall FilterXEvalCall;
+
+/* closes the frame of the call @call_expr opened for the body, which
+ * evaluated to @result (consumed, NULL on an error), and returns what the
+ * call evaluates to */
+typedef FilterXObject *(*FilterXEvalEndCallFunc)(FilterXExpr *call_expr, FilterXEvalContext *context,
+                                                 FilterXAtomicFrame *frame, FilterXObject *result);
+
+/*
+ * FilterXEvalCall: a call to a named body (name()) being evaluated.  The
+ * continuations of a body end at its top, as it is shared by its callers:
+ * a resume in the body continues in the caller through the calls of the
+ * snapshot, see filterx_eval_resume_continuation().
+ */
+struct _FilterXEvalCall
+{
+  /* borrowed, in a snapshot too: the reference of the snapshot to its pipe
+   * keeps the block of the caller alive, and with it the calls in it and
+   * the bodies they call */
+  FilterXExpr *expr;
+  /* where the caller continues with the result of the call, NULL if
+   * it cannot be resumed */
+  const FilterXEvalContinuation *continuation;
+  FilterXEvalEndCallFunc end;
+  FilterXEvalCall *outer;
+};
+
 struct _FilterXEvalContext
 {
   LogMessage *msg;
@@ -144,9 +171,9 @@ struct _FilterXEvalContext
   FilterXEvalContext *previous_context;
 
   guint8 failure_info_collect_falsy:1, allocations_shared:1, allocator_position_saved:1;
-  /* the number of named body calls being evaluated, see
-   * filterx_eval_is_in_call() */
-  guint16 call_depth;
+  /* the innermost call being evaluated, see FilterXEvalCall: on the stack
+   * of the evaluation in a live context, owned by a snapshot */
+  FilterXEvalCall *call;
   GArray *failure_info;
   gint weak_refs_offset;
   FilterXEnvironment *env;
@@ -212,13 +239,17 @@ filterx_eval_get_continuation(void)
   return context ? context->continuation : NULL;
 }
 
-/* Is a named body being evaluated as a call (name())? The continuations
- * of a body end at its top: resuming it would not get back to the caller.
- * FIXME: a snapshot could carry the calls to resume through */
+/* Can an evaluation suspended here be resumed?  The calls it is in have
+ * to be resumable too, see FilterXEvalCall */
 static inline gboolean
-filterx_eval_is_in_call(FilterXEvalContext *context)
+filterx_eval_is_resumable(FilterXEvalContext *context)
 {
-  return context->call_depth > 0;
+  for (FilterXEvalCall *call = context->call; call; call = call->outer)
+    {
+      if (!call->continuation)
+        return FALSE;
+    }
+  return TRUE;
 }
 
 /* inits @child of @parent with @continuation (owned by @parent, so it

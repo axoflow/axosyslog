@@ -122,6 +122,17 @@ log_filterx_pipe_resume_and_forward(FilterXEvalContext *saved_context, GlobalCon
   g_assert(saved_context->pipe);
   if (!(saved_context->pipe->flags & PIF_INITIALIZED))
     {
+      /* FIXME: the calls of the snapshot are those of the old configuration,
+       * and the frames of the bodies have their old layouts (see
+       * filterx_scope_new_resumed()) */
+      if (saved_context->call)
+        {
+          msg_warning("FilterX body to resume was called in an earlier configuration, dropping the message",
+                      evt_tag_str("expr_path", saved_context->pipe->expr_path),
+                      evt_tag_msg_reference(saved_context->msg));
+          return FALSE;
+        }
+
       LogFilterXPipe *pipe = cfg ? _find_pipe_at_the_place_of(cfg, saved_context->pipe, continuation) : NULL;
       if (!pipe)
         {

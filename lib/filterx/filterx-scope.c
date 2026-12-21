@@ -1084,8 +1084,10 @@ filterx_scope_new_resumed(FilterXScope *snapshot, FilterXScopeVariableLayout *la
     {
       FilterXScope *frame = g_ptr_array_index(frames, i);
 
-      /* FIXME: the frame of a named body called by the block needs the
-       * layout of the new compilation of the body */
+      /* the frame of a named body called by the block would need the
+       * layout of the new compilation of the body: a snapshot taken in a
+       * call is dropped after a reload instead, see
+       * log_filterx_pipe_resume_and_forward() */
       g_assert(frame->layout == frame->parent_scope->layout);
       new_scope = _move_frame_to_parent_layout(frame, new_scope);
     }

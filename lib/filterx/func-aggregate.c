@@ -724,12 +724,12 @@ _aggregate(AggregateSharedState *shared, FilterXObject *tuple_key, FilterXObject
 
   if (is_new_entry && timeout_seconds > 0 && shared->continuation.statement_expr)
     {
-      if (!filterx_eval_is_in_call(filterx_eval_get_context()))
+      if (filterx_eval_is_resumable(filterx_eval_get_context()))
         _arm_new_entry(shared, entry, timeout_seconds);
       else if (!shared->warned_about_calls)
         {
           shared->warned_about_calls = TRUE;
-          msg_warning("aggregate(): timeout= is not supported in a FilterX body called as a function yet, "
+          msg_warning("aggregate(): timeout= is not supported here, a call to the FilterX body cannot be resumed, "
                       "its groups end only when closed");
         }
     }
