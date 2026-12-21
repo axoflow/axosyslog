@@ -28,6 +28,7 @@
 #include "logpipe.h"
 
 LogPipe *log_filterx_pipe_new(FilterXExpr *expr, GlobalConfig *cfg);
+LogPipe *log_filterx_pipe_new_body_reference(const gchar *body_name, GlobalConfig *cfg);
 
 gboolean log_filterx_pipe_resume_and_forward(FilterXEvalContext *saved_context, GlobalConfig *cfg,
                                              const FilterXEvalContinuation *continuation,

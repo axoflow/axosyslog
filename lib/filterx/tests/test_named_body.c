@@ -26,6 +26,7 @@
 #include "libtest/filterx-lib.h"
 
 #include "filterx/filterx-named-body.h"
+#include "filterx/filterx-pipe.h"
 #include "filterx/filterx-eval.h"
 #include "filterx/filterx-scope-var-layout.h"
 #include "filterx/expr-function.h"
@@ -303,6 +304,41 @@ Test(named_body, definition_is_parsed_at_the_top_level)
   cr_assert_not_null(filterx_named_body_lookup(configuration, "body"));
 
   cr_assert_not(_parse("filterx \"body\" { $out = \"again\"; };"));
+}
+
+Test(named_body, a_reference_to_an_unknown_body_fails_to_initialize)
+{
+  LogPipe *pipe = log_filterx_pipe_new_body_reference("no_such_body", configuration);
+
+  cr_assert_not(log_pipe_init(pipe));
+  log_pipe_unref(pipe);
+}
+
+/* filterx("name"); in a log path, and its clones, share the body with its
+ * calls: it stays initialized as long as any of them is */
+Test(named_body, references_and_calls_share_the_body)
+{
+  _define("shared_body", _block(_assign_str("$out", "set"), NULL));
+
+  LogPipe *pipe = log_filterx_pipe_new_body_reference("shared_body", configuration);
+  cr_assert(log_pipe_init(pipe));
+  LogPipe *clone = log_pipe_clone(pipe);
+  cr_assert(log_pipe_init(clone));
+
+  FilterXExpr *caller = _block(_call("shared_body"), NULL);
+  cr_assert(filterx_expr_init(caller, configuration));
+
+  cr_assert(log_pipe_deinit(pipe));
+  cr_assert(log_pipe_deinit(clone));
+  FilterXObject *result = _eval_initialized(caller);
+  cr_assert(filterx_object_truthy(result));
+  filterx_object_unref(result);
+  _assert_var_str("$out", "set");
+
+  filterx_expr_deinit(caller, configuration);
+  filterx_expr_unref(caller);
+  log_pipe_unref(clone);
+  log_pipe_unref(pipe);
 }
 
 static void

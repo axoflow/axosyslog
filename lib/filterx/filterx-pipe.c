@@ -25,6 +25,7 @@
 #include "filterx/filterx-config.h"
 #include "filterx/filterx-type-inference.h"
 #include "filterx/filterx-scope-var-layout.h"
+#include "filterx/filterx-named-body.h"
 #include "filterx/jit/jit.h"
 #include "stats/stats-registry.h"
 #include "filterx/filterx-scope-stats.h"
@@ -34,6 +35,10 @@ typedef struct _LogFilterXPipe
 {
   LogPipe super;
   gchar *name;
+  /* a reference to a named body (filterx("name");): the block and the
+   * layout are those of @body, borrowed while it is initialized */
+  gchar *body_name;
+  FilterXNamedBody *body;
   FilterXExpr *block;
   FilterXScopeVariableLayout *scope_var_layout;
   FilterXJITExecFunc jit_exec;
@@ -239,6 +244,31 @@ _initialize_block(LogFilterXPipe *self, FilterXEvalContext *compile_context)
   return TRUE;
 }
 
+/* the body is shared by every pipe referencing it and every call, so it is
+ * not compiled by the JIT as the block of a pipe */
+static gboolean
+_initialize_body_reference(LogFilterXPipe *self)
+{
+  GlobalConfig *cfg = log_pipe_get_config(&self->super);
+  FilterXNamedBody *body = filterx_named_body_lookup(cfg, self->body_name);
+
+  if (!body)
+    {
+      msg_error("Error initializing FilterX block, no FilterX body with this name",
+                evt_tag_str("name", self->body_name),
+                log_pipe_location_tag(&self->super));
+      return FALSE;
+    }
+
+  if (!filterx_named_body_init(body, cfg))
+    return FALSE;
+
+  self->body = filterx_named_body_ref(body);
+  self->block = filterx_expr_ref(filterx_named_body_get_block(body));
+  self->scope_var_layout = filterx_named_body_get_layout(body);
+  return TRUE;
+}
+
 static gboolean
 log_filterx_pipe_init(LogPipe *s)
 {
@@ -252,7 +282,7 @@ log_filterx_pipe_init(LogPipe *s)
   filterx_eval_begin_compile(&compile_context, cfg);
   compile_context.pipe = s;
 
-  gboolean success = _initialize_block(self, &compile_context);
+  gboolean success = self->body_name ? _initialize_body_reference(self) : _initialize_block(self, &compile_context);
   if (!success)
     filterx_eval_dump_errors("FILTERX ERROR");
 
@@ -267,7 +297,7 @@ _setup_jit_exec(LogPipe *s)
   GlobalConfig *cfg = log_pipe_get_config(s);
 
   FilterXJIT *jit = filterx_config_get(cfg)->jit;
-  if (!jit)
+  if (!jit || self->body)
     return TRUE;
 
   GError *error = NULL;
@@ -292,6 +322,17 @@ log_filterx_pipe_deinit(LogPipe *s)
 {
   LogFilterXPipe *self = (LogFilterXPipe *) s;
   GlobalConfig *cfg = log_pipe_get_config(s);
+
+  if (self->body)
+    {
+      self->scope_var_layout = NULL;
+      filterx_expr_unref(self->block);
+      self->block = NULL;
+      filterx_named_body_deinit(self->body, cfg);
+      filterx_named_body_unref(self->body);
+      self->body = NULL;
+      return TRUE;
+    }
 
   filterx_scope_variable_layout_free(self->scope_var_layout);
   self->scope_var_layout = NULL;
@@ -363,9 +404,12 @@ static LogPipe *
 log_filterx_pipe_clone(LogPipe *s)
 {
   LogFilterXPipe *self = (LogFilterXPipe *) s;
-  FilterXExpr *cloned_block = filterx_expr_ref(self->block);
+  LogPipe *cloned;
 
-  LogPipe *cloned = log_filterx_pipe_new(cloned_block, s->cfg);
+  if (self->body_name)
+    cloned = log_filterx_pipe_new_body_reference(self->body_name, s->cfg);
+  else
+    cloned = log_filterx_pipe_new(filterx_expr_ref(self->block), s->cfg);
   ((LogFilterXPipe *)cloned)->name = g_strdup(self->name);
   return cloned;
 }
@@ -376,6 +420,7 @@ log_filterx_pipe_free(LogPipe *s)
   LogFilterXPipe *self = (LogFilterXPipe *) s;
 
   g_free(self->name);
+  g_free(self->body_name);
   filterx_expr_unref(self->block);
   log_pipe_free_method(s);
 }
@@ -395,5 +440,15 @@ log_filterx_pipe_new(FilterXExpr *block, GlobalConfig *cfg)
   self->super.free_fn = log_filterx_pipe_free;
   self->super.clone = log_filterx_pipe_clone;
   self->block = block;
+  return &self->super;
+}
+
+/* filterx("name"); in a log path, see LogFilterXPipe.body */
+LogPipe *
+log_filterx_pipe_new_body_reference(const gchar *body_name, GlobalConfig *cfg)
+{
+  LogFilterXPipe *self = (LogFilterXPipe *) log_filterx_pipe_new(NULL, cfg);
+
+  self->body_name = g_strdup(body_name);
   return &self->super;
 }
