@@ -54,6 +54,7 @@ RELEASE_DIR=$(DBLD_DIR)/release
 TARBALL_BASENAME=axosyslog-$(VERSION).tar.gz
 TARBALL=$(BUILD_DIR)/$(TARBALL_BASENAME)
 GIT=$(shell which git || echo false)
+IMAGE_SOURCES=dbld packaging/rhel/axosyslog.spec packaging/debian/control
 GIT_RELEASE_TAG=axosyslog-$(VERSION)
 CONFIGURE_OPTS ?= --enable-debug --enable-manpages --with-python=3 --prefix=/install $(CONFIGURE_ADD)
 DBLD_RULES=$(MAKE) --no-print-directory -f $(DBLD_DIR)/rules
@@ -249,7 +250,6 @@ pull-image-%:
 cache-image-%:
 	@IMAGE=${CONTAINER_REGISTRY}/axosyslog-dbld-$*:latest;										\
 	IMAGE_ID=$$($(DOCKER) images -q $$IMAGE | head -1);								\
-	WATCHED_FILES="dbld packaging/rhel/axosyslog.spec packaging/debian/control";					\
 	if [ "$$IMAGE_ID" = "" ]; then 											\
 		$(DBLD_RULES) pull-image-$*;										\
 	fi;														\
@@ -258,7 +258,7 @@ cache-image-%:
 		image_commit=$$($(DOCKER) inspect  --format '{{ index .Config.Labels "COMMIT"}}' $$IMAGE_ID);		\
 		dbld_changes=$$( 											\
 			($(GIT) cat-file -e $${image_commit:-NO_COMMIT_LABEL_IN_DBLD_IMAGE}^{commit} 			\
-				&& $(GIT) diff $${image_commit} -- $${WATCHED_FILES} | wc -l				\
+				&& $(GIT) diff $${image_commit} -- $(IMAGE_SOURCES) | wc -l				\
 				|| echo 1)										\
 		);													\
 	else														\
