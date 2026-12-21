@@ -290,6 +290,9 @@ jobs:
           DEFAULT_IMAGE=devshell
           gh_export CONFIGURE_OPTS MAKE_ARGS DEFAULT_IMAGE
 
+      - name: Get the devshell image
+        run: dbld/rules cache-image-devshell
+
       - name: Build the binaries (PR)
         run: |
           dbld/rules bootstrap
