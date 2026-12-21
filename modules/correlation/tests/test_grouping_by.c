@@ -153,6 +153,20 @@ Test(grouping_by, grouping_by_drops_original_messages_if_inject_mode_is_aggregat
   log_pipe_unref(&capture->super);
 }
 
+/* the timer wheel refers to the parser while it is initialized: a deinit
+ * drops that reference, or the parser and its state keep each other alive */
+Test(grouping_by, deinit_releases_the_reference_of_the_timer_wheel)
+{
+  LogParser *parser = _compile_grouping_by("grouping-by(key(\"$key\") aggregate(value(\"aggr\" \"x\")) timeout(1));");
+
+  cr_assert(log_pipe_init(&parser->super));
+  cr_assert_gt(g_atomic_counter_get(&parser->super.ref_cnt), 1);
+  cr_assert(log_pipe_deinit(&parser->super));
+  cr_assert_eq(g_atomic_counter_get(&parser->super.ref_cnt), 1);
+
+  log_pipe_unref(&parser->super);
+}
+
 Test(grouping_by, cfg_persist_name_not_equal)
 {
   LogParser *parser = _compile_grouping_by("grouping-by(key(\"$TEMPLATE1\"));");

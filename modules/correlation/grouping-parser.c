@@ -343,6 +343,11 @@ grouping_parser_deinit_method(LogPipe *s)
       iv_timer_unregister(&self->tick);
     }
 
+  /* the reference the timer wheel holds to us (see
+   * _load_correlation_state()) is only needed while the wheel is driven by
+   * us, and it would keep both us and the state alive: the instance taking
+   * the state over (or us again, if a reload fails) sets its own on init */
+  timer_wheel_set_associated_data(self->correlation->timer_wheel, NULL, NULL);
   _store_data_in_persist(self, cfg);
   return stateful_parser_deinit_method(s);
 }
