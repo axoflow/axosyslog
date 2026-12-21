@@ -65,7 +65,7 @@ callgrind_start()
 	shift
 
 	cd "$outdir"
-	valgrind --tool=callgrind --dump-instr=yes "${CALLGRIND_CACHE_OPTS[@]}" \
+	valgrind --tool=callgrind --dump-instr=yes --compress-pos=no "${CALLGRIND_CACHE_OPTS[@]}" \
 		--instr-atstart=no "$@" \
 		--callgrind-out-file="$outdir/callgrind.out" \
 		/install/sbin/syslog-ng -Fe -f "$config" \
