@@ -498,6 +498,7 @@ typedef struct _AggregateSharedState
    * log_filterx_pipe_resume_and_forward() (borrowed, set along with
    * continuation) */
   LogPipe *pipe;
+  gboolean warned_about_calls;
 } AggregateSharedState;
 
 /*
@@ -723,7 +724,16 @@ _aggregate(AggregateSharedState *shared, FilterXObject *tuple_key, FilterXObject
     }
 
   if (is_new_entry && timeout_seconds > 0 && shared->continuation.statement_expr)
-    _arm_new_entry(shared, entry, timeout_seconds);
+    {
+      if (!filterx_eval_is_in_call(filterx_eval_get_context()))
+        _arm_new_entry(shared, entry, timeout_seconds);
+      else if (!shared->warned_about_calls)
+        {
+          shared->warned_about_calls = TRUE;
+          msg_warning("aggregate(): timeout= is not supported in a FilterX body called as a function yet, "
+                      "its groups end only when closed");
+        }
+    }
 
   return _wrap_result(FILTERX_FUNC_AGGREGATE_STATUS_ABSORBED, merged_values);
 }
@@ -946,9 +956,13 @@ _aggregate_init(FilterXExpr *s, GlobalConfig *cfg)
         }
     }
 
+  /* a persisted one may still have the continuation of the previous
+   * configuration, which is gone */
   const FilterXEvalContinuation *continuation = filterx_eval_get_continuation();
   if (continuation)
     self->shared->continuation = *continuation;
+  else
+    memset(&self->shared->continuation, 0, sizeof(self->shared->continuation));
   self->shared->config_env = filterx_config_get(cfg)->global_env;
   FilterXEvalContext *compile_context = filterx_eval_get_context();
   self->shared->pipe = compile_context ? compile_context->pipe : NULL;

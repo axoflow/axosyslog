@@ -144,6 +144,9 @@ struct _FilterXEvalContext
   FilterXEvalContext *previous_context;
 
   guint8 failure_info_collect_falsy:1, allocations_shared:1, allocator_position_saved:1;
+  /* the number of named body calls being evaluated, see
+   * filterx_eval_is_in_call() */
+  guint16 call_depth;
   GArray *failure_info;
   gint weak_refs_offset;
   FilterXEnvironment *env;
@@ -208,6 +211,15 @@ filterx_eval_get_continuation(void)
 {
   FilterXEvalContext *context = filterx_eval_get_context();
   return context ? context->continuation : NULL;
+}
+
+/* Is a named body being evaluated as a call (name())? The continuations
+ * of a body end at its top: resuming it would not get back to the caller.
+ * FIXME: a snapshot could carry the calls to resume through */
+static inline gboolean
+filterx_eval_is_in_call(FilterXEvalContext *context)
+{
+  return context->call_depth > 0;
 }
 
 /* inits @child of @parent with @continuation (owned by @parent, so it

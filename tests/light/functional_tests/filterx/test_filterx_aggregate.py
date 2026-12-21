@@ -734,3 +734,44 @@ def test_timeout_resumes_in_an_atomic_block_after_a_config_reload(
     syslog_ng.reload(config)
 
     assert read_results(file_destination, 2)[1] == resumed
+
+
+@pytest.mark.timing
+def test_aggregate_in_a_called_named_body_groups_without_a_timeout(config, port_allocator, syslog_ng):
+    network_source = config.create_network_source(port=port_allocator(), flags="no-parse")
+    file_destination = config.create_file_destination(file_name="output.log", template="'$MSG\n'")
+
+    config.set_raw_config(f"""
+@version: {config.get_version()}
+
+source s_net {{
+    {render_statement(network_source)};
+}};
+
+filterx "aggregate_in_body" {{
+    input = parse_json($MSG);
+    (status, values) = aggregate(key=(input["key"]), values={{"cnt": input["cnt"]}}, close=input["close"], timeout=1);
+    $MSG = json();
+    $MSG.status = status;
+    $MSG.values = values;
+}};
+
+log {{
+    source(s_net);
+    filterx {{
+        aggregate_in_body();
+    }};
+    destination {{ {render_statement(file_destination)}; }};
+}};
+""")
+    syslog_ng.start(config)
+
+    send_messages(network_source, [{"key": "host-a", "cnt": 7, "close": False}])
+    assert read_results(file_destination, 1)[0] == {"status": "absorbed", "values": {"cnt": 7}}
+    assert syslog_ng.is_message_in_console_log("timeout= is not supported in a FilterX body called as a function yet")
+
+    # past the timeout nothing is replayed (it would be the next line), and
+    # the group is still open
+    time.sleep(2)
+    send_messages(network_source, [{"key": "host-a", "cnt": 3, "close": True}])
+    assert read_results(file_destination, 1)[0] == {"status": "closed", "values": {"cnt": 10}}
