@@ -224,6 +224,7 @@ _named_body_init(FilterXNamedBody *self, GlobalConfig *cfg)
   if (!success)
     return FALSE;
 
+  filterx_named_body_index_calls(self->block);
   _infer_body_types(self);
   filterx_scope_variable_layout_free(self->layout);
   self->layout = filterx_scope_variable_layout_new(self->block);
@@ -277,6 +278,9 @@ typedef struct _FilterXNamedBodyCall
   FilterXNamedBody *body;
   /* where the caller continues after the call, see FilterXEvalCall */
   const FilterXEvalContinuation *continuation;
+  /* among the calls to the same body in the block of the caller, see
+   * filterx_named_body_index_calls() */
+  guint index;
 } FilterXNamedBodyCall;
 
 FILTERX_EXPR_DEFINE_TYPE(named_body_call);
@@ -326,6 +330,8 @@ _eval_call(FilterXExpr *s)
   FilterXEvalCall call =
   {
     .expr = s,
+    .body_name = body->name,
+    .index = self->index,
     .continuation = self->continuation,
     .end = _end_call,
     .outer = context->call,
@@ -436,4 +442,83 @@ filterx_named_body_call_get_committed_handles(FilterXExpr *s, guint32 *num_handl
   g_assert(filterx_expr_is_named_body_call(s));
   *num_handles = self->body->num_committed_handles;
   return self->body->committed_handles;
+}
+
+static gboolean
+_index_calls_in_child_exprs(FilterXExpr *parent, FilterXExpr **child, gpointer user_data)
+{
+  GHashTable **num_calls = (GHashTable **) user_data;
+  FilterXExpr *expr = *child;
+
+  if (filterx_expr_is_named_body_call(expr))
+    {
+      FilterXNamedBodyCall *call = (FilterXNamedBodyCall *) expr;
+
+      if (!*num_calls)
+        *num_calls = g_hash_table_new(g_direct_hash, g_direct_equal);
+      call->index = GPOINTER_TO_UINT(g_hash_table_lookup(*num_calls, call->body));
+      g_hash_table_insert(*num_calls, call->body, GUINT_TO_POINTER(call->index + 1));
+    }
+
+  return filterx_expr_walk_children(expr, _index_calls_in_child_exprs, user_data);
+}
+
+void
+filterx_named_body_index_calls(FilterXExpr *block)
+{
+  GHashTable *num_calls = NULL;
+
+  _index_calls_in_child_exprs(NULL, &block, &num_calls);
+  if (num_calls)
+    g_hash_table_unref(num_calls);
+}
+
+typedef struct _FindCallState
+{
+  const gchar *body_name;
+  guint index;
+  FilterXExpr *found;
+} FindCallState;
+
+static gboolean
+_find_call_in_child_exprs(FilterXExpr *parent, FilterXExpr **child, gpointer user_data)
+{
+  FindCallState *state = (FindCallState *) user_data;
+  FilterXExpr *expr = *child;
+
+  if (filterx_expr_is_named_body_call(expr))
+    {
+      FilterXNamedBodyCall *call = (FilterXNamedBodyCall *) expr;
+
+      if (call->index == state->index && strcmp(call->body->name, state->body_name) == 0)
+        {
+          state->found = expr;
+          return FALSE;
+        }
+    }
+
+  return filterx_expr_walk_children(expr, _find_call_in_child_exprs, user_data);
+}
+
+FilterXExpr *
+filterx_named_body_find_call(FilterXExpr *block, const gchar *body_name, guint index)
+{
+  FindCallState state = { .body_name = body_name, .index = index };
+
+  _find_call_in_child_exprs(NULL, &block, &state);
+  return state.found;
+}
+
+FilterXNamedBody *
+filterx_named_body_call_get_body(FilterXExpr *s)
+{
+  g_assert(filterx_expr_is_named_body_call(s));
+  return ((FilterXNamedBodyCall *) s)->body;
+}
+
+const FilterXEvalContinuation *
+filterx_named_body_call_get_continuation(FilterXExpr *s)
+{
+  g_assert(filterx_expr_is_named_body_call(s));
+  return ((FilterXNamedBodyCall *) s)->continuation;
 }

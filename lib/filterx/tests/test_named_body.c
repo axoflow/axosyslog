@@ -257,6 +257,27 @@ Test(named_body, nested_calls_commit_through_the_middle_body)
   _assert_var_str("$outer", "outer");
 }
 
+Test(named_body, calls_are_found_by_their_site)
+{
+  _define("one", _block(_assign_str("$out", "1"), NULL));
+  _define("two", _block(_assign_str("$out", "2"), NULL));
+
+  FilterXExpr *calls[] = { _call("one"), _call("two"), _call("one") };
+  FilterXExpr *block = _block(calls[0], _block(calls[1], calls[2], NULL), NULL);
+
+  cr_assert(filterx_expr_init(block, configuration));
+  filterx_named_body_index_calls(block);
+
+  cr_assert_eq(filterx_named_body_find_call(block, "one", 0), calls[0]);
+  cr_assert_eq(filterx_named_body_find_call(block, "one", 1), calls[2]);
+  cr_assert_null(filterx_named_body_find_call(block, "one", 2));
+  cr_assert_eq(filterx_named_body_find_call(block, "two", 0), calls[1]);
+  cr_assert_null(filterx_named_body_find_call(block, "three", 0));
+
+  filterx_expr_deinit(block, configuration);
+  filterx_expr_unref(block);
+}
+
 Test(named_body, invalid_definitions_are_rejected)
 {
   GError *error = NULL;

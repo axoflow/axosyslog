@@ -122,12 +122,14 @@ _free(FilterXExpr *s)
   filterx_expr_free_method(s);
 }
 
+FILTERX_EXPR_DEFINE_TYPE(atomic);
+
 FilterXExpr *
 filterx_atomic_new(FilterXExpr *body)
 {
   FilterXAtomic *self = g_new0(FilterXAtomic, 1);
 
-  filterx_expr_init_instance(&self->super, "atomic", FXE_READ);
+  filterx_expr_init_instance(&self->super, FILTERX_EXPR_TYPE_NAME(atomic), FXE_READ);
   self->super.eval = _eval_atomic;
   self->super.walk_children = _atomic_walk;
   self->super.init_child = _init_child;
