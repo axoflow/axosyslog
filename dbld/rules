@@ -55,6 +55,9 @@ TARBALL_BASENAME=axosyslog-$(VERSION).tar.gz
 TARBALL=$(BUILD_DIR)/$(TARBALL_BASENAME)
 GIT=$(shell which git || echo false)
 IMAGE_SOURCES=dbld packaging/rhel/axosyslog.spec packaging/debian/control
+# Empty if the sources have uncommitted changes: an image built from them is
+# rebuilt by cache-image-% every time.
+IMAGE_SOURCES_ID=$(shell trees=$$($(GIT) rev-parse $(addprefix HEAD:,$(IMAGE_SOURCES)) 2>/dev/null) && [ -z "$$($(GIT) status --porcelain -- $(IMAGE_SOURCES))" ] && echo "$$trees" | $(GIT) hash-object --stdin)
 GIT_RELEASE_TAG=axosyslog-$(VERSION)
 CONFIGURE_OPTS ?= --enable-debug --enable-manpages --with-python=3 --prefix=/install $(CONFIGURE_ADD)
 DBLD_RULES=$(MAKE) --no-print-directory -f $(DBLD_DIR)/rules
@@ -235,7 +238,7 @@ image-devshell: image-tarball
 image-tarball: image-debian-testing
 image-%:
 	$(DBLD_DIR)/prepare-image-build $* && \
-        $(DOCKER) build $(DOCKER_BUILD_ARGS) --build-arg=ARG_IMAGE_PLATFORM=$* --build-arg=COMMIT=$$($(GIT) rev-parse --short HEAD || echo "") --build-arg=CONTAINER_REGISTRY=${CONTAINER_REGISTRY} --network=host -t ${CONTAINER_REGISTRY}/axosyslog-dbld-$* -f $(DBLD_DIR)/images/$*.dockerfile $(DBLD_DIR)
+        $(DOCKER) build $(DOCKER_BUILD_ARGS) --build-arg=ARG_IMAGE_PLATFORM=$* --build-arg=COMMIT=$$($(GIT) rev-parse --short HEAD || echo "") --label=IMAGE_SOURCES_ID=$(IMAGE_SOURCES_ID) --build-arg=CONTAINER_REGISTRY=${CONTAINER_REGISTRY} --network=host -t ${CONTAINER_REGISTRY}/axosyslog-dbld-$* -f $(DBLD_DIR)/images/$*.dockerfile $(DBLD_DIR)
 
 push-images: $(foreach image,$(IMAGES), push-image-$(image))
 push-image-%:
@@ -249,27 +252,17 @@ pull-image-%:
 
 cache-image-%:
 	@IMAGE=${CONTAINER_REGISTRY}/axosyslog-dbld-$*:latest;										\
-	IMAGE_ID=$$($(DOCKER) images -q $$IMAGE | head -1);								\
-	if [ "$$IMAGE_ID" = "" ]; then 											\
+	SOURCES_ID="$(IMAGE_SOURCES_ID)";										\
+	if [ "$$($(DOCKER) images -q $$IMAGE)" = "" ]; then 								\
 		$(DBLD_RULES) pull-image-$*;										\
 	fi;														\
-	IMAGE_ID=$$($(DOCKER) images -q $$IMAGE | head -1);								\
-	if [ "$$IMAGE_ID" != "" ]; then 										\
-		image_commit=$$($(DOCKER) inspect  --format '{{ index .Config.Labels "COMMIT"}}' $$IMAGE_ID);		\
-		dbld_changes=$$( 											\
-			($(GIT) cat-file -e $${image_commit:-NO_COMMIT_LABEL_IN_DBLD_IMAGE}^{commit} 			\
-				&& $(GIT) diff $${image_commit} -- $(IMAGE_SOURCES) | wc -l				\
-				|| echo 1)										\
-		);													\
-	else														\
-		dbld_changes=1; 											\
-	fi;														\
-	if [ "$${dbld_changes}" -gt 0 ]; then										\
-		echo "Triggering rebuild of $$IMAGE, as dbld directory changed since the build of the image, or the "	\
-			"cached image has no COMMIT label, or couldn't fetch from dockerhub or couldn't find git" &&	\
+	CACHED_SOURCES_ID=$$($(DOCKER) inspect --format '{{ index .Config.Labels "IMAGE_SOURCES_ID" }}' $$IMAGE 2>/dev/null);	\
+	if [ "$$SOURCES_ID" = "" ] || [ "$$SOURCES_ID" != "$$CACHED_SOURCES_ID" ]; then					\
+		echo "Triggering rebuild of $$IMAGE, as it was not built from the current dbld sources, or they "	\
+			"have uncommitted changes, or couldn't pull the image or couldn't find git" &&			\
 		$(DBLD_RULES) image-$*;											\
 	else 														\
-		echo "DBLD version in image matches, not initiating rebuild...";					\
+		echo "DBLD sources in image match, not initiating rebuild...";						\
 	fi
 
 exec: exec-$(DEFAULT_IMAGE)
