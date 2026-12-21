@@ -551,6 +551,13 @@ _resume_after_call(FilterXEvalContext *context, const FilterXEvalContinuation *f
   return _continue_enclosing_frames(context, frame, res);
 }
 
+static void
+_free_saved_call(FilterXEvalCall *call)
+{
+  g_free(call->body_name);
+  g_free(call);
+}
+
 /* the body of the innermost call evaluated to @res: close the frame of the
  * call and continue in the caller, call by call */
 static FilterXObject *
@@ -571,7 +578,7 @@ _resume_calls(FilterXEvalContext *context, FilterXObject *res, const FilterXEval
       *block_continuation = call->continuation;
       res = _resume_after_call(context, call->continuation, res);
 
-      g_free(call);
+      _free_saved_call(call);
     }
   return res;
 }
@@ -1046,6 +1053,7 @@ filterx_eval_context_dup(FilterXEvalContext *context, FilterXEnvironment *config
       FilterXEvalCall *new_call = g_new(FilterXEvalCall, 1);
 
       *new_call = *call;
+      new_call->body_name = g_strdup(call->body_name);
       new_call->outer = NULL;
       *next_call = new_call;
       next_call = &new_call->outer;
@@ -1085,7 +1093,7 @@ filterx_eval_context_free_dup(FilterXEvalContext *context)
       FilterXEvalCall *call = context->call;
 
       context->call = call->outer;
-      g_free(call);
+      _free_saved_call(call);
     }
 
   filterx_object_unref(context->current_frame_meta);

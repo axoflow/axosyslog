@@ -34,4 +34,12 @@
  */
 FilterXExpr *filterx_atomic_new(FilterXExpr *body);
 
+FILTERX_EXPR_DECLARE_TYPE(atomic);
+
+static inline gboolean
+filterx_expr_is_atomic(FilterXExpr *expr)
+{
+  return expr && expr->type == FILTERX_EXPR_TYPE_NAME(atomic);
+}
+
 #endif

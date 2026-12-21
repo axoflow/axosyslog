@@ -138,6 +138,12 @@ struct _FilterXEvalCall
    * keeps the block of the caller alive, and with it the calls in it and
    * the bodies they call */
   FilterXExpr *expr;
+  /* the site of the call: the index-th call to the body body_name in the
+   * block of the caller, see filterx_named_body_index_calls().  After a
+   * reload expr is gone, this tells which call of the new configuration
+   * takes its place.  body_name is owned in a snapshot, borrowed otherwise */
+  gchar *body_name;
+  guint index;
   /* where the caller continues with the result of the call, always set for
    * a body that may suspend, see filterx_eval_register_suspending_expr() */
   const FilterXEvalContinuation *continuation;

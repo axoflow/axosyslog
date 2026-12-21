@@ -990,6 +990,75 @@ Test(filterx_scope, test_scope_dup_of_a_frame_of_another_block)
 /* after a reload the open frames of a snapshot are moved to the layout of
  * the new compilation of the block, where the new expressions find their
  * variables, and they can still be committed or discarded one by one */
+/* block -> if atomic in it -> call -> if atomic in the body */
+Test(filterx_scope, test_scope_resumed_from_a_snapshot_in_a_call_uses_the_layout_of_each_block)
+{
+  FilterXVariableHandle added = filterx_map_varname_to_handle("added", FX_VAR_FLOATING);
+  FilterXVariableHandle local = filterx_map_varname_to_handle("local", FX_VAR_FLOATING);
+  FilterXVariableHandle exported = filterx_map_varname_to_handle("exported", FX_VAR_FLOATING);
+  FilterXVariableHandle not_exported = filterx_map_varname_to_handle("not_exported", FX_VAR_FLOATING);
+  FilterXVariableHandle block_handles[] = { local, exported, not_exported };
+  FilterXVariableHandle body_handles[] = { exported, local, not_exported };
+  FilterXVariableHandle new_block_handles[] = { added, local, exported };
+  FilterXVariableHandle new_body_handles[] = { added, exported, local, not_exported };
+  FilterXScopeVariableLayout *block_l = filterx_scope_variable_layout_new_from_handles(block_handles, 3);
+  FilterXScopeVariableLayout *body_l = filterx_scope_variable_layout_new_from_handles(body_handles, 3);
+  FilterXScopeVariableLayout *new_block_l = filterx_scope_variable_layout_new_from_handles(new_block_handles, 3);
+  FilterXScopeVariableLayout *new_body_l = filterx_scope_variable_layout_new_from_handles(new_body_handles, 4);
+
+  LogMessage *msg = log_msg_new_empty();
+  FilterXScope *block = filterx_scope_new(NULL, block_l);
+  filterx_scope_set_message(block, msg);
+  _set_string(block, FX_VAR_FLOATING, local, "of the block");
+  FilterXScope *block_atomic = _begin_frame(block, NULL);
+  FilterXScope *call = _begin_frame(block_atomic, body_l);
+  _set_string(call, FX_VAR_FLOATING, local, "of the body");
+  FilterXScope *body_atomic = _begin_frame(call, NULL);
+  _set_string(body_atomic, FX_VAR_DECLARED_FLOATING, exported, "exported");
+  _set_string(body_atomic, FX_VAR_DECLARED_FLOATING, not_exported, "not exported anymore");
+
+  FilterXScope *dup = filterx_scope_dup(body_atomic, _snapshot_value_by_ref);
+
+  _discard_frame(body_atomic);
+  _discard_frame(call);
+  _discard_frame(block_atomic);
+  filterx_scope_free(block);
+  filterx_scope_variable_layout_free(block_l);
+  filterx_scope_variable_layout_free(body_l);
+  log_msg_unref(msg);
+
+  FilterXScopeResumeLevel levels[] = { { new_block_l, 1 }, { new_body_l, 1 } };
+  cr_assert_null(filterx_scope_new_resumed(dup, levels, 1));
+  levels[0].num_frames = 0;
+  cr_assert_null(filterx_scope_new_resumed(dup, levels, 2));
+  levels[0].num_frames = 1;
+  FilterXScope *scope = filterx_scope_new_resumed(dup, levels, 2);
+  cr_assert_not_null(scope);
+  filterx_scope_variable_layout_free(new_block_l);
+  filterx_scope_variable_layout_free(new_body_l);
+
+  cr_assert_eq(scope->layout->num_variables, 4);
+  cr_assert(scope->layout == scope->parent_scope->layout);
+  _assert_string_variable(scope, local, "of the body");
+  _assert_string_variable(scope, exported, "exported");
+
+  for (gint i = 0; i < 3; i++)
+    {
+      FilterXScope *frame = scope;
+
+      cr_assert(filterx_scope_is_frame(frame));
+      scope = frame->parent_scope;
+      filterx_scope_commit_frame(frame);
+      filterx_scope_free_closed_frame(frame);
+    }
+
+  cr_assert_not(filterx_scope_is_frame(scope));
+  cr_assert_eq(scope->layout->num_variables, 3);
+  _assert_string_variable(scope, local, "of the block");
+  _assert_string_variable(scope, exported, "exported");
+  filterx_scope_free(scope);
+}
+
 Test(filterx_scope, test_scope_resumed_from_a_snapshot_with_frames_moves_them_to_the_new_layout)
 {
   FilterXVariableHandle block_floating = filterx_map_varname_to_handle("blockvar", FX_VAR_FLOATING);
@@ -1027,7 +1096,10 @@ Test(filterx_scope, test_scope_resumed_from_a_snapshot_with_frames_moves_them_to
 
   LogMessage *inner_msg = dup->msg;
   LogMessage *outer_msg = dup->parent_scope->msg;
-  FilterXScope *resumed_inner = filterx_scope_new_resumed(dup, new_l);
+  FilterXScopeResumeLevel level = { .layout = new_l, .num_frames = 1 };
+  cr_assert_null(filterx_scope_new_resumed(dup, &level, 1), "the frames do not match, the snapshot is left alone");
+  level.num_frames = 2;
+  FilterXScope *resumed_inner = filterx_scope_new_resumed(dup, &level, 1);
   filterx_scope_variable_layout_free(new_l);
 
   FilterXScope *resumed_outer = resumed_inner->parent_scope;

@@ -162,26 +162,40 @@ void filterx_scope_free(FilterXScope *self);
  * parent), filterx_scope_free() releases them too. */
 FilterXScope *filterx_scope_dup(FilterXScope *self, FilterXScopeValueSnapshotFunc snapshot_value);
 
-/* A scope to resume @snapshot (a filterx_scope_dup() result) under
- * @layout, which is the layout of a different compilation of the same
- * block, e.g. after a config reload: the scope_var_idx values of the new
- * expressions are only valid against @layout.  The new scope starts out
- * empty, and its variables are found in @snapshot through the parent chain
- * by handle. It has the generation of @snapshot, so the plain floating
- * variables of the suspended block stay visible, as they would in a resume
- * without the reload.
+/* a block to resume in, see filterx_scope_new_resumed(): its layout, and
+ * the number of frames opened in it (by an if atomic), not counting the
+ * one a call opened for the block itself */
+typedef struct _FilterXScopeResumeLevel
+{
+  FilterXScopeVariableLayout *layout;
+  guint num_frames;
+} FilterXScopeResumeLevel;
+
+/* A scope to resume @snapshot (a filterx_scope_dup() result) in a different
+ * compilation of the same blocks, e.g. after a config reload: the
+ * scope_var_idx values of the new expressions are only valid against their
+ * own layouts.  @levels describes the new blocks: that of the filterx pipe
+ * first, then the named body of each call the snapshot was taken in.
+ *
+ * The new scope of the first block starts out empty, and its variables are
+ * found in @snapshot through the parent chain by handle. It has the
+ * generation of @snapshot, so the plain floating variables of the suspended
+ * block stay visible, as they would in a resume without the reload.
  *
  * If @snapshot has open frames (see filterx_scope_dup()), the new scope
  * takes the place of the block they are open on, and each frame is moved
- * to a frame of its own under @layout on top of it, the innermost one
- * returned: the new expressions find the variables of the frames by their
- * slots under @layout, and a commit or discard works as before the reload.
- * A variable of a frame that the new compilation has no slot for is not
- * referenced by it and is dropped.
+ * to a frame of its own under the layout of its new block on top of it, the
+ * innermost one returned: the new expressions find the variables of the
+ * frames by their slots, and a commit or discard works as before the
+ * reload.  A variable of a frame that the new compilation has no slot for
+ * is not referenced by it and is dropped.
  *
- * Takes over @snapshot and copies @layout: the result is freed along with
- * both by filterx_scope_free(). */
-FilterXScope *filterx_scope_new_resumed(FilterXScope *snapshot, FilterXScopeVariableLayout *layout);
+ * Returns NULL and leaves @snapshot alone if its frames are not those of
+ * @levels: the new expressions would not close the frames that are open.
+ * Otherwise takes over @snapshot and copies the layouts: the result is
+ * freed along with all of them by filterx_scope_free(). */
+FilterXScope *filterx_scope_new_resumed(FilterXScope *snapshot, const FilterXScopeResumeLevel *levels,
+                                        guint num_levels);
 
 static inline void
 filterx_scope_set_dirty(FilterXScope *self)

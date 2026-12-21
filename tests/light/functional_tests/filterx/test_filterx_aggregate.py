@@ -905,3 +905,111 @@ def test_timeout_of_a_body_both_referenced_and_called_replays_in_both(config, po
         {"status": "absorbed", "values": {"cnt": 3}},
         {"status": "timeout", "values": {"cnt": 3}},
     ]
+
+
+def create_call_reload_config(
+    config, network_source, preamble="", inner_call="inner();", caller='filterx { %s outer(); $MSG.block = "after"; };',
+    in_atomic=False,
+):
+    """aggregate() two calls deep: the log path calls outer(), which calls
+    inner() at one of two sites. @preamble moves the variables of each block
+    to other slots"""
+    file_destination = config.create_file_destination(file_name="output.log", template="'$MSG\n'")
+    aggregate = """
+        (status, values) = aggregate(key=(input["key"]), values={"cnt": input["cnt"]}, id="call-reload", timeout=3);
+        $MSG = json();
+        $MSG.status = status;
+        $MSG.values = values;
+        $MSG.key = input["key"];
+"""
+    if in_atomic:
+        aggregate = f"if atomic {{ {aggregate} }};"
+    if "%s" in caller:
+        caller = caller % preamble
+
+    config.set_raw_config(f"""
+@version: {config.get_version()}
+
+filterx "inner" {{
+    {preamble}
+    input = parse_json($MSG);
+    {aggregate}
+}};
+
+filterx "outer" {{
+    {preamble}
+    local = "outer";
+    if ($MSG =~ "first-site") {{
+        inner();
+        $MSG.site = "first";
+    }} else {{
+        {inner_call}
+        $MSG.site = "second";
+    }};
+    $MSG.local = local;
+}};
+
+log {{
+    source {{ {render_statement(network_source)}; }};
+    {caller}
+    destination {{ {render_statement(file_destination)}; }};
+}};
+""")
+    return file_destination
+
+
+@pytest.mark.timing
+@pytest.mark.parametrize("in_atomic", [False, True], ids=["plain", "in-atomic"])
+@pytest.mark.parametrize(
+    "caller, block",
+    [('filterx { %s outer(); $MSG.block = "after"; };', {"block": "after"}), ('filterx("outer");', {})],
+    ids=["called", "referenced"],
+)
+def test_timeout_replay_after_a_config_reload_goes_through_the_same_calls(
+    config, port_allocator, syslog_ng, caller, block, in_atomic,
+):
+    network_source = config.create_network_source(port=port_allocator(), flags="no-parse")
+    args = {"caller": caller, "in_atomic": in_atomic}
+    file_destination = create_call_reload_config(config, network_source, preamble='first = "x"; $second = "y";', **args)
+    syslog_ng.start(config)
+
+    send_messages(network_source, [{"key": "first-site", "cnt": 7}, {"key": "other", "cnt": 3}])
+    expected = [
+        {"values": {"cnt": 7}, "key": "first-site", "site": "first", "local": "outer", **block},
+        {"values": {"cnt": 3}, "key": "other", "site": "second", "local": "outer", **block},
+    ]
+    assert read_results(file_destination, 2) == [{"status": "absorbed", **result} for result in expected]
+
+    file_destination = create_call_reload_config(config, network_source, **args)
+    syslog_ng.reload(config)
+
+    results = read_results(file_destination, 4)[2:]
+    assert sorted(results, key=lambda result: result["site"]) == [{"status": "timeout", **result} for result in expected]
+
+
+@pytest.mark.timing
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ({}, {"inner_call": "true;"}),
+        ({"in_atomic": True}, {"in_atomic": False}),
+        ({"in_atomic": False}, {"in_atomic": True}),
+    ],
+    ids=["call-gone", "atomic-removed", "atomic-added"],
+)
+def test_timeout_replay_after_a_config_reload_is_dropped_if_its_calls_or_frames_changed(
+    config, port_allocator, syslog_ng, before, after,
+):
+    network_source = config.create_network_source(port=port_allocator(), flags="no-parse")
+    file_destination = create_call_reload_config(config, network_source, **before)
+    syslog_ng.start(config)
+
+    send_messages(network_source, [{"key": "other", "cnt": 3}])
+    assert read_results(file_destination, 1)[0]["status"] == "absorbed"
+
+    file_destination = create_call_reload_config(config, network_source, **after)
+    syslog_ng.reload(config)
+
+    time.sleep(5)
+    assert syslog_ng.is_message_in_console_log("FilterX block to resume is not in the configuration anymore")
+    assert len(file_destination.read_all()) == 1

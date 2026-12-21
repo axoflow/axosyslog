@@ -1731,7 +1731,7 @@ Test(filterx_continuation, test_resume_in_nested_calls_continues_each_caller)
   _free_expr(block);
 }
 
-Test(filterx_continuation, test_resume_after_a_reload_drops_a_snapshot_taken_in_a_call)
+Test(filterx_continuation, test_resume_after_a_reload_drops_a_snapshot_whose_call_is_gone)
 {
   _setup_frame_test_variables();
   FilterXExpr *snapshot_expr = _snapshot_new("snap");
@@ -1742,6 +1742,9 @@ Test(filterx_continuation, test_resume_after_a_reload_drops_a_snapshot_taken_in_
   CapturePipe old_capture = { 0 };
   LogPipe *old_pipe = _new_filterx_pipe_into(&old_capture);
   old_pipe->expr_path = g_strdup("source(s1)>log");
+  /* the block at the same place has no such call */
+  CapturePipe capture = { 0 };
+  LogPipe *pipe = _new_filterx_pipe_into(&capture);
   FilterXEvalContext *snapshot = NULL;
   {
     LogMessage *msg = log_msg_new_empty();
@@ -1758,10 +1761,17 @@ Test(filterx_continuation, test_resume_after_a_reload_drops_a_snapshot_taken_in_
   }
   log_pipe_deinit(old_pipe);
 
+  _place_instance(pipe, "source(s1)>log");
+
   cr_assert_not(_resume_and_forward(snapshot, snapshot_expr));
-  assert_grabbed_log_contains("FilterX body to resume was called in an earlier configuration");
+  cr_assert_eq(capture.count, 0);
+  assert_grabbed_log_contains("FilterX block to resume is not in the configuration anymore");
+  /* left alone, to be freed */
+  cr_assert_not_null(snapshot->call);
 
   filterx_eval_context_free_dup(snapshot);
+  _unplace_instance(pipe);
+  _free_filterx_pipe(pipe, &capture);
   log_msg_unref(old_capture.last_msg);
   log_pipe_unref(old_pipe);
   filterx_scope_variable_layout_free(frame_test_layout);

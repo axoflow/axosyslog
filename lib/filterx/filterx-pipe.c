@@ -27,6 +27,7 @@
 #include "filterx/filterx-scope-var-layout.h"
 #include "filterx/filterx-named-body.h"
 #include "filterx/jit/jit.h"
+#include "filterx/expr-atomic.h"
 #include "stats/stats-registry.h"
 #include "filterx/filterx-scope-stats.h"
 #include "cfg.h"
@@ -57,41 +58,123 @@ _get_block_of_continuation(const FilterXEvalContinuation *continuation)
 }
 
 /* the filterx pipe of @cfg at the place of @old_pipe in the configuration
- * (the same expression path, see log_pipe_get_clone_path()) if it runs the
- * block of @continuation, NULL otherwise */
+ * (the same expression path, see log_pipe_get_clone_path()), NULL if there
+ * is none */
 static LogFilterXPipe *
-_find_pipe_at_the_place_of(GlobalConfig *cfg, LogPipe *old_pipe, const FilterXEvalContinuation *continuation)
+_find_pipe_at_the_place_of(GlobalConfig *cfg, LogPipe *old_pipe)
 {
   if (!old_pipe->expr_path)
     return NULL;
 
-  FilterXExpr *block = _get_block_of_continuation(continuation);
   GPtrArray *pipes = cfg->tree.initialized_pipes;
   for (guint i = 0; i < pipes->len; i++)
     {
       LogPipe *pipe = g_ptr_array_index(pipes, i);
 
-      if (pipe->free_fn != log_filterx_pipe_free || g_strcmp0(pipe->expr_path, old_pipe->expr_path) != 0)
-        continue;
-      if (((LogFilterXPipe *) pipe)->block != block)
-        return NULL;
-      return (LogFilterXPipe *) pipe;
+      if (pipe->free_fn == log_filterx_pipe_free && g_strcmp0(pipe->expr_path, old_pipe->expr_path) == 0)
+        return (LogFilterXPipe *) pipe;
     }
   return NULL;
 }
 
-/* @saved_context was taken in an earlier configuration, @self is the
- * filterx pipe of the running one that the continuation now belongs to:
- * the variables of the snapshot are laid out for the old compilation of the
- * block, and the old pipe leads into the old, torn down configuration */
-static void
-_move_snapshot_to_pipe(FilterXEvalContext *saved_context, LogFilterXPipe *self)
+/* the frames open at @continuation in its block: those of the atomic
+ * blocks it is in, which close them as they are continued */
+static guint
+_count_frames_of_continuation(const FilterXEvalContinuation *continuation)
 {
-  saved_context->scope = filterx_scope_new_resumed(saved_context->scope, self->scope_var_layout);
-  g_assert(saved_context->scope->msg == saved_context->msg);
+  guint num_frames = 0;
 
-  log_pipe_unref(saved_context->pipe);
-  saved_context->pipe = log_pipe_ref(&self->super);
+  for (; continuation; continuation = continuation->outer)
+    {
+      if (continuation->parent && filterx_expr_is_atomic(continuation->parent))
+        num_frames++;
+    }
+  return num_frames;
+}
+
+static void
+_append_level(GArray *levels, FilterXScopeVariableLayout *layout, const FilterXEvalContinuation *continuation)
+{
+  FilterXScopeResumeLevel level =
+  {
+    .layout = layout,
+    .num_frames = _count_frames_of_continuation(continuation),
+  };
+  g_array_append_val(levels, level);
+}
+
+/* the calls of the new configuration at the sites of the ones in @calls
+ * (the outermost first), starting from the block of @self: stored in
+ * @new_calls, with the blocks they lead through in @levels.  FALSE if there
+ * is no such call, or they don't lead to the block of @continuation. */
+static gboolean
+_find_calls_at_the_place_of(LogFilterXPipe *self, GPtrArray *calls, const FilterXEvalContinuation *continuation,
+                            GPtrArray *new_calls, GArray *levels)
+{
+  FilterXExpr *block = self->block;
+  FilterXScopeVariableLayout *layout = self->scope_var_layout;
+
+  for (guint i = 0; i < calls->len; i++)
+    {
+      FilterXEvalCall *call = g_ptr_array_index(calls, i);
+      FilterXExpr *new_call = filterx_named_body_find_call(block, call->body_name, call->index);
+
+      if (!new_call || !filterx_named_body_call_get_continuation(new_call))
+        return FALSE;
+      g_ptr_array_add(new_calls, new_call);
+      _append_level(levels, layout, filterx_named_body_call_get_continuation(new_call));
+
+      FilterXNamedBody *body = filterx_named_body_call_get_body(new_call);
+      block = filterx_named_body_get_block(body);
+      layout = filterx_named_body_get_layout(body);
+    }
+  _append_level(levels, layout, continuation);
+  return block == _get_block_of_continuation(continuation);
+}
+
+/* @saved_context was taken in an earlier configuration, @self is the
+ * filterx pipe of the running one at the same place, which @continuation
+ * belongs to: the variables of the snapshot are laid out for the old
+ * compilation of the blocks, its calls are those of the old configuration,
+ * and the old pipe leads into it, too.  Returns FALSE and leaves
+ * @saved_context alone if @self does not lead to @continuation the same way
+ * (through the same calls, with the same frames open). */
+static gboolean
+_move_snapshot_to_pipe(FilterXEvalContext *saved_context, LogFilterXPipe *self,
+                       const FilterXEvalContinuation *continuation)
+{
+  GPtrArray *calls = g_ptr_array_new();
+  GPtrArray *new_calls = g_ptr_array_new();
+  GArray *levels = g_array_new(FALSE, FALSE, sizeof(FilterXScopeResumeLevel));
+  FilterXScope *scope = NULL;
+
+  for (FilterXEvalCall *call = saved_context->call; call; call = call->outer)
+    g_ptr_array_insert(calls, 0, call);
+
+  if (_find_calls_at_the_place_of(self, calls, continuation, new_calls, levels))
+    scope = filterx_scope_new_resumed(saved_context->scope, (FilterXScopeResumeLevel *) levels->data, levels->len);
+
+  if (scope)
+    {
+      g_assert(scope->msg == saved_context->msg);
+      saved_context->scope = scope;
+
+      for (guint i = 0; i < calls->len; i++)
+        {
+          FilterXEvalCall *call = g_ptr_array_index(calls, i);
+
+          call->expr = g_ptr_array_index(new_calls, i);
+          call->continuation = filterx_named_body_call_get_continuation(call->expr);
+        }
+
+      log_pipe_unref(saved_context->pipe);
+      saved_context->pipe = log_pipe_ref(&self->super);
+    }
+
+  g_array_free(levels, TRUE);
+  g_ptr_array_free(new_calls, TRUE);
+  g_ptr_array_free(calls, TRUE);
+  return scope != NULL;
 }
 
 /*
@@ -104,10 +187,11 @@ _move_snapshot_to_pipe(FilterXEvalContext *saved_context, LogFilterXPipe *self)
  * @cfg is the configuration @continuation belongs to, the running one.
  * When the configuration the snapshot was taken in has been replaced since,
  * the message has not gone through any pipe of the running one: the block
- * resumes in the filterx pipe of @cfg at the place of the old pipe, under
- * its variable layout.  If @cfg has no such pipe, or it runs another
- * block, there is nothing to resume, the message is dropped with a
- * warning.  Returns whether it was resumed.
+ * resumes in the filterx pipe of @cfg at the place of the old pipe, through
+ * the calls at the sites of the old ones, under the new variable layouts.
+ * If @cfg has no such pipe, or that does not lead to @continuation through
+ * the same calls and atomic blocks, there is nothing to resume, the message
+ * is dropped with a warning.  Returns whether it was resumed.
  */
 gboolean
 log_filterx_pipe_resume_and_forward(FilterXEvalContext *saved_context, GlobalConfig *cfg,
@@ -122,26 +206,14 @@ log_filterx_pipe_resume_and_forward(FilterXEvalContext *saved_context, GlobalCon
   g_assert(saved_context->pipe);
   if (!(saved_context->pipe->flags & PIF_INITIALIZED))
     {
-      /* FIXME: the calls of the snapshot are those of the old configuration,
-       * and the frames of the bodies have their old layouts (see
-       * filterx_scope_new_resumed()) */
-      if (saved_context->call)
-        {
-          msg_warning("FilterX body to resume was called in an earlier configuration, dropping the message",
-                      evt_tag_str("expr_path", saved_context->pipe->expr_path),
-                      evt_tag_msg_reference(saved_context->msg));
-          return FALSE;
-        }
-
-      LogFilterXPipe *pipe = cfg ? _find_pipe_at_the_place_of(cfg, saved_context->pipe, continuation) : NULL;
-      if (!pipe)
+      LogFilterXPipe *pipe = cfg ? _find_pipe_at_the_place_of(cfg, saved_context->pipe) : NULL;
+      if (!pipe || !_move_snapshot_to_pipe(saved_context, pipe, continuation))
         {
           msg_warning("FilterX block to resume is not in the configuration anymore, dropping the message",
                       evt_tag_str("expr_path", saved_context->pipe->expr_path),
                       evt_tag_msg_reference(saved_context->msg));
           return FALSE;
         }
-      _move_snapshot_to_pipe(saved_context, pipe);
     }
 
   LogFilterXPipe *self = (LogFilterXPipe *) saved_context->pipe;
@@ -248,6 +320,7 @@ _initialize_block(LogFilterXPipe *self, FilterXEvalContext *compile_context)
   if (!filterx_expr_init(self->block, cfg))
     return FALSE;
 
+  filterx_named_body_index_calls(self->block);
   _infer_block_types(self);
   self->scope_var_layout = filterx_scope_variable_layout_new(self->block);
   self->scope_var_layout->read_only = !filterx_expr_has_effect(self->block, FXE_WRITE);
