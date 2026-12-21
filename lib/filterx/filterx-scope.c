@@ -942,16 +942,27 @@ _clone_message(LogMessage *msg)
   return log_msg_clone_cow(msg, &path_options);
 }
 
+/* the frames open on top of @self, the outermost first, and the scope
+ * they are open on in @block: frames are opened and closed within the
+ * evaluation of a block, so they are on top of its scope */
+static GPtrArray *
+_collect_open_frames(FilterXScope *self, FilterXScope **block)
+{
+  GPtrArray *frames = g_ptr_array_new();
+  FilterXScope *scope = self;
+
+  for (; filterx_scope_is_frame(scope); scope = scope->parent_scope)
+    g_ptr_array_insert(frames, 0, scope);
+  *block = scope;
+  return frames;
+}
+
 /* @self is a frame, see the header */
 static FilterXScope *
 _dup_frames(FilterXScope *self, FilterXScopeValueSnapshotFunc snapshot_value)
 {
-  /* the open frames, the outermost first: frames are opened and closed
-   * within the evaluation of a block, so they are on top of its scope */
-  GPtrArray *frames = g_ptr_array_new();
-  FilterXScope *block = self;
-  for (; filterx_scope_is_frame(block); block = block->parent_scope)
-    g_ptr_array_insert(frames, 0, block);
+  FilterXScope *block;
+  GPtrArray *frames = _collect_open_frames(self, &block);
 
   GString *buffer = NULL;
 
@@ -1007,18 +1018,87 @@ filterx_scope_dup(FilterXScope *self, FilterXScopeValueSnapshotFunc snapshot_val
   return new_scope;
 }
 
+/* the open frame @frame of a snapshot as a frame on @parent, under the
+ * layout of @parent: its variables are moved over by handle, a variable
+ * with no slot in that layout is dropped with @frame */
+static FilterXScope *
+_move_frame_to_parent_layout(FilterXScope *frame, FilterXScope *parent)
+{
+  FilterXScope *new_scope = filterx_scope_new(parent, parent->layout);
+
+  new_scope->owns_parent = TRUE;
+  new_scope->is_frame = TRUE;
+  new_scope->generation = parent->generation;
+  new_scope->dirty |= frame->dirty;
+  new_scope->syncable |= frame->syncable;
+  filterx_scope_set_message(new_scope, frame->msg);
+  filterx_scope_mark_fork_point(parent);
+
+  foreach_taken_slot(frame, i)
+    {
+      FilterXVariable *variable = &frame->variables[i];
+
+      if (!variable->variable_type)
+        continue;
+
+      gint idx = filterx_scope_variable_layout_get_index(new_scope->layout, variable->handle);
+      if (idx < 0)
+        continue;
+
+      /* the generation of the frame is that of its block (see
+       * _dup_frame()), which is the generation of @parent */
+      new_scope->variables[idx] = *variable;
+      new_scope->variables_used++;
+      _mark_slot_taken(new_scope, &new_scope->variables[idx]);
+      variable->variable_type = FX_VAR_NONE;
+      variable->value = NULL;
+    }
+  return new_scope;
+}
+
 FilterXScope *
 filterx_scope_new_resumed(FilterXScope *snapshot, FilterXScopeVariableLayout *layout)
 {
-  g_assert(snapshot->owns_parent);
-  /* FIXME: the levels of the open frames need the new layout too */
-  g_assert(!filterx_scope_is_frame(snapshot));
+  FilterXScope *block;
+  GPtrArray *frames = _collect_open_frames(snapshot, &block);
+
+  g_assert(block->owns_parent);
 
   FilterXScopeVariableLayout *layout_copy =
     filterx_scope_variable_layout_new_from_handles(layout ? layout->handles : NULL,
                                                    layout ? layout->num_variables : 0);
-  FilterXScope *new_scope = _new_dup_scope(snapshot, layout_copy, NULL);
+  FilterXScope *new_scope = _new_dup_scope(block, layout_copy, NULL);
 
-  new_scope->generation = snapshot->generation;
+  new_scope->generation = block->generation;
+
+  if (frames->len == 0)
+    {
+      g_ptr_array_free(frames, TRUE);
+      return new_scope;
+    }
+
+  /* the new expressions index the variables of the frames by @layout too,
+   * so the frames cannot stay on top of @block the way the variables of
+   * the block do: each one is moved to a level under @layout */
+  for (guint i = 0; i < frames->len; i++)
+    {
+      FilterXScope *frame = g_ptr_array_index(frames, i);
+
+      /* FIXME: the frame of a named body called by the block needs the
+       * layout of the new compilation of the body */
+      g_assert(frame->layout == frame->parent_scope->layout);
+      new_scope = _move_frame_to_parent_layout(frame, new_scope);
+    }
+
+  /* the moved frames were the only ones open on @block */
+  filterx_scope_unmark_fork_point(block);
+  for (guint i = 0; i < frames->len; i++)
+    {
+      FilterXScope *frame = g_ptr_array_index(frames, i);
+
+      frame->owns_parent = FALSE;
+      filterx_scope_free(frame);
+    }
+  g_ptr_array_free(frames, TRUE);
   return new_scope;
 }

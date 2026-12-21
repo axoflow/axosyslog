@@ -987,6 +987,90 @@ Test(filterx_scope, test_scope_dup_of_a_frame_of_another_block)
   filterx_scope_free(dup);
 }
 
+/* after a reload the open frames of a snapshot are moved to the layout of
+ * the new compilation of the block, where the new expressions find their
+ * variables, and they can still be committed or discarded one by one */
+Test(filterx_scope, test_scope_resumed_from_a_snapshot_with_frames_moves_them_to_the_new_layout)
+{
+  FilterXVariableHandle block_floating = filterx_map_varname_to_handle("blockvar", FX_VAR_FLOATING);
+  FilterXVariableHandle outer_floating = filterx_map_varname_to_handle("outervar", FX_VAR_FLOATING);
+  FilterXVariableHandle inner_floating = filterx_map_varname_to_handle("innervar", FX_VAR_FLOATING);
+  FilterXVariableHandle gone = filterx_map_varname_to_handle("gonevar", FX_VAR_FLOATING);
+  FilterXVariableHandle added = filterx_map_varname_to_handle("addedvar", FX_VAR_FLOATING);
+  FilterXVariableHandle inner_mt = filterx_map_varname_to_handle("$inner", FX_VAR_MESSAGE_TIED);
+  FilterXVariableHandle old_handles[] = { block_floating, outer_floating, inner_floating, gone, inner_mt };
+  FilterXVariableHandle new_handles[] = { added, block_floating, outer_floating, inner_floating, inner_mt };
+  FilterXScopeVariableLayout *old_l = filterx_scope_variable_layout_new_from_handles(old_handles,
+                                      G_N_ELEMENTS(old_handles));
+  FilterXScopeVariableLayout *new_l = filterx_scope_variable_layout_new_from_handles(new_handles,
+                                      G_N_ELEMENTS(new_handles));
+
+  LogMessage *msg = log_msg_new_empty();
+  FilterXScope *block = filterx_scope_new(NULL, old_l);
+  filterx_scope_set_message(block, msg);
+  _set_string(block, FX_VAR_FLOATING, block_floating, "bv");
+
+  FilterXScope *outer = _begin_frame(block, NULL);
+  _set_string(outer, FX_VAR_FLOATING, outer_floating, "ov");
+  FilterXScope *inner = _begin_frame(outer, NULL);
+  _set_string(inner, FX_VAR_FLOATING, inner_floating, "iv");
+  _set_string(inner, FX_VAR_FLOATING, gone, "gv");
+  _set_string(inner, FX_VAR_MESSAGE_TIED, inner_mt, "i");
+
+  FilterXScope *dup = filterx_scope_dup(inner, _snapshot_value_by_ref);
+
+  _discard_frame(inner);
+  _discard_frame(outer);
+  filterx_scope_free(block);
+  filterx_scope_variable_layout_free(old_l);
+  log_msg_unref(msg);
+
+  LogMessage *inner_msg = dup->msg;
+  LogMessage *outer_msg = dup->parent_scope->msg;
+  FilterXScope *resumed_inner = filterx_scope_new_resumed(dup, new_l);
+  filterx_scope_variable_layout_free(new_l);
+
+  FilterXScope *resumed_outer = resumed_inner->parent_scope;
+  FilterXScope *resumed_block = resumed_outer->parent_scope;
+  cr_assert(filterx_scope_is_frame(resumed_inner));
+  cr_assert(filterx_scope_is_frame(resumed_outer));
+  cr_assert_not(filterx_scope_is_frame(resumed_block));
+  cr_assert(filterx_scope_is_fork_point(resumed_block));
+  cr_assert(filterx_scope_is_fork_point(resumed_outer));
+  cr_assert_not(filterx_scope_is_fork_point(resumed_block->parent_scope));
+
+  /* every level is under the new layout and keeps its message */
+  cr_assert_eq(resumed_block->layout->num_variables, G_N_ELEMENTS(new_handles));
+  cr_assert(resumed_outer->layout == resumed_block->layout);
+  cr_assert(resumed_inner->layout == resumed_block->layout);
+  cr_assert(resumed_inner->msg == inner_msg);
+  cr_assert(resumed_outer->msg == outer_msg);
+  _assert_message_value(resumed_inner->msg, inner_mt, "i");
+
+  _assert_string_variable(resumed_inner, inner_floating, "iv");
+  _assert_string_variable(resumed_inner, outer_floating, "ov");
+  _assert_string_variable(resumed_inner, block_floating, "bv");
+  /* no slot in the new layout */
+  cr_assert_eq(filterx_scope_variable_layout_get_index(resumed_inner->layout, gone), -1);
+
+  /* the inner frame is committed to the outer one, which is then discarded */
+  filterx_scope_commit_frame(resumed_inner);
+  filterx_scope_free_closed_frame(resumed_inner);
+  cr_assert(resumed_outer->msg == inner_msg);
+  _assert_string_variable(resumed_outer, inner_floating, "iv");
+
+  filterx_scope_discard_frame(resumed_outer);
+  filterx_scope_free_closed_frame(resumed_outer);
+  cr_assert_not(filterx_scope_is_fork_point(resumed_block));
+  _assert_string_variable(resumed_block, block_floating, "bv");
+  gint idx = filterx_scope_variable_layout_get_index(resumed_block->layout, inner_floating);
+  cr_assert_null(filterx_scope_lookup_variable(resumed_block, inner_floating, idx));
+  idx = filterx_scope_variable_layout_get_index(resumed_block->layout, outer_floating);
+  cr_assert_null(filterx_scope_lookup_variable(resumed_block, outer_floating, idx));
+
+  filterx_scope_free(resumed_block);
+}
+
 static void
 setup(void)
 {

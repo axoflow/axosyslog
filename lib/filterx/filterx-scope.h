@@ -169,8 +169,18 @@ FilterXScope *filterx_scope_dup(FilterXScope *self, FilterXScopeValueSnapshotFun
  * empty, and its variables are found in @snapshot through the parent chain
  * by handle. It has the generation of @snapshot, so the plain floating
  * variables of the suspended block stay visible, as they would in a resume
- * without the reload. Takes over @snapshot and copies @layout: the result
- * is freed along with both by filterx_scope_free(). */
+ * without the reload.
+ *
+ * If @snapshot has open frames (see filterx_scope_dup()), the new scope
+ * takes the place of the block they are open on, and each frame is moved
+ * to a frame of its own under @layout on top of it, the innermost one
+ * returned: the new expressions find the variables of the frames by their
+ * slots under @layout, and a commit or discard works as before the reload.
+ * A variable of a frame that the new compilation has no slot for is not
+ * referenced by it and is dropped.
+ *
+ * Takes over @snapshot and copies @layout: the result is freed along with
+ * both by filterx_scope_free(). */
 FilterXScope *filterx_scope_new_resumed(FilterXScope *snapshot, FilterXScopeVariableLayout *layout);
 
 static inline void
