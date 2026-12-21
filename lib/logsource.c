@@ -696,7 +696,8 @@ _log_source_track_msg(LogSource *self, LogMessage *msg, LogPathOptions *path_opt
 static void
 _log_source_post(LogSource *self, LogMessage *msg, FilterXEvalContext *filterx_context)
 {
-  valgrind_start_instrumentation();
+  if (valgrind_get_instrumentation_mode() == VALGRIND_INSTRUMENTATION_MESSAGES)
+    valgrind_start_instrumentation();
 
   GlobalConfig *cfg = log_pipe_get_config(&self->super);
 
@@ -714,7 +715,8 @@ _log_source_post(LogSource *self, LogMessage *msg, FilterXEvalContext *filterx_c
   log_pipe_queue(&self->super, msg, &path_options);
   scratch_buffers_reclaim_marked(mark);
 
-  valgrind_stop_instrumentation();
+  if (valgrind_get_instrumentation_mode() == VALGRIND_INSTRUMENTATION_MESSAGES)
+    valgrind_stop_instrumentation();
 }
 
 void
