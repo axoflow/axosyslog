@@ -107,10 +107,13 @@ log {{
     return network_source, file_destination
 
 
-def create_atomic_config(config, port_allocator, committing_status):
+def create_atomic_config(
+    config, port_allocator, committing_status, network_source=None, preamble="", aggregate_args="timeout=1",
+):
     """aggregate() in an "if atomic" block, which commits only if aggregate()
     returned @committing_status, the live evaluation or the timeout"""
-    network_source = config.create_network_source(port=port_allocator(), flags="no-parse")
+    if network_source is None:
+        network_source = config.create_network_source(port=port_allocator(), flags="no-parse")
     file_destination = config.create_file_destination(file_name="output.log", template="'$MSG\n'")
 
     raw_config = f"""
@@ -129,13 +132,14 @@ destination d_file {{
 log {{
     source(s_net);
     filterx {{
+        {preamble}
         input = parse_json($MSG);
         before = "b";
         $before_mt = "B";
         if atomic {{
             inside = "committed";
             $inside_mt = "I";
-            (status, values) = aggregate(key=(input["key"]), values={{"cnt": input["cnt"]}}, timeout=1);
+            (status, values) = aggregate(key=(input["key"]), values={{"cnt": input["cnt"]}}, {aggregate_args});
             status == "{committing_status}";
             total = values["cnt"];
         }} else {{
@@ -702,3 +706,31 @@ def test_timeout_resumes_in_an_atomic_block_and_rolls_it_back(config, port_alloc
     # committed it: the resumed one rolls it back
     assert read_results(file_destination, 1)[0] == COMMITTED
     assert read_results(file_destination, 1)[0] == ROLLED_BACK
+
+
+@pytest.mark.timing
+@pytest.mark.parametrize(
+    "committing_status, live, resumed",
+    [("timeout", ROLLED_BACK, COMMITTED), ("absorbed", COMMITTED, ROLLED_BACK)],
+    ids=["commits", "rolls-back"],
+)
+def test_timeout_resumes_in_an_atomic_block_after_a_config_reload(
+    config, port_allocator, syslog_ng, committing_status, live, resumed,
+):
+    aggregate_args = 'id="atomic-reload-test", timeout=3'
+    # dropping the first variable of the block from the new configuration
+    # moves the variables of the open frame to other slots too
+    network_source, file_destination = create_atomic_config(
+        config, port_allocator, committing_status, preamble='first = "x";', aggregate_args=aggregate_args,
+    )
+    syslog_ng.start(config)
+
+    send_messages(network_source, [{"key": "host-a", "cnt": 7}])
+    assert read_results(file_destination, 1)[0] == live
+
+    _, file_destination = create_atomic_config(
+        config, port_allocator, committing_status, network_source=network_source, aggregate_args=aggregate_args,
+    )
+    syslog_ng.reload(config)
+
+    assert read_results(file_destination, 2)[1] == resumed
