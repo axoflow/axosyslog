@@ -298,9 +298,10 @@ _filterx_ref_clone(FilterXObject *s)
  * value is always shared, a write through any of its xrefs has to copy it.
  * So its fx_ref_cnt is left alone, and it always reads as shared.
  *
- * A value is frozen when the configuration is initialized and stays frozen
- * until it is torn down, so an xref skips both its increment and its
- * decrement, or neither.
+ * A frozen value never becomes counted again, so an xref that skipped its
+ * increment also skips its decrement.  An xref made before the freeze
+ * leaves its increment behind, but the count of a frozen value is never
+ * read.
  */
 static inline void
 _fx_ref_cnt_inc(FilterXObject *value)
