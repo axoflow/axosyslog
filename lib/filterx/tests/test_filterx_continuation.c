@@ -146,6 +146,9 @@ _suspend_init(FilterXExpr *s, GlobalConfig *cfg)
       self->continuation = *continuation;
       self->captured = TRUE;
     }
+  if (!filterx_eval_register_suspending_expr(s, s))
+    return FALSE;
+
   FilterXEvalContext *context = filterx_eval_get_context();
   self->init_pipe = context ? context->pipe : NULL;
   return filterx_expr_init_method(s, cfg);
@@ -182,6 +185,26 @@ _suspend_free(FilterXExpr *s)
   filterx_object_unref(self->resumed_with);
   g_free(self->name);
   filterx_expr_free_method(s);
+}
+
+/* a parent like an if or a switch for the block in it */
+static FilterXExpr *
+_block_parent_new(FilterXExpr *block)
+{
+  FilterXExpr *self = filterx_expr_wrapper_new(block);
+
+  self->init_child = filterx_eval_init_tail_child;
+  return self;
+}
+
+/* a parent like an assignment for its right hand side */
+static FilterXExpr *
+_assign_like_new(FilterXExpr *rhs)
+{
+  FilterXExpr *self = filterx_expr_wrapper_new(rhs);
+
+  self->init_child = filterx_eval_init_first_child;
+  return self;
 }
 
 static FilterXExpr *
@@ -278,7 +301,7 @@ Test(filterx_continuation, test_non_compound_parent_inherits_the_enclosing_state
   /* the suspend point is buried in an expression: resuming re-runs the
    * whole statement, not just the suspend point */
   FilterXExpr *suspend = _suspend_new("s");
-  FilterXExpr *statement = filterx_expr_wrapper_new(filterx_expr_wrapper_new(suspend));
+  FilterXExpr *statement = _assign_like_new(_assign_like_new(suspend));
   FilterXExpr *block = filterx_compound_expr_new_va(FALSE, _trace_new("a"), statement, NULL);
 
   cr_assert(filterx_expr_init(block, configuration));
@@ -296,7 +319,7 @@ Test(filterx_continuation, test_nested_compound_links_to_the_enclosing_statement
 {
   FilterXExpr *suspend = _suspend_new("s");
   FilterXExpr *inner = filterx_compound_expr_new_va(FALSE, _trace_new("b"), suspend, NULL);
-  FilterXExpr *if_like = filterx_expr_wrapper_new(inner);
+  FilterXExpr *if_like = _block_parent_new(inner);
   FilterXExpr *outer = filterx_compound_expr_new_va(FALSE, _trace_new("a"), if_like, _trace_new("c"), NULL);
 
   cr_assert(filterx_expr_init(outer, configuration));
@@ -326,9 +349,12 @@ Test(filterx_continuation, test_continuations_outlive_init_and_compile_continuat
   FilterXExpr *inner = filterx_compound_expr_new_va(FALSE, suspend, NULL);
   FilterXExpr *outer = filterx_compound_expr_new_va(FALSE, inner, NULL);
 
+  compile_context->tail_expr = outer;
   cr_assert(filterx_expr_init(outer, configuration));
   cr_assert_eq(compile_context->continuation, &top);
+  cr_assert_eq(compile_context->tail_expr, outer);
   compile_context->continuation = NULL;
+  compile_context->tail_expr = NULL;
 
   /* the chain is owned by the compounds, not by the stack of init: it
    * still reads the same after init returned */
@@ -359,6 +385,7 @@ Test(filterx_continuation, test_continuations_of_a_named_body_end_at_its_top)
   LogPipe *caller_pipe = log_pipe_new(configuration);
   compile_context->continuation = &top;
   compile_context->pipe = caller_pipe;
+  compile_context->tail_expr = caller;
 
   cr_assert(filterx_expr_init(caller, configuration));
 
@@ -367,6 +394,7 @@ Test(filterx_continuation, test_continuations_of_a_named_body_end_at_its_top)
   cr_assert_eq(compile_context->pipe, caller_pipe);
   compile_context->continuation = NULL;
   compile_context->pipe = NULL;
+  compile_context->tail_expr = NULL;
 
   SuspendExpr *s = _as_suspend(suspend);
   cr_assert(s->captured);
@@ -420,7 +448,7 @@ Test(filterx_continuation, test_resume_in_nested_compound_continues_the_enclosin
 {
   FilterXExpr *suspend = _suspend_new("s");
   FilterXExpr *inner = filterx_compound_expr_new_va(FALSE, _trace_new("a"), suspend, _trace_new("b"), NULL);
-  FilterXExpr *outer = filterx_compound_expr_new_va(FALSE, _trace_new("pre"), filterx_expr_wrapper_new(inner),
+  FilterXExpr *outer = filterx_compound_expr_new_va(FALSE, _trace_new("pre"), _block_parent_new(inner),
                                                     _trace_new("c"), NULL);
   cr_assert(filterx_expr_init(outer, configuration));
 
@@ -478,7 +506,7 @@ Test(filterx_continuation, test_break_ends_the_switch_body_and_continues_after_i
   FilterXExpr *body = _break_target(filterx_compound_expr_new_va(FALSE, suspend,
                                                                  _trace_new_ext("break", TRUE, FXC_BREAK),
                                                                  _trace_new("after-break"), NULL));
-  FilterXExpr *outer = filterx_compound_expr_new_va(FALSE, filterx_expr_wrapper_new(body), _trace_new("c"), NULL);
+  FilterXExpr *outer = filterx_compound_expr_new_va(FALSE, _block_parent_new(body), _trace_new("c"), NULL);
   cr_assert(filterx_expr_init(outer, configuration));
 
   cr_assert_eq(_resume_suspend_in_new_context(suspend), FXE_SUCCESS);
@@ -493,9 +521,9 @@ Test(filterx_continuation, test_break_in_a_block_nested_in_a_switch_body_ends_th
   FilterXExpr *suspend = _suspend_new("s");
   FilterXExpr *if_body = filterx_compound_expr_new_va(FALSE, suspend, _trace_new_ext("break", TRUE, FXC_BREAK),
                                                       _trace_new("y"), NULL);
-  FilterXExpr *switch_body = _break_target(filterx_compound_expr_new_va(FALSE, filterx_expr_wrapper_new(if_body),
+  FilterXExpr *switch_body = _break_target(filterx_compound_expr_new_va(FALSE, _block_parent_new(if_body),
                                            _trace_new("z"), NULL));
-  FilterXExpr *outer = filterx_compound_expr_new_va(FALSE, filterx_expr_wrapper_new(switch_body), _trace_new("c"),
+  FilterXExpr *outer = filterx_compound_expr_new_va(FALSE, _block_parent_new(switch_body), _trace_new("c"),
                                                     NULL);
   cr_assert(filterx_expr_init(outer, configuration));
 

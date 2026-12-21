@@ -238,6 +238,17 @@ _nullv_setattr_compile(FilterXExpr *s, FilterXJIT *jit)
 
 #endif
 
+/* the right hand side is evaluated first */
+static gboolean
+_init_child(FilterXExpr *s, FilterXExpr *child, GlobalConfig *cfg)
+{
+  FilterXSetAttr *self = (FilterXSetAttr *) s;
+
+  if (child != self->new_value)
+    return filterx_expr_init(child, cfg);
+  return filterx_eval_init_first_child(s, child, cfg);
+}
+
 /* Takes reference of object and new_value */
 FilterXExpr *
 filterx_setattr_new(FilterXExpr *object, FilterXObject *attr_name, FilterXExpr *new_value)
@@ -246,6 +257,7 @@ filterx_setattr_new(FilterXExpr *object, FilterXObject *attr_name, FilterXExpr *
 
   filterx_expr_init_instance(&self->super, "setattr", FXE_WRITE);
   self->super.eval = _setattr_eval;
+  self->super.init_child = _init_child;
   self->super.walk_children = _setattr_walk;
   self->super.free_fn = _free;
   self->super.get_path = _setattr_get_path;
@@ -273,6 +285,8 @@ filterx_nullv_setattr_new(FilterXExpr *object, FilterXObject *attr_name, FilterX
 
   self->type = "nullv_setattr";
   self->eval = _nullv_setattr_eval;
+  /* an error on the right hand side is suppressed, a resume would not do that */
+  self->init_child = NULL;
 #if SYSLOG_NG_ENABLE_JIT
   self->infer_types = _nullv_setattr_infer_types;
   self->compile = _nullv_setattr_compile;

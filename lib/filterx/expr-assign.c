@@ -244,6 +244,17 @@ filterx_assign_init_instance(FilterXAssign *self, const gchar *type,
   self->super.super.ignore_falsy_result = TRUE;
 }
 
+/* the right hand side is evaluated first */
+static gboolean
+_init_child(FilterXExpr *s, FilterXExpr *child, GlobalConfig *cfg)
+{
+  FilterXAssign *self = (FilterXAssign *) s;
+
+  if (child != self->super.rhs)
+    return filterx_expr_init(child, cfg);
+  return filterx_eval_init_first_child(s, child, cfg);
+}
+
 /* NOTE: takes the object reference */
 FilterXExpr *
 filterx_assign_new(FilterXExpr *lhs, FilterXExpr *rhs)
@@ -252,6 +263,7 @@ filterx_assign_new(FilterXExpr *lhs, FilterXExpr *rhs)
 
   filterx_assign_init_instance(self, "assign", lhs, rhs);
   self->super.super.eval = _assign_eval;
+  self->super.super.init_child = _init_child;
 #if SYSLOG_NG_ENABLE_JIT
   self->super.super.infer_types = _assign_infer_types;
   self->super.super.compile = _assign_compile;

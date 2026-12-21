@@ -138,8 +138,8 @@ struct _FilterXEvalCall
    * keeps the block of the caller alive, and with it the calls in it and
    * the bodies they call */
   FilterXExpr *expr;
-  /* where the caller continues with the result of the call, NULL if
-   * it cannot be resumed */
+  /* where the caller continues with the result of the call, always set for
+   * a body that may suspend, see filterx_eval_register_suspending_expr() */
   const FilterXEvalContinuation *continuation;
   FilterXEvalEndCallFunc end;
   FilterXEvalCall *outer;
@@ -179,6 +179,13 @@ struct _FilterXEvalContext
   FilterXEnvironment *env;
   /* NOTE: Only meaningful while this context is active during compilation */
   const FilterXEvalContinuation *continuation;
+  /* also for compilation, borrowed, see
+   * filterx_eval_register_suspending_expr(): the expression that may
+   * suspend in the current statement, the one whose value is that of the
+   * current statement, and the last one registered as suspending */
+  FilterXExpr *suspendable_expr;
+  FilterXExpr *tail_expr;
+  FilterXExpr *suspending_expr;
 
   /* the filterx pipe evaluating this context: borrowed in a live context,
    * a reference in a snapshot (filterx_eval_context_dup()), so a resumed
@@ -239,25 +246,35 @@ filterx_eval_get_continuation(void)
   return context ? context->continuation : NULL;
 }
 
-/* Can an evaluation suspended here be resumed?  The calls it is in have
- * to be resumable too, see FilterXEvalCall */
-static inline gboolean
-filterx_eval_is_resumable(FilterXEvalContext *context)
-{
-  for (FilterXEvalCall *call = context->call; call; call = call->outer)
-    {
-      if (!call->continuation)
-        return FALSE;
-    }
-  return TRUE;
-}
-
 /* inits @child of @parent with @continuation (owned by @parent, so it
  * lives as long as the expression tree) as the continuation of the
  * expressions in @child, see FilterXEvalContinuation */
 gboolean filterx_eval_init_child_with_continuation(FilterXExpr *parent, FilterXExpr *child, GlobalConfig *cfg,
                                                    FilterXEvalContinuation *continuation, gsize statement_index,
                                                    FilterXEvalContinueFunc continue_after);
+
+/*
+ * A resume evaluates the statement of the suspended expression again, so
+ * nothing in the statement may be evaluated before that expression: it
+ * would be evaluated twice (or take the resume value, if it can suspend
+ * too).  That is why an expression may only suspend as
+ *   - a statement on its own,
+ *   - the right hand side of an assignment, which is evaluated first, or
+ *   - the condition of an if, which has a continuation of its own.
+ *
+ * An expression that may suspend calls this from its init, with @cause as
+ * the expression that suspends: itself, or one in the body it calls.
+ * Returns FALSE with an error pushed if it is at any other place.
+ */
+gboolean filterx_eval_register_suspending_expr(FilterXExpr *self, FilterXExpr *cause);
+
+/* inits @child, which @parent evaluates before anything else: it may
+ * suspend if @parent may */
+gboolean filterx_eval_init_first_child(FilterXExpr *parent, FilterXExpr *child, GlobalConfig *cfg);
+
+/* inits @child, whose value becomes that of @parent unchanged, with nothing
+ * left to do in @parent: a statement in it can continue after @parent */
+gboolean filterx_eval_init_tail_child(FilterXExpr *parent, FilterXExpr *child, GlobalConfig *cfg);
 
 /* one-shot: clears resume_value as it returns it */
 static inline FilterXObject *

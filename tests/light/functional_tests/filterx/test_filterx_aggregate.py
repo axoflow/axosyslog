@@ -811,6 +811,28 @@ log {{
     assert not syslog_ng.is_message_in_console_log("timeout= is not supported")
 
 
+def test_a_call_to_a_body_that_may_suspend_is_rejected_in_an_expression(config, syslog_ng):
+    config.set_raw_config(f"""
+@version: {config.get_version()}
+
+filterx "aggregate_in_body" {{
+    (status, values) = aggregate(key=($HOST), values={{"cnt": 1}}, timeout=1);
+}};
+
+log {{
+    source {{ internal(); }};
+    filterx {{ $PROGRAM and aggregate_in_body(); }};
+}};
+""")
+    with pytest.raises(Exception):
+        syslog_ng.start(config)
+    # names the call and the aggregate() that suspends in it
+    assert syslog_ng.is_message_in_console_log(
+        "Call to a FilterX body that may suspend the evaluation is not allowed here",
+    )
+    assert syslog_ng.is_message_in_console_log("because of aggregate(key=($HOST)")
+
+
 def create_body_reference_config(config, port_allocator, second_path_filterx):
     """a named body with aggregate() referenced from a log path, and used by
     a second log path as @second_path_filterx"""
