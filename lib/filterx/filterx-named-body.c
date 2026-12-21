@@ -45,6 +45,9 @@ struct _FilterXNamedBody
    * the body is initialized while > 0 */
   gint init_count;
   gboolean initializing;
+  /* one that may suspend a call to the body, directly in the body or in one
+   * it calls: borrowed, NULL if there is none */
+  FilterXExpr *suspending_expr;
 };
 
 static gboolean
@@ -193,12 +196,15 @@ _named_body_init(FilterXNamedBody *self, GlobalConfig *cfg)
    * the caller, see FilterXEvalCall */
   FilterXEvalContext *compile_context = filterx_eval_get_context();
   const FilterXEvalContinuation *caller_continuation = NULL;
+  FilterXExpr *caller_suspending_expr = NULL;
   LogPipe *caller_pipe = NULL;
   if (compile_context)
     {
       caller_continuation = compile_context->continuation;
       caller_pipe = compile_context->pipe;
+      caller_suspending_expr = compile_context->suspending_expr;
       compile_context->continuation = NULL;
+      compile_context->suspending_expr = NULL;
       compile_context->pipe = NULL;
     }
 
@@ -209,7 +215,9 @@ _named_body_init(FilterXNamedBody *self, GlobalConfig *cfg)
 
   if (compile_context)
     {
+      self->suspending_expr = compile_context->suspending_expr;
       compile_context->continuation = caller_continuation;
+      compile_context->suspending_expr = caller_suspending_expr;
       compile_context->pipe = caller_pipe;
     }
 
@@ -339,7 +347,8 @@ _init_call(FilterXExpr *s, GlobalConfig *cfg)
   if (!_named_body_init(self->body, cfg))
     return FALSE;
 
-  if (!filterx_expr_init_method(s, cfg))
+  if ((self->body->suspending_expr && !filterx_eval_register_suspending_expr(s, self->body->suspending_expr)) ||
+      !filterx_expr_init_method(s, cfg))
     {
       _named_body_deinit(self->body, cfg);
       return FALSE;

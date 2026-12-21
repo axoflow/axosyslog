@@ -497,7 +497,6 @@ typedef struct _AggregateSharedState
    * and log_filterx_pipe_resume_and_forward() (borrowed, set along with
    * continuation) */
   GlobalConfig *cfg;
-  gboolean warned_about_calls;
 } AggregateSharedState;
 
 /*
@@ -723,16 +722,7 @@ _aggregate(AggregateSharedState *shared, FilterXObject *tuple_key, FilterXObject
     }
 
   if (is_new_entry && timeout_seconds > 0 && shared->continuation.statement_expr)
-    {
-      if (filterx_eval_is_resumable(filterx_eval_get_context()))
-        _arm_new_entry(shared, entry, timeout_seconds);
-      else if (!shared->warned_about_calls)
-        {
-          shared->warned_about_calls = TRUE;
-          msg_warning("aggregate(): timeout= is not supported here, a call to the FilterX body cannot be resumed, "
-                      "its groups end only when closed");
-        }
-    }
+    _arm_new_entry(shared, entry, timeout_seconds);
 
   return _wrap_result(FILTERX_FUNC_AGGREGATE_STATUS_ABSORBED, merged_values);
 }
@@ -941,6 +931,9 @@ _aggregate_init(FilterXExpr *s, GlobalConfig *cfg)
   FilterXFunctionAggregate *self = (FilterXFunctionAggregate *) s;
 
   if (!_resolve_field_aggregators(self))
+    return FALSE;
+
+  if (!filterx_eval_register_suspending_expr(s, s))
     return FALSE;
 
   if (self->id)

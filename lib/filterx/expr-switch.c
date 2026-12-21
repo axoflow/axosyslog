@@ -383,6 +383,16 @@ _init(FilterXExpr *s, GlobalConfig *cfg)
   return filterx_expr_init_method(s, cfg);
 }
 
+static gboolean
+_init_child(FilterXExpr *s, FilterXExpr *child, GlobalConfig *cfg)
+{
+  FilterXSwitch *self = (FilterXSwitch *) s;
+
+  if (child != self->body)
+    return filterx_expr_init(child, cfg);
+  return filterx_eval_init_tail_child(s, child, cfg);
+}
+
 static FilterXExpr *
 _optimize(FilterXExpr *s)
 {
@@ -483,6 +493,7 @@ filterx_switch_new(FilterXExpr *selector, GList *body)
 
   filterx_expr_init_instance(&self->super, FILTERX_EXPR_TYPE_NAME(switch), FXE_READ);
   self->super.init = _init;
+  self->super.init_child = _init_child;
   self->super.optimize = _optimize;
   self->super.eval = _eval_switch;
   self->super.walk_children = _switch_walk;

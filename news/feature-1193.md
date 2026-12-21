@@ -14,3 +14,7 @@ retransmits to a closed port) into one summary line with aggregated packet and b
 If an aggregator cannot merge a message's value into the group (e.g. `sum` receiving a `null`), `aggregate()`
 fails for that message and discards the whole aggregation context of that key, cancelling its timeout: the
 next message for the same key starts a fresh group.
+
+`aggregate()` can only be used as a statement, as the right hand side of an `=` assignment, or as the condition of an
+`if`. The same goes for a call to a named FilterX body that uses `aggregate()`. Anywhere else (e.g. as an operand or a
+function argument) it is a configuration error: assign the result to a variable first.

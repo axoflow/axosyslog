@@ -409,6 +409,14 @@ filterx_eval_init_child_with_continuation(FilterXExpr *parent, FilterXExpr *chil
     return filterx_expr_init(child, cfg);
 
   const FilterXEvalContinuation *outer_continuation = compile_context->continuation;
+  FilterXExpr *outer_suspendable_expr = compile_context->suspendable_expr;
+  FilterXExpr *outer_tail_expr = compile_context->tail_expr;
+
+  /* the outer continuation goes on after its statement with the value of
+   * @parent: that is only right if it is the value of the statement, e.g.
+   * not for a ternary on the right hand side of an assignment, which would
+   * be skipped */
+  gboolean resumable = !outer_continuation || compile_context->tail_expr == parent;
 
   *continuation = (FilterXEvalContinuation)
   {
@@ -419,11 +427,70 @@ filterx_eval_init_child_with_continuation(FilterXExpr *parent, FilterXExpr *chil
     .outer = outer_continuation,
   };
   compile_context->continuation = continuation;
+  compile_context->suspendable_expr = resumable ? child : NULL;
+  compile_context->tail_expr = resumable ? child : NULL;
 
   gboolean ok = filterx_expr_init(child, cfg);
 
   compile_context->continuation = outer_continuation;
+  compile_context->suspendable_expr = outer_suspendable_expr;
+  compile_context->tail_expr = outer_tail_expr;
   return ok;
+}
+
+gboolean
+filterx_eval_init_first_child(FilterXExpr *parent, FilterXExpr *child, GlobalConfig *cfg)
+{
+  FilterXEvalContext *compile_context = filterx_eval_get_context();
+
+  if (!compile_context || compile_context->suspendable_expr != parent)
+    return filterx_expr_init(child, cfg);
+
+  compile_context->suspendable_expr = child;
+  gboolean ok = filterx_expr_init(child, cfg);
+  compile_context->suspendable_expr = parent;
+  return ok;
+}
+
+gboolean
+filterx_eval_init_tail_child(FilterXExpr *parent, FilterXExpr *child, GlobalConfig *cfg)
+{
+  FilterXEvalContext *compile_context = filterx_eval_get_context();
+
+  if (!compile_context || compile_context->tail_expr != parent)
+    return filterx_expr_init(child, cfg);
+
+  compile_context->tail_expr = child;
+  gboolean ok = filterx_expr_init(child, cfg);
+  compile_context->tail_expr = parent;
+  return ok;
+}
+
+gboolean
+filterx_eval_register_suspending_expr(FilterXExpr *self, FilterXExpr *cause)
+{
+  FilterXEvalContext *compile_context = filterx_eval_get_context();
+
+  /* no continuation to resume at, @self can't suspend (e.g. a bare init in
+   * a test), but the body it calls has its own */
+  if (!compile_context || (!compile_context->continuation && self == cause))
+    return TRUE;
+
+  if (compile_context->suspendable_expr == self)
+    {
+      compile_context->suspending_expr = cause;
+      return TRUE;
+    }
+
+  const gchar *rule = "it is only allowed as a statement, as the right hand side of an = assignment "
+                      "or as the condition of an if";
+  if (self == cause)
+    filterx_eval_push_error_info_printf("Expression that may suspend the evaluation is not allowed here", "%s", rule);
+  else
+    filterx_eval_push_error_info_printf("Call to a FilterX body that may suspend the evaluation is not allowed here",
+                                        "%s, because of %s in the body at %s", rule, filterx_expr_get_text(cause),
+                                        filterx_expr_format_location(cause)->str);
+  return FALSE;
 }
 
 /* continue each parent enclosing @frame after the child the inner one is
@@ -499,7 +566,7 @@ _resume_calls(FilterXEvalContext *context, FilterXObject *res, const FilterXEval
       FilterXAtomicFrame frame = { .error_count = 0 };
       res = call->end(call->expr, context, &frame, res);
 
-      /* see filterx_eval_is_resumable() */
+      /* see filterx_eval_register_suspending_expr() */
       g_assert(call->continuation);
       *block_continuation = call->continuation;
       res = _resume_after_call(context, call->continuation, res);

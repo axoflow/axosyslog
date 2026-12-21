@@ -39,6 +39,8 @@
 #include "filterx/expr-variable.h"
 #include "filterx/expr-assign.h"
 #include "filterx/filterx-scope.h"
+#include "filterx/filterx-parser.h"
+#include "filterx/filterx-named-body.h"
 
 #include "apphook.h"
 #include "scratch-buffers.h"
@@ -377,8 +379,10 @@ _init_aggregate_as_sole_statement(FilterXExpr *agg, LogPipe *owner_pipe)
 
   _evaluate_in_pipe(owner_pipe);
   ctx->continuation = &continuation;
+  ctx->suspendable_expr = agg;
   cr_assert(filterx_expr_init(agg, configuration));
   ctx->continuation = NULL;
+  ctx->suspendable_expr = NULL;
 }
 
 /* mimics LogFilterXPipe's init when its block is a FilterXCompoundExpr: it
@@ -1098,6 +1102,112 @@ Test(func_aggregate, test_expr_is_compound_predicate)
   filterx_expr_unref(literal);
 }
 
+/*
+ * where aggregate(), or a call to a body with one, may be, see
+ * filterx_eval_register_suspending_expr()
+ */
+
+#define AGG "aggregate(key=($k), values={\"cnt\": 1}, timeout=10)"
+
+static FilterXExpr *
+_parse_block(const gchar *code)
+{
+  FilterXExpr *block = NULL;
+  CfgLexer *lexer = cfg_lexer_new_buffer(configuration, code, strlen(code));
+
+  cr_assert(cfg_run_parser(configuration, lexer, &filterx_parser, (gpointer *) &block, NULL),
+            "failed to parse: %s", code);
+  return block;
+}
+
+static void
+_define_body(const gchar *name, const gchar *code)
+{
+  GError *error = NULL;
+  cr_assert(filterx_named_body_define(configuration, name, _parse_block(code), &error), "%s",
+            error ? error->message : "");
+}
+
+static void
+_assert_init(const gchar *code, gboolean expected)
+{
+  FilterXExpr *block = filterx_expr_optimize(_parse_block(code));
+  gboolean success = filterx_expr_init(block, configuration);
+
+  cr_assert_eq(success, expected, "%s should be %s", code, expected ? "allowed" : "rejected");
+  if (success)
+    filterx_expr_deinit(block, configuration);
+  else
+    cr_assert(strstr(filterx_eval_get_error(0), "may suspend the evaluation is not allowed here"),
+              "%s: %s", code, filterx_eval_get_error(0));
+  filterx_eval_clear_errors();
+  filterx_expr_unref(block);
+}
+
+static void
+_define_suspending_bodies(void)
+{
+  _define_body("direct", "{ (s, v) = " AGG "; }");
+  _define_body("indirect", "{ direct(); }");
+  _define_body("plain", "{ $x = 1; }");
+}
+
+Test(func_aggregate, test_suspending_exprs_are_allowed_where_nothing_is_evaluated_before_them)
+{
+  _define_suspending_bodies();
+
+  const gchar *allowed[] =
+  {
+    "{ " AGG "; }",
+    "{ x = " AGG "; }",
+    "{ (s, v) = " AGG "; }",
+    "{ declare x = " AGG "; }",
+    "{ $x.y = " AGG "; }",
+    "{ $x[\"y\"] = " AGG "; }",
+    "{ if (" AGG ") { $x = 1; }; }",
+    "{ if ($a) { x = " AGG "; } else { y = " AGG "; }; }",
+    "{ if ($a) { $x = 1; } elif (" AGG ") { $x = 2; }; }",
+    "{ if atomic { x = " AGG "; } else { $x = 1; }; }",
+    "{ switch ($a) { case \"b\": x = " AGG "; break; }; }",
+    "{ direct(); }",
+    "{ indirect(); }",
+    "{ x = direct(); }",
+    "{ if (indirect()) { $x = 1; }; }",
+    "{ x = $a and plain(); }",
+  };
+  for (gsize i = 0; i < G_N_ELEMENTS(allowed); i++)
+    _assert_init(allowed[i], TRUE);
+}
+
+Test(func_aggregate, test_suspending_exprs_are_rejected_anywhere_else)
+{
+  _define_suspending_bodies();
+
+  const gchar *rejected[] =
+  {
+    "{ $a and " AGG "; }",
+    "{ " AGG " or $a; }",
+    "{ not " AGG "; }",
+    "{ x = " AGG " + 1; }",
+    "{ x = " AGG "[0]; }",
+    "{ x = {\"y\": " AGG "}; }",
+    "{ x = string(" AGG "); }",
+    "{ x += " AGG "; }",
+    "{ x =?? " AGG "; }",
+    "{ $x.y =?? " AGG "; }",
+    "{ $x[\"y\"] =?? " AGG "; }",
+    "{ $x[" AGG "] = 1; }",
+    "{ if ($a and " AGG ") { $x = 1; }; }",
+    "{ x = " AGG " ? 1 : 2; }",
+    "{ x = $a ? " AGG " : 2; }",
+    "{ switch (" AGG ") { case \"b\": $x = 1; break; }; }",
+    "{ direct() and direct(); }",
+    "{ $a and indirect(); }",
+  };
+  for (gsize i = 0; i < G_N_ELEMENTS(rejected); i++)
+    _assert_init(rejected[i], FALSE);
+}
+
 static void
 setup(void)
 {
@@ -1110,8 +1220,9 @@ setup(void)
 static void
 teardown(void)
 {
-  deinit_libtest_filterx();
+  /* the named bodies hold objects frozen in the environment of the test context */
   cfg_free(configuration);
+  deinit_libtest_filterx();
   scratch_buffers_explicit_gc();
   app_shutdown();
 }

@@ -133,7 +133,7 @@ _init_child(FilterXExpr *s, FilterXExpr *child, GlobalConfig *cfg)
   FilterXConditional *self = (FilterXConditional *) s;
 
   if (child != self->condition)
-    return filterx_expr_init(child, cfg);
+    return filterx_eval_init_tail_child(s, child, cfg);
   return filterx_eval_init_child_with_continuation(s, child, cfg, &self->condition_continuation, 0,
                                                    _continue_after_condition);
 }
