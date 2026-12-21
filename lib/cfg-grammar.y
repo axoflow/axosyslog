@@ -732,6 +732,16 @@ filterx_content
             FilterXExpr *filterx_block = NULL;
             FilterXEvalContext compile_context;
 
+            /* the '{' the block starts with, read to tell it from
+             * filterx("name"): it belongs to the filterx parser (the rule
+             * is in grammars of other prefixes too, so no XXX_EMPTY) */
+            if (yychar == '{')
+              {
+                CFG_STYPE token = { .type = LL_TOKEN, .token = '{' };
+                cfg_lexer_unput_token(lexer, &token);
+                yyclearin;
+              }
+
             filterx_eval_begin_compile(&compile_context, configuration);
 	    gboolean parse_result = cfg_parser_parse(&filterx_parser, lexer, (gpointer *) &filterx_block, NULL);
             filterx_eval_end_compile(&compile_context);
@@ -828,6 +838,12 @@ log_item
         | KW_FILTER '(' string ')'		{ $$ = log_expr_node_new_filter_reference($3, &@$); free($3); }
         | KW_FILTER '{' filter_content '}'      { $$ = log_expr_node_new_filter(NULL, $3, &@$); }
         | KW_FILTERX filterx_content            { $$ = log_expr_node_new_filter(NULL, $2, &@$); }
+        | KW_FILTERX '(' string ')'
+          {
+            LogExprNode *pipe = log_expr_node_new_pipe(log_filterx_pipe_new_body_reference($3, configuration), &@$);
+            $$ = log_expr_node_new_filter(NULL, pipe, &@$);
+            free($3);
+          }
         | KW_PARSER '(' string ')'              { $$ = log_expr_node_new_parser_reference($3, &@$); free($3); }
         | KW_PARSER '{' parser_content '}'      { $$ = log_expr_node_new_parser(NULL, $3, &@$); }
         | KW_REWRITE '(' string ')'             { $$ = log_expr_node_new_rewrite_reference($3, &@$); free($3); }

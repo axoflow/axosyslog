@@ -41,7 +41,8 @@ struct _FilterXNamedBody
    * ones that are not declared are local to the body */
   FilterXVariableHandle *committed_handles;
   guint32 num_committed_handles;
-  /* the number of initialized calls, the body is initialized while > 0 */
+  /* the number of initialized calls and filterx pipes referencing the body,
+   * the body is initialized while > 0 */
   gint init_count;
   gboolean initializing;
 };
@@ -232,6 +233,32 @@ _named_body_deinit(FilterXNamedBody *self, GlobalConfig *cfg)
     return;
 
   filterx_expr_deinit(self->block, cfg);
+}
+
+gboolean
+filterx_named_body_init(FilterXNamedBody *self, GlobalConfig *cfg)
+{
+  return _named_body_init(self, cfg);
+}
+
+void
+filterx_named_body_deinit(FilterXNamedBody *self, GlobalConfig *cfg)
+{
+  _named_body_deinit(self, cfg);
+}
+
+FilterXExpr *
+filterx_named_body_get_block(FilterXNamedBody *self)
+{
+  g_assert(self->init_count > 0);
+  return self->block;
+}
+
+FilterXScopeVariableLayout *
+filterx_named_body_get_layout(FilterXNamedBody *self)
+{
+  g_assert(self->init_count > 0);
+  return self->layout;
 }
 
 /* the call */

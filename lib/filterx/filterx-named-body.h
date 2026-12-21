@@ -44,6 +44,14 @@ FilterXNamedBody *filterx_named_body_lookup(GlobalConfig *cfg, const gchar *name
 FilterXNamedBody *filterx_named_body_ref(FilterXNamedBody *self);
 void filterx_named_body_unref(FilterXNamedBody *self);
 
+/* a filterx pipe that references the body from a log path (filterx("name");)
+ * runs it as its block: it is initialized along with the calls, and its
+ * block and layout are valid while it is */
+gboolean filterx_named_body_init(FilterXNamedBody *self, GlobalConfig *cfg);
+void filterx_named_body_deinit(FilterXNamedBody *self, GlobalConfig *cfg);
+FilterXExpr *filterx_named_body_get_block(FilterXNamedBody *self);
+FilterXScopeVariableLayout *filterx_named_body_get_layout(FilterXNamedBody *self);
+
 FilterXExpr *filterx_named_body_call_new(FilterXNamedBody *body);
 gboolean filterx_expr_is_named_body_call(FilterXExpr *expr);
 /* the variables a call may commit to its caller, their slots have to be in

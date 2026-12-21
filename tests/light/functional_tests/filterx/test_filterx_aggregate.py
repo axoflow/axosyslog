@@ -797,3 +797,77 @@ log {{
     time.sleep(2)
     send_messages(network_source, [{"key": "host-a", "cnt": 3, "close": True}])
     assert read_results(file_destination, 1)[0] == {"status": "closed", "values": {"cnt": 10}}
+
+
+def create_body_reference_config(config, port_allocator, second_path_filterx):
+    """a named body with aggregate() referenced from a log path, and used by
+    a second log path as @second_path_filterx"""
+    network_source_1 = config.create_network_source(port=port_allocator(), flags="no-parse")
+    network_source_2 = config.create_network_source(port=port_allocator(), flags="no-parse")
+    file_destination_1 = config.create_file_destination(file_name="output-1.log", template="'$MSG\n'")
+    file_destination_2 = config.create_file_destination(file_name="output-2.log", template="'$MSG\n'")
+
+    config.set_raw_config(f"""
+@version: {config.get_version()}
+
+filterx "aggregate_in_body" {{
+    input = parse_json($MSG);
+    (status, values) = aggregate(key=(input["key"]), values={{"cnt": input["cnt"]}}, timeout=1);
+    $MSG = json();
+    $MSG.status = status;
+    $MSG.values = values;
+}};
+
+log {{
+    source {{ {render_statement(network_source_1)}; }};
+    filterx("aggregate_in_body");
+    destination {{ {render_statement(file_destination_1)}; }};
+}};
+
+log {{
+    source {{ {render_statement(network_source_2)}; }};
+    {second_path_filterx}
+    destination {{ {render_statement(file_destination_2)}; }};
+}};
+""")
+    return network_source_1, network_source_2, file_destination_1, file_destination_2
+
+
+@pytest.mark.timing
+def test_timeout_replays_in_the_log_path_of_a_referenced_body(config, port_allocator, syslog_ng):
+    source_1, source_2, destination_1, destination_2 = create_body_reference_config(
+        config, port_allocator, 'filterx("aggregate_in_body");',
+    )
+    syslog_ng.start(config)
+
+    send_messages(source_1, [{"key": "host-a", "cnt": 7}])
+    send_messages(source_2, [{"key": "host-b", "cnt": 3}])
+
+    assert read_results(destination_1, 2) == [
+        {"status": "absorbed", "values": {"cnt": 7}},
+        {"status": "timeout", "values": {"cnt": 7}},
+    ]
+    assert read_results(destination_2, 2) == [
+        {"status": "absorbed", "values": {"cnt": 3}},
+        {"status": "timeout", "values": {"cnt": 3}},
+    ]
+
+
+@pytest.mark.timing
+def test_timeout_of_a_body_both_referenced_and_called_replays_only_the_reference(config, port_allocator, syslog_ng):
+    source_1, source_2, destination_1, destination_2 = create_body_reference_config(
+        config, port_allocator, 'filterx { aggregate_in_body(); };',
+    )
+    syslog_ng.start(config)
+
+    send_messages(source_1, [{"key": "host-a", "cnt": 7}])
+    send_messages(source_2, [{"key": "host-b", "cnt": 3}])
+
+    assert read_results(destination_1, 2) == [
+        {"status": "absorbed", "values": {"cnt": 7}},
+        {"status": "timeout", "values": {"cnt": 7}},
+    ]
+    assert read_results(destination_2, 1) == [{"status": "absorbed", "values": {"cnt": 3}}]
+    assert syslog_ng.is_message_in_console_log("timeout= is not supported in a FilterX body called as a function yet")
+    time.sleep(2)
+    assert len(destination_2.read_all()) == 0
