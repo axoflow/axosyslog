@@ -88,6 +88,10 @@ awk -v n="$expected" '
 		split("input output total", sides, " ")
 		for (s = 1; s <= 3; s++)
 			printf "%s_ir_per_msg=%d\n%s_cycles_per_msg=%d\n", sides[s], ir[sides[s]] / n, sides[s], cyc[sides[s]] / n
+		if (ir["input"] == 0 || ir["output"] == 0) {
+			print "nothing was collected in the reader or in the writer" > "/dev/stderr"
+			exit 1
+		}
 		if (ir["input"] + ir["output"] != ir["total"]) {
 			printf "collected outside of the reader and writer: total %d != input %d + output %d\n", ir["total"], ir["input"], ir["output"] > "/dev/stderr"
 			exit 1
