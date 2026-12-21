@@ -309,6 +309,11 @@ Test(filterx_cow, test_filterx_cow_frozen_value_keeps_its_fx_ref_cnt_and_is_copi
   cr_assert(eq(ptr, filterx_ref_unwrap_ro(copy), value));
   cr_assert(eq(int, g_atomic_counter_get(fx_ref_cnt), fx_ref_cnt_before));
 
+  /* freeing an xref that still points at the frozen value leaves it alone too */
+  FilterXObject *unwritten = filterx_object_cow_fork2(filterx_object_ref(literal), NULL);
+  filterx_object_unref(unwritten);
+  cr_assert(eq(int, g_atomic_counter_get(fx_ref_cnt), fx_ref_cnt_before));
+
   /* a write through it copies the frozen value all the same */
   FilterXObject *new_value = _value_string("changed");
   cr_assert(filterx_object_setattr(copy, _attr_string("a"), &new_value));
