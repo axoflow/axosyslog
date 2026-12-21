@@ -38,6 +38,8 @@
 #include "filterx/expr-atomic.h"
 #include "filterx/expr-literal.h"
 #include "filterx/expr-variable.h"
+#include "filterx/expr-function.h"
+#include "filterx/filterx-named-body.h"
 #include "filterx/object-primitive.h"
 #include "filterx/object-string.h"
 #include "libtest/filterx-lib.h"
@@ -335,6 +337,45 @@ Test(filterx_continuation, test_continuations_outlive_init_and_compile_continuat
   cr_assert_eq(c->outer->outer->outer, NULL);
 
   _free_expr(outer);
+}
+
+/* a named body is shared by all of its users: the continuations of its
+ * expressions end at its top, and it has no pipe, whichever caller
+ * initialized it */
+Test(filterx_continuation, test_continuations_of_a_named_body_end_at_its_top)
+{
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *body = filterx_compound_expr_new_va(FALSE, _trace_new("b"), suspend, NULL);
+  GError *error = NULL;
+  cr_assert(filterx_named_body_define(configuration, "body", body, &error), "%s", error ? error->message : "");
+
+  FilterXExpr *call = filterx_function_lookup(configuration, "body", NULL, &error);
+  cr_assert_not_null(call, "%s", error ? error->message : "");
+  FilterXExpr *caller = filterx_compound_expr_new_va(FALSE, _trace_new("a"), call, NULL);
+
+  FilterXEvalContext *compile_context = filterx_eval_get_context();
+  const FilterXEvalContinuation top = { 0 };
+  LogPipe *caller_pipe = log_pipe_new(configuration);
+  compile_context->continuation = &top;
+  compile_context->pipe = caller_pipe;
+
+  cr_assert(filterx_expr_init(caller, configuration));
+
+  /* the compile context of the caller is restored */
+  cr_assert_eq(compile_context->continuation, &top);
+  cr_assert_eq(compile_context->pipe, caller_pipe);
+  compile_context->continuation = NULL;
+  compile_context->pipe = NULL;
+
+  SuspendExpr *s = _as_suspend(suspend);
+  cr_assert(s->captured);
+  cr_assert_eq(s->continuation.parent, body);
+  cr_assert_eq(s->continuation.statement_index, 1);
+  cr_assert_null(s->continuation.outer);
+  cr_assert_null(s->init_pipe);
+
+  _free_expr(caller);
+  log_pipe_unref(caller_pipe);
 }
 
 Test(filterx_continuation, test_compound_can_be_initialized_without_an_eval_context)

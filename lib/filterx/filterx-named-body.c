@@ -185,10 +185,32 @@ _named_body_init(FilterXNamedBody *self, GlobalConfig *cfg)
       return FALSE;
     }
 
+  /* the body is shared by every call, while the compile context is that of
+   * the first caller: its continuation and pipe would make the expressions
+   * of the body resume in that caller, whichever one they were called from.
+   * The continuations of the body end at its top instead, see
+   * filterx_eval_is_in_call() */
+  FilterXEvalContext *compile_context = filterx_eval_get_context();
+  const FilterXEvalContinuation *caller_continuation = NULL;
+  LogPipe *caller_pipe = NULL;
+  if (compile_context)
+    {
+      caller_continuation = compile_context->continuation;
+      caller_pipe = compile_context->pipe;
+      compile_context->continuation = NULL;
+      compile_context->pipe = NULL;
+    }
+
   self->initializing = TRUE;
   self->block = filterx_expr_optimize(self->block);
   gboolean success = filterx_expr_init(self->block, cfg);
   self->initializing = FALSE;
+
+  if (compile_context)
+    {
+      compile_context->continuation = caller_continuation;
+      compile_context->pipe = caller_pipe;
+    }
 
   if (!success)
     return FALSE;
@@ -234,7 +256,9 @@ _eval_call(FilterXExpr *s)
   FilterXScope *scope = (FilterXScope *) g_alloca(scope_size);
   filterx_eval_begin_atomic(context, &frame, body->layout, scope, scope_size);
 
+  context->call_depth++;
   FilterXObject *result = filterx_expr_eval(body->block);
+  context->call_depth--;
 
   /* done returns from the body */
   if (context->eval_control_modifier == FXC_DONE)
