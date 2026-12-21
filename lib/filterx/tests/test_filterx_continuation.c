@@ -904,20 +904,23 @@ _snapshot_in_pipe(LogPipe *pipe)
   return snapshot;
 }
 
-static void
-_resume_and_forward(FilterXEvalContext *snapshot, LogPipe *current_pipe, FilterXExpr *suspend)
+/* resume in @configuration, returns whether it was resumed */
+static gboolean
+_resume_and_forward(FilterXEvalContext *snapshot, FilterXExpr *suspend)
 {
   FilterXEvalContext *outer_context = filterx_eval_get_context();
   FilterXObject *resume_value = filterx_boolean_new(TRUE);
 
   /* resuming happens from an async event, outside of any evaluation */
   filterx_eval_set_context(NULL);
-  log_filterx_pipe_resume_and_forward(snapshot, current_pipe, &_as_suspend(suspend)->continuation, resume_value);
+  gboolean resumed = log_filterx_pipe_resume_and_forward(snapshot, configuration,
+                                                         &_as_suspend(suspend)->continuation, resume_value);
   cr_assert_null(filterx_eval_get_context());
   cr_assert_null(snapshot->path_options);
   filterx_eval_set_context(outer_context);
 
   filterx_object_unref(resume_value);
+  return resumed;
 }
 
 Test(filterx_continuation, test_resume_and_forward_forwards_on_success)
@@ -930,7 +933,7 @@ Test(filterx_continuation, test_resume_and_forward_forwards_on_success)
   LogPipe *pipe = _new_filterx_pipe_into(&capture);
   FilterXEvalContext *snapshot = _snapshot_in_pipe(pipe);
 
-  _resume_and_forward(snapshot, pipe, suspend);
+  _resume_and_forward(snapshot, suspend);
 
   cr_assert_str_eq(trace->str, "s,b");
   cr_assert_eq(capture.count, 1);
@@ -958,7 +961,7 @@ Test(filterx_continuation, test_resume_and_forward_goes_to_the_pipe_the_message_
   FilterXScope *snapshot_scope = snapshot->scope;
 
   /* the block was initialized by pipe1, but the message went through pipe2 */
-  _resume_and_forward(snapshot, pipe1, suspend);
+  cr_assert(_resume_and_forward(snapshot, suspend));
 
   cr_assert_eq(capture1.count, 0);
   cr_assert_eq(capture2.count, 1);
@@ -1005,7 +1008,7 @@ Test(filterx_continuation, test_resumed_block_can_write_a_write_protected_messag
   LogMessage *original = log_msg_ref(snapshot->msg);
   log_msg_write_protect(original);
 
-  _resume_and_forward(snapshot, pipe, suspend);
+  _resume_and_forward(snapshot, suspend);
 
   cr_assert_eq(capture.count, 1);
   cr_assert_neq(capture.last_msg, original);
@@ -1027,7 +1030,7 @@ Test(filterx_continuation, test_resume_and_forward_does_not_forward_a_dropped_me
   LogPipe *pipe = _new_filterx_pipe_into(&capture);
   FilterXEvalContext *snapshot = _snapshot_in_pipe(pipe);
 
-  _resume_and_forward(snapshot, pipe, suspend);
+  _resume_and_forward(snapshot, suspend);
 
   cr_assert_str_eq(trace->str, "s,drop");
   cr_assert_eq(capture.count, 0);
@@ -1047,7 +1050,7 @@ Test(filterx_continuation, test_resume_and_forward_does_not_forward_a_failed_mes
   LogPipe *pipe = _new_filterx_pipe_into(&capture);
   FilterXEvalContext *snapshot = _snapshot_in_pipe(pipe);
 
-  _resume_and_forward(snapshot, pipe, suspend);
+  _resume_and_forward(snapshot, suspend);
 
   cr_assert_str_eq(trace->str, "s,falsy");
   cr_assert_eq(capture.count, 0);
@@ -1138,7 +1141,23 @@ _snapshot_in_pipe_with_variable(LogPipe *pipe, FilterXScopeVariableLayout *layou
   return snapshot;
 }
 
-Test(filterx_continuation, test_resume_after_a_reload_continues_in_the_current_pipe_under_its_layout)
+static void
+_place_instance(LogPipe *pipe, const gchar *expr_path)
+{
+  g_free(pipe->expr_path);
+  pipe->expr_path = g_strdup(expr_path);
+  pipe->flags |= PIF_CLONED;
+  g_ptr_array_add(configuration->tree.initialized_pipes, log_pipe_ref(pipe));
+}
+
+static void
+_unplace_instance(LogPipe *pipe)
+{
+  cr_assert(g_ptr_array_remove(configuration->tree.initialized_pipes, pipe));
+  log_pipe_unref(pipe);
+}
+
+Test(filterx_continuation, test_resume_after_a_reload_continues_in_the_pipe_at_the_same_place_under_its_layout)
 {
   /* registered first, so it sorts before "reload_local" in a layout: the
    * new compilation of the block puts "reload_local" in another slot */
@@ -1149,6 +1168,7 @@ Test(filterx_continuation, test_resume_after_a_reload_continues_in_the_current_p
   /* the old configuration: its block only had "reload_local" */
   CapturePipe old_capture = { 0 };
   LogPipe *old_pipe = _new_filterx_pipe_into(&old_capture);
+  old_pipe->expr_path = g_strdup("source(s1)>log");
   FilterXScopeVariableLayout *old_layout = filterx_scope_variable_layout_new_from_handles(&local, 1);
   FilterXEvalContext *snapshot = _snapshot_in_pipe_with_variable(old_pipe, old_layout, local, "set-before-suspend");
   filterx_scope_variable_layout_free(old_layout);
@@ -1163,9 +1183,9 @@ Test(filterx_continuation, test_resume_after_a_reload_continues_in_the_current_p
                                                     suspend, keep, NULL);
   CapturePipe new_capture = { 0 };
   LogPipe *new_pipe = _new_filterx_pipe_with_block_into(block, &new_capture);
-  cr_assert_eq(_as_suspend(suspend)->init_pipe, new_pipe);
+  _place_instance(new_pipe, "source(s1)>log");
 
-  _resume_and_forward(snapshot, new_pipe, suspend);
+  _resume_and_forward(snapshot, suspend);
 
   cr_assert_eq(old_capture.count, 0);
   cr_assert_eq(new_capture.count, 1);
@@ -1177,6 +1197,7 @@ Test(filterx_continuation, test_resume_after_a_reload_continues_in_the_current_p
   filterx_object_unref(k->kept);
   k->kept = NULL;
   filterx_eval_context_free_dup(snapshot);
+  _unplace_instance(new_pipe);
   _free_filterx_pipe(new_pipe, &new_capture);
   log_msg_unref(old_capture.last_msg);
   log_pipe_unref(old_pipe);
@@ -1197,26 +1218,11 @@ _clone_filterx_pipe_into(LogPipe *pipe, CapturePipe *capture)
   return clone;
 }
 
-static void
-_place_instance(LogPipe *pipe, const gchar *expr_path)
-{
-  g_free(pipe->expr_path);
-  pipe->expr_path = g_strdup(expr_path);
-  pipe->flags |= PIF_CLONED;
-  g_ptr_array_add(configuration->tree.initialized_pipes, log_pipe_ref(pipe));
-}
-
-static void
-_unplace_instance(LogPipe *pipe)
-{
-  cr_assert(g_ptr_array_remove(configuration->tree.initialized_pipes, pipe));
-  log_pipe_unref(pipe);
-}
-
 /* a snapshot taken in a pipe at @old_expr_path, resumed after a reload
  * into two instances of the block, at "source(s1)>log" (the one that
- * initialized it) and "source(s2)>log": which one gets the message */
-static void
+ * initialized it) and "source(s2)>log": which one gets the message, if
+ * any, and whether it was resumed */
+static gboolean
 _resume_after_a_reload_into_two_instances(const gchar *old_expr_path, gint *count1, gint *count2)
 {
   FilterXExpr *suspend = _suspend_new("s");
@@ -1234,7 +1240,7 @@ _resume_after_a_reload_into_two_instances(const gchar *old_expr_path, gint *coun
   /* the reload tears the old configuration down */
   log_pipe_deinit(old_pipe);
 
-  _resume_and_forward(snapshot, pipe1, suspend);
+  gboolean resumed = _resume_and_forward(snapshot, suspend);
   *count1 = capture1.count;
   *count2 = capture2.count;
 
@@ -1245,25 +1251,56 @@ _resume_after_a_reload_into_two_instances(const gchar *old_expr_path, gint *coun
   _free_filterx_pipe(pipe2, &capture2);
   log_msg_unref(old_capture.last_msg);
   log_pipe_unref(old_pipe);
+  return resumed;
 }
 
 Test(filterx_continuation, test_resume_after_a_reload_continues_in_the_instance_at_the_same_place)
 {
   gint count1, count2;
 
-  _resume_after_a_reload_into_two_instances("source(s2)>log", &count1, &count2);
+  cr_assert(_resume_after_a_reload_into_two_instances("source(s2)>log", &count1, &count2));
   cr_assert_eq(count1, 0);
   cr_assert_eq(count2, 1);
 }
 
-Test(filterx_continuation, test_resume_after_a_reload_falls_back_to_the_initializing_instance)
+Test(filterx_continuation, test_resume_after_a_reload_drops_the_message_if_its_place_is_gone)
 {
   gint count1, count2;
 
   /* the log path of the old pipe was removed by the reload */
-  _resume_after_a_reload_into_two_instances("source(s3)>log", &count1, &count2);
-  cr_assert_eq(count1, 1);
+  cr_assert_not(_resume_after_a_reload_into_two_instances("source(s3)>log", &count1, &count2));
+  cr_assert_eq(count1, 0);
   cr_assert_eq(count2, 0);
+  assert_grabbed_log_contains("FilterX block to resume is not in the configuration anymore");
+}
+
+Test(filterx_continuation, test_resume_after_a_reload_drops_the_message_if_its_place_runs_another_block)
+{
+  /* the new configuration has the aggregate in another filterx block, at
+   * another place */
+  FilterXExpr *suspend = _suspend_new("s");
+  FilterXExpr *block = filterx_compound_expr_new_va(FALSE, suspend, NULL);
+  cr_assert(filterx_expr_init(block, configuration));
+  CapturePipe capture = { 0 };
+  LogPipe *pipe = _new_filterx_pipe_into(&capture);
+  _place_instance(pipe, "source(s1)>log");
+
+  CapturePipe old_capture = { 0 };
+  LogPipe *old_pipe = _new_filterx_pipe_into(&old_capture);
+  old_pipe->expr_path = g_strdup("source(s1)>log");
+  FilterXEvalContext *snapshot = _snapshot_in_pipe(old_pipe);
+  log_pipe_deinit(old_pipe);
+
+  cr_assert_not(_resume_and_forward(snapshot, suspend));
+  cr_assert_eq(capture.count, 0);
+  assert_grabbed_log_contains("FilterX block to resume is not in the configuration anymore");
+
+  filterx_eval_context_free_dup(snapshot);
+  _unplace_instance(pipe);
+  _free_filterx_pipe(pipe, &capture);
+  log_msg_unref(old_capture.last_msg);
+  log_pipe_unref(old_pipe);
+  _free_expr(block);
 }
 
 /*

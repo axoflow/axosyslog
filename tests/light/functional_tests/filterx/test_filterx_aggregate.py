@@ -577,7 +577,7 @@ def test_without_id_argument_state_does_not_survive_a_config_reload(config, port
     assert results_after[1] == {"status": "absorbed", "values": {"cnt": 1}}
 
 
-def create_replay_across_reload_config(config, network_source, preamble):
+def create_replay_across_reload_config(config, network_source, preamble, before_block=""):
     file_destination = config.create_file_destination(file_name="output.log", template="'$MSG\n'")
 
     config.set_raw_config(f"""
@@ -593,6 +593,7 @@ destination d_file {{
 
 log {{
     source(s_net);
+    {before_block}
     filterx {{
         {preamble}
         input = parse_json($MSG);
@@ -629,6 +630,27 @@ def test_timeout_replay_after_a_config_reload_runs_in_the_new_config(config, por
     # through the new one, still seeing what the block set before aggregate()
     results_after = read_results(file_destination_after, 2)
     assert results_after[1] == {"status": "timeout", "values": {"cnt": 7}, "tag": "host-a"}
+
+
+@pytest.mark.timing
+def test_timeout_replay_after_a_config_reload_is_dropped_if_its_block_moved(config, port_allocator, syslog_ng):
+    network_source = config.create_network_source(port=port_allocator(), flags="no-parse")
+
+    file_destination_before = create_replay_across_reload_config(config, network_source, "")
+    syslog_ng.start(config)
+
+    send_messages(network_source, [{"key": "host-a", "cnt": 7}])
+    assert read_results(file_destination_before, 1)[0] == {"status": "absorbed", "values": {"cnt": 7}, "tag": "host-a"}
+
+    # another filterx block takes the place of the aggregate's one
+    file_destination_after = create_replay_across_reload_config(
+        config, network_source, "", before_block='filterx { true; };',
+    )
+    syslog_ng.reload(config)
+
+    time.sleep(5)
+    assert syslog_ng.is_message_in_console_log("FilterX block to resume is not in the configuration anymore")
+    assert len(file_destination_after.read_all()) == 1
 
 
 @pytest.mark.timing

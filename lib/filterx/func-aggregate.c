@@ -492,12 +492,11 @@ typedef struct _AggregateSharedState
   /* the environment of the configuration the continuation belongs to, for
    * the snapshots of the entries (borrowed, set along with continuation) */
   FilterXEnvironment *config_env;
-  /* the filterx pipe of that configuration that initialized the block:
-   * the replays of the entries snapshotted in an earlier one go through
-   * the instance of the block at the place of their old pipe, see id= and
-   * log_filterx_pipe_resume_and_forward() (borrowed, set along with
+  /* that configuration: the replays of the entries snapshotted in an
+   * earlier one go through its pipe at the place of their old pipe, see id=
+   * and log_filterx_pipe_resume_and_forward() (borrowed, set along with
    * continuation) */
-  LogPipe *pipe;
+  GlobalConfig *cfg;
   gboolean warned_about_calls;
 } AggregateSharedState;
 
@@ -608,7 +607,7 @@ _replay_and_forward(AggregateSharedState *shared, AggregateEntry *entry)
 {
   FilterXObject *values = filterx_ref_float(filterx_object_copy(entry->values));
   FilterXObject *result = _wrap_result(FILTERX_FUNC_AGGREGATE_STATUS_TIMEOUT, values);
-  log_filterx_pipe_resume_and_forward(entry->saved_context, shared->pipe, &shared->continuation, result);
+  log_filterx_pipe_resume_and_forward(entry->saved_context, shared->cfg, &shared->continuation, result);
   filterx_object_unref(result);
 }
 
@@ -964,8 +963,7 @@ _aggregate_init(FilterXExpr *s, GlobalConfig *cfg)
   else
     memset(&self->shared->continuation, 0, sizeof(self->shared->continuation));
   self->shared->config_env = filterx_config_get(cfg)->global_env;
-  FilterXEvalContext *compile_context = filterx_eval_get_context();
-  self->shared->pipe = compile_context ? compile_context->pipe : NULL;
+  self->shared->cfg = cfg;
 
   if (self->id)
     _rearm_persisted_entries(self->shared, self->timeout_seconds);

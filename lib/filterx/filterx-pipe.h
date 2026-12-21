@@ -29,8 +29,8 @@
 
 LogPipe *log_filterx_pipe_new(FilterXExpr *expr, GlobalConfig *cfg);
 
-void log_filterx_pipe_resume_and_forward(FilterXEvalContext *saved_context, LogPipe *current_pipe,
-                                         const FilterXEvalContinuation *continuation,
-                                         FilterXObject *resume_value);
+gboolean log_filterx_pipe_resume_and_forward(FilterXEvalContext *saved_context, GlobalConfig *cfg,
+                                             const FilterXEvalContinuation *continuation,
+                                             FilterXObject *resume_value);
 
 #endif
