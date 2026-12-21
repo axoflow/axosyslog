@@ -54,11 +54,11 @@ done
 wait "${senders[@]}"
 
 delivered() {
-	local processed
+	local written
 
-	processed=$(callgrind_ctl stats 2>/dev/null \
-		| awk -F';' '$1 == "dst.file" && $5 == "processed" { sum += $6 } END { print sum + 0 }')
-	[ "$processed" -ge "$expected" ]
+	written=$(callgrind_ctl stats 2>/dev/null \
+		| awk -F';' '$1 == "dst.file" && $5 == "written" { sum += $6 } END { print sum + 0 }')
+	[ "$written" -ge "$expected" ]
 }
 callgrind_wait_until 10 delivered || callgrind_abort "Not all of the $expected messages were delivered"
 
