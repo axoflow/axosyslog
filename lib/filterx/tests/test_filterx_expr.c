@@ -41,11 +41,15 @@
 #include "filterx/expr-getattr.h"
 #include "filterx/expr-set-subscript.h"
 #include "filterx/expr-get-subscript.h"
+#include "filterx/func-cache-json-file.h"
 
 #include "apphook.h"
 #include "scratch-buffers.h"
 
 #include "libtest/filterx-lib.h"
+
+#include <unistd.h>
+#include <glib/gstdio.h>
 
 static void
 _assert_int_value_and_unref(FilterXObject *object, gint64 expected_value)
@@ -412,6 +416,43 @@ Test(filterx_expr, test_filterx_set_subscript_leaves_a_literal_list_intact)
 
   filterx_expr_unref(append);
   filterx_expr_unref(literal);
+}
+
+Test(filterx_expr, test_filterx_setattr_leaves_the_cached_json_file_intact)
+{
+  gchar *path = NULL;
+  gint fd = g_file_open_tmp("cache-json-file-XXXXXX.json", &path, NULL);
+  cr_assert(fd >= 0);
+  close(fd);
+  cr_assert(g_file_set_contents(path, "{\"a\":\"a\",\"c\":{\"ca\":\"ca\"}}", -1, NULL));
+
+  GError *error = NULL;
+  GList *args = g_list_append(NULL, filterx_function_arg_new(NULL, filterx_literal_new(filterx_string_new(path, -1))));
+  FilterXExpr *cache = filterx_function_cache_json_file_new(filterx_function_args_new(args, &error), &error);
+  cr_assert_null(error);
+
+  FilterXExpr *setattr = filterx_setattr_new(filterx_expr_ref(cache), filterx_string_new("a", -1),
+                                             filterx_literal_new(filterx_string_new("changed", -1)));
+  FilterXObject *res = init_and_eval_expr(setattr);
+  cr_assert(not(zero(ptr, res)));
+  filterx_object_unref(res);
+
+  FilterXExpr *child = filterx_getattr_new(filterx_expr_ref(cache), filterx_string_new("c", -1));
+  FilterXExpr *child_setattr = filterx_setattr_new(child, filterx_string_new("ca", -1),
+                                                   filterx_literal_new(filterx_string_new("changed", -1)));
+  res = init_and_eval_expr(child_setattr);
+  cr_assert(not(zero(ptr, res)));
+  filterx_object_unref(res);
+
+  FilterXObject *json = init_and_eval_expr(cache);
+  assert_object_json_equals(json, "{\"a\":\"a\",\"c\":{\"ca\":\"ca\"}}");
+  filterx_object_unref(json);
+
+  filterx_expr_unref(child_setattr);
+  filterx_expr_unref(setattr);
+  filterx_expr_unref(cache);
+  g_unlink(path);
+  g_free(path);
 }
 
 static void

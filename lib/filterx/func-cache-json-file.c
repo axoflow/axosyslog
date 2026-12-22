@@ -149,10 +149,11 @@ _eval(FilterXExpr *s)
   FilterXFunctionCacheJsonFile *self = (FilterXFunctionCacheJsonFile *) s;
   FilterXObject *result = NULL;
 
+  /* a write through the frozen xref would change the cached JSON itself */
   result = filterx_stash_retrieve(&self->stashed_object);
-  if (!result)
-    result = filterx_expr_eval_typed(self->default_value);
-  return result;
+  if (result)
+    return filterx_object_cow_fork2(result, NULL);
+  return filterx_expr_eval_typed(self->default_value);
 }
 
 static void
