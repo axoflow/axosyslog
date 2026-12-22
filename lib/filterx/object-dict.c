@@ -394,17 +394,22 @@ _table_size(FilterXDictTable *table)
   return table->entries_num - table->entries_empty;
 }
 
-static FilterXDictTable *
-_table_new(gsize initial_size)
+/* the number of bytes a table of @table_size (a power of 2) takes */
+static inline gsize
+_table_alloc_size(gsize table_size)
 {
-  gint table_size_log2 = round_to_log2(initial_size);
-  gsize table_size = pow2(table_size_log2);
+  return sizeof(FilterXDictTable) +
+         table_size * _table_index_element_size(table_size) +
+         _table_usable_entries(table_size) * sizeof(FilterXDictEntry);
+}
+
+/* initialize an empty table of @table_size (a power of 2), except for its index */
+static inline void
+_table_init_without_index(FilterXDictTable *table, gsize table_size)
+{
   gsize entries_size = _table_usable_entries(table_size);
   gsize element_size = _table_index_element_size(table_size);
 
-  FilterXDictTable *table = g_malloc(sizeof(FilterXDictTable) +
-                                     table_size * element_size +
-                                     entries_size * sizeof(FilterXDictEntry));
   table->size = table_size;
   table->mask = table_size - 1;
   table->entries_size = entries_size;
@@ -412,12 +417,22 @@ _table_new(gsize initial_size)
   table->entries_empty = 0;
   table->element_size = element_size;
   table->index_size_bytes = table_size * element_size;
+}
+
+static FilterXDictTable *
+_table_new(gsize initial_size)
+{
+  gint table_size_log2 = round_to_log2(initial_size);
+  gsize table_size = pow2(table_size_log2);
+
+  FilterXDictTable *table = g_malloc(_table_alloc_size(table_size));
+  _table_init_without_index(table, table_size);
 
   /* this should set all elements to -1, regardless of element size, at
    * least on computers with 2 complements representation of binary numbers
    * */
 
-  memset(&table->indices, -1, table_size * element_size);
+  memset(&table->indices, -1, table->index_size_bytes);
   return table;
 }
 
