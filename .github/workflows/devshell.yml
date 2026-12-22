@@ -17,9 +17,9 @@ jobs:
   general:
     name: General
     runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/axoflow/axosyslog-dbld-devshell:latest
-      options: --privileged --ulimit core=-1
+    defaults:
+      run:
+        shell: devshell-exec sh -e {0}
 
     strategy:
       matrix:
@@ -32,6 +32,10 @@ jobs:
         uses: actions/checkout@v6.0.2
         with:
           persist-credentials: false
+
+      - name: Start the devshell container
+        shell: bash
+        run: .github/workflows/devshell-start.sh --privileged --ulimit core=-1
 
       - name: Setup Git safedir
         run: git config --global --add safe.directory "${GITHUB_WORKSPACE}"
@@ -185,6 +189,8 @@ jobs:
         run: |
           find -name "core.*syslog-ng*" -exec \
             gdb --ex="thread apply all bt full" --ex="quit" ${SYSLOG_NG_INSTALL_DIR}/sbin/syslog-ng --core {} \;
+          # the cores are root-only, the upload below runs as the runner user
+          chmod -R a+r .
 
       - name: "Artifact: corefiles"
         uses: actions/upload-artifact@v7.0.1
@@ -203,15 +209,19 @@ jobs:
   distcheck:
     name: Distcheck
     runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/axoflow/axosyslog-dbld-devshell:latest
-      options: --security-opt seccomp=unconfined --ulimit core=-1
+    defaults:
+      run:
+        shell: devshell-exec sh -e {0}
 
     steps:
       - name: Checkout AxoSyslog source
         uses: actions/checkout@v6.0.2
         with:
           persist-credentials: false
+
+      - name: Start the devshell container
+        shell: bash
+        run: .github/workflows/devshell-start.sh --security-opt seccomp=unconfined --ulimit core=-1
 
       - name: Setup Git safedir
         run: git config --global --add safe.directory "${GITHUB_WORKSPACE}"
@@ -289,6 +299,9 @@ jobs:
           MAKE_ARGS="-j $(nproc)"
           DEFAULT_IMAGE=devshell
           gh_export CONFIGURE_OPTS MAKE_ARGS DEFAULT_IMAGE
+
+      - name: Get the devshell image
+        run: dbld/rules cache-image-devshell
 
       - name: Build the binaries (PR)
         run: |
@@ -377,14 +390,19 @@ jobs:
   style-check:
     name: Style check
     runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/axoflow/axosyslog-dbld-devshell:latest
+    defaults:
+      run:
+        shell: devshell-exec sh -e {0}
 
     steps:
       - name: Checkout AxoSyslog source
         uses: actions/checkout@v6.0.2
         with:
           persist-credentials: false
+
+      - name: Start the devshell container
+        shell: bash
+        run: .github/workflows/devshell-start.sh
 
       - name: Setup Git safedir
         run: git config --global --add safe.directory "${GITHUB_WORKSPACE}"
@@ -412,7 +430,6 @@ jobs:
         id: light-style-check
         if: always()
         working-directory: ./build
-        shell: bash
         run: |
           make light-linters || \
             (git diff > ../light-style-problems.diff ; git reset --hard HEAD && exit 1)
