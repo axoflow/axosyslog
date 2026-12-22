@@ -118,7 +118,10 @@ _search_and_pull_from_parent_scopes(FilterXScope *self, FilterXVariableHandle ha
 FilterXVariable *
 filterx_scope_lookup_variable(FilterXScope *self, FilterXVariableHandle handle, gint scope_var_idx)
 {
+#if SYSLOG_NG_ENABLE_DEBUG
+  /* the index comes from the layout the scope was allocated with */
   g_assert(scope_var_idx >= 0 && scope_var_idx < self->variables_size);
+#endif
 
   FilterXVariable *v = &self->variables[scope_var_idx];
 
