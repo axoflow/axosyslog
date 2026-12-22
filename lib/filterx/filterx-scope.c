@@ -65,19 +65,20 @@ _pull_variable_from_parent_scope(FilterXScope *self, FilterXVariablePullMode pul
 {
   *output = *parent_variable;
   self->variables_used++;
-  if (output->value)
+  switch (pull_mode)
     {
-      if (pull_mode == FX_VAR_PULL_COPY)
+    case FX_VAR_PULL_COPY:
+      if (output->value)
         output->value = filterx_object_copy(output->value);
-      else if (pull_mode == FX_VAR_PULL_MOVE)
-        {
-          /* move variable without creating refs/copies from a scope that won't be ever used */
-          parent_variable->value = NULL;
-        }
+      break;
+    case FX_VAR_PULL_MOVE:
+      /* move variable without creating refs/copies from a scope that won't be ever used */
+      parent_variable->value = NULL;
+      parent_variable->variable_type = FX_VAR_NONE;
+      break;
+    default:
+      g_assert_not_reached();
     }
-
-  if (pull_mode == FX_VAR_PULL_MOVE)
-    parent_variable->variable_type = FX_VAR_NONE;
 
   msg_trace("Filterx scope, pulling scope variable",
             evt_tag_str("variable", log_msg_get_value_name((filterx_variable_get_nv_handle(output)), NULL)));
