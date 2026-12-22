@@ -542,18 +542,6 @@ _table_free(FilterXDictTable *table, gboolean free_entries)
   g_free(table);
 }
 
-static inline FilterXDictTable *
-_table_resize_if_needed(FilterXDictTable *old_table)
-{
-  if (old_table->entries_num < old_table->entries_size)
-    return old_table;
-
-  FilterXDictTable *new_table = _table_new(old_table->size * 2);
-  _table_resize(new_table, old_table);
-  _table_free(old_table, FALSE);
-  return new_table;
-}
-
 typedef struct _FilterXDictObject
 {
   FILTERX_MUTABLE_OBJECT_HEADER
@@ -563,6 +551,26 @@ typedef struct _FilterXDictObject
   }
   FILTERX_MUTABLE_OBJECT_TAILER;
 } FilterXDictObject;
+
+static inline void
+_filterx_dict_free_table(FilterXDictObject *self, gboolean free_entries)
+{
+  _table_free(self->table, free_entries);
+}
+
+static inline void
+_filterx_dict_resize_table_if_needed(FilterXDictObject *self)
+{
+  FilterXDictTable *old_table = self->table;
+
+  if (old_table->entries_num < old_table->entries_size)
+    return;
+
+  FilterXDictTable *new_table = _table_new(old_table->size * 2);
+  _table_resize(new_table, old_table);
+  _filterx_dict_free_table(self, FALSE);
+  self->table = new_table;
+}
 
 static gboolean
 _filterx_dict_truthy(FilterXObject *s)
@@ -651,7 +659,7 @@ _filterx_dict_set_subscript(FilterXObject *s, FilterXObject *key, FilterXObject 
   if (!self->table)
     self->table = _table_new(FILTERX_DICT_MIN_SIZE);
 
-  self->table = _table_resize_if_needed(self->table);
+  _filterx_dict_resize_table_if_needed(self);
 
   /* the key is ours to keep just like the value, the same rule applies */
   FilterXObject *stored_key = filterx_object_ref_as_child(key);
@@ -906,7 +914,7 @@ _filterx_dict_free(FilterXObject *s)
   FilterXDictObject *self = (FilterXDictObject *) s;
 
   if (self->table)
-    _table_free(self->table, TRUE);
+    _filterx_dict_free_table(self, TRUE);
   filterx_object_free_method(s);
 }
 
