@@ -28,9 +28,9 @@
 
 FilterXExpr *filterx_function_aggregate_new(FilterXFunctionArgs *args, GError **error);
 
-/* for tests only: synchronously runs the timeout/replay logic for @key, as
- * if its timer had just fired. Returns FALSE if there's no pending entry
- * for @key. */
-gboolean filterx_function_aggregate_test_expire(FilterXExpr *s, FilterXObject *key);
+/* for tests only: synchronously runs the timeout/replay logic for @key at
+ * @place (see filterx_eval_get_place()), as if its timer had just fired.
+ * Returns FALSE if there's no pending entry for them. */
+gboolean filterx_function_aggregate_test_expire(FilterXExpr *s, const gchar *place, FilterXObject *key);
 
 #endif

@@ -603,7 +603,7 @@ Test(func_aggregate, test_shared_state_survives_a_simulated_reload_when_id_is_se
   FilterXEvalContext *standing_context = filterx_eval_get_context();
   filterx_eval_set_context(NULL);
   FILTERX_STRING_DECLARE_ON_STACK(fx_key, "reloadkey", -1);
-  cr_assert(filterx_function_aggregate_test_expire(agg2, fx_key));
+  cr_assert(filterx_function_aggregate_test_expire(agg2, "source(s)>log", fx_key));
   FILTERX_STRING_CLEAR_FROM_STACK(fx_key);
   filterx_eval_set_context(standing_context);
 
@@ -675,6 +675,62 @@ Test(func_aggregate, test_shared_state_does_not_survive_a_simulated_reload_witho
   configuration->persist = NULL;
 }
 
+static void
+_assert_count_at_place(FilterXExpr *agg, FilterXEvalCall *call, gint64 expected_count)
+{
+  filterx_eval_get_context()->call = call;
+  FilterXObject *result = filterx_expr_eval(agg);
+  filterx_eval_get_context()->call = NULL;
+
+  cr_assert_not_null(result);
+  FilterXObject *values = _result_values(result);
+  cr_assert_eq(_extract_int_field(values, "count"), expected_count);
+  filterx_object_unref(values);
+  filterx_object_unref(result);
+}
+
+/* an aggregate() in a body is evaluated at several places: the same key is
+ * a separate group at each of them */
+Test(func_aggregate, test_groups_are_separate_at_each_place)
+{
+  /* without a continuation: no timer or snapshot is involved */
+  FilterXExpr *agg = _new_aggregate("placekey", 1, 60);
+  FilterXEvalContext *ctx = filterx_eval_get_context();
+  ctx->suspendable_expr = agg;
+  cr_assert(filterx_expr_init(agg, configuration));
+  ctx->suspendable_expr = NULL;
+
+  LogPipe *pipe1 = _new_owner_pipe();
+  pipe1->expr_path = g_strdup("source(s1)>filterx");
+  LogPipe *pipe2 = _new_owner_pipe();
+  pipe2->expr_path = g_strdup("source(s2)>filterx");
+
+  FilterXEvalCall first_call = { .body_name = "body", .index = 0 };
+  FilterXEvalCall second_call = { .body_name = "body", .index = 1 };
+  FilterXEvalCall nested_in_first = { .body_name = "nested", .index = 0, .outer = &first_call };
+  FilterXEvalCall nested_in_second = { .body_name = "nested", .index = 0, .outer = &second_call };
+  FilterXEvalCall *calls[] = { NULL, &first_call, &second_call, &nested_in_first, &nested_in_second };
+
+  for (gint64 count = 1; count <= 2; count++)
+    {
+      for (gsize i = 0; i < G_N_ELEMENTS(calls); i++)
+        {
+          _evaluate_in_pipe(pipe1);
+          _assert_count_at_place(agg, calls[i], count);
+          _evaluate_in_pipe(pipe2);
+          _assert_count_at_place(agg, calls[i], count);
+        }
+    }
+
+  ctx->pipe = NULL;
+  filterx_expr_deinit(agg, configuration);
+  filterx_expr_unref(agg);
+  log_pipe_deinit(pipe1);
+  log_pipe_deinit(pipe2);
+  log_pipe_unref(pipe1);
+  log_pipe_unref(pipe2);
+}
+
 /* "average" is the only aggregator that allocates its own per-(entry,
  * field) aux state (see FieldAverageState in func-aggregate.c); make sure
  * deinit()'s draining path frees it along with everything else, instead of
@@ -730,12 +786,12 @@ Test(func_aggregate, test_expiring_an_already_closed_entry_is_a_no_op)
   filterx_eval_set_context(NULL);
 
   FILTERX_STRING_DECLARE_ON_STACK(fx_key, "mykey", -1);
-  cr_assert(filterx_function_aggregate_test_expire(agg, fx_key));
+  cr_assert(filterx_function_aggregate_test_expire(agg, "", fx_key));
   cr_assert_eq(sink->captured_messages->len, 1);
 
   /* the group is closed: expiring the same key again is a no-op, not a
    * second replay */
-  cr_assert_not(filterx_function_aggregate_test_expire(agg, fx_key));
+  cr_assert_not(filterx_function_aggregate_test_expire(agg, "", fx_key));
   cr_assert_eq(sink->captured_messages->len, 1);
   FILTERX_STRING_CLEAR_FROM_STACK(fx_key);
 
@@ -810,7 +866,7 @@ Test(func_aggregate, test_message_arriving_during_replay_opens_a_new_window)
   filterx_eval_set_context(NULL);
 
   FILTERX_STRING_DECLARE_ON_STACK(fx_key, "replaykey", -1);
-  cr_assert(filterx_function_aggregate_test_expire(agg, fx_key));
+  cr_assert(filterx_function_aggregate_test_expire(agg, "", fx_key));
   FILTERX_STRING_CLEAR_FROM_STACK(fx_key);
 
   filterx_eval_set_context(standing_context);
@@ -862,7 +918,7 @@ Test(func_aggregate, test_replay_does_not_reevaluate_arguments)
   filterx_eval_set_context(NULL);
 
   FILTERX_STRING_DECLARE_ON_STACK(fx_key, "countkey", -1);
-  cr_assert(filterx_function_aggregate_test_expire(agg, fx_key));
+  cr_assert(filterx_function_aggregate_test_expire(agg, "", fx_key));
   FILTERX_STRING_CLEAR_FROM_STACK(fx_key);
 
   filterx_eval_set_context(standing_context);
@@ -917,7 +973,7 @@ Test(func_aggregate, test_floating_variable_survives_timeout_replay)
   filterx_eval_set_context(NULL);
 
   FILTERX_STRING_DECLARE_ON_STACK(fx_key, "floatkey", -1);
-  cr_assert(filterx_function_aggregate_test_expire(agg, fx_key));
+  cr_assert(filterx_function_aggregate_test_expire(agg, "", fx_key));
   FILTERX_STRING_CLEAR_FROM_STACK(fx_key);
 
   filterx_eval_set_context(standing_context);
@@ -965,7 +1021,7 @@ Test(func_aggregate, test_close_on_first_message_returns_value_without_arming_ti
   filterx_eval_set_context(NULL);
 
   FILTERX_STRING_DECLARE_ON_STACK(fx_key, "closekey1", -1);
-  cr_assert_not(filterx_function_aggregate_test_expire(agg, fx_key));
+  cr_assert_not(filterx_function_aggregate_test_expire(agg, "", fx_key));
   FILTERX_STRING_CLEAR_FROM_STACK(fx_key);
 
   filterx_eval_set_context(standing_context);
@@ -1021,7 +1077,7 @@ Test(func_aggregate, test_merge_failure_discards_the_whole_context)
   filterx_eval_set_context(NULL);
 
   FILTERX_STRING_DECLARE_ON_STACK(fx_key, "failkey", -1);
-  cr_assert_not(filterx_function_aggregate_test_expire(agg, fx_key));
+  cr_assert_not(filterx_function_aggregate_test_expire(agg, "", fx_key));
   FILTERX_STRING_CLEAR_FROM_STACK(fx_key);
   cr_assert_eq(sink->captured_messages->len, 0);
 

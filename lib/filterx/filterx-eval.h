@@ -295,6 +295,19 @@ filterx_eval_take_resume_value(void)
   return value;
 }
 
+/*
+ * The place @context is evaluated at: the expression path of its pipe, and
+ * the sites of the calls that lead from the block of the pipe to the
+ * current one.  An expression in a body (or in a block with clones) is
+ * evaluated at several places, each has its own name, which stays the same
+ * after a reload as long as the pipe and the calls are found there again
+ * (see log_filterx_pipe_resume_and_forward()).
+ *
+ * The result is borrowed: valid during the evaluation of the current
+ * message, and until the current call returns.
+ */
+const gchar *filterx_eval_get_place(FilterXEvalContext *context);
+
 void filterx_eval_update_error_location_from_expr(FilterXExpr *expr);
 void filterx_eval_push_error(const gchar *message, FilterXObject *object);
 void filterx_eval_push_falsy_error(const gchar *message, FilterXObject *object);

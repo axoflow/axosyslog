@@ -874,8 +874,9 @@ def test_timeout_replays_in_the_log_path_of_a_referenced_body(config, port_alloc
     )
     syslog_ng.start(config)
 
+    # the same key: each place has a group of its own
     send_messages(source_1, [{"key": "host-a", "cnt": 7}])
-    send_messages(source_2, [{"key": "host-b", "cnt": 3}])
+    send_messages(source_2, [{"key": "host-a", "cnt": 3}])
 
     assert read_results(destination_1, 2) == [
         {"status": "absorbed", "values": {"cnt": 7}},
@@ -894,8 +895,9 @@ def test_timeout_of_a_body_both_referenced_and_called_replays_in_both(config, po
     )
     syslog_ng.start(config)
 
+    # the same key: each place has a group of its own
     send_messages(source_1, [{"key": "host-a", "cnt": 7}])
-    send_messages(source_2, [{"key": "host-b", "cnt": 3}])
+    send_messages(source_2, [{"key": "host-a", "cnt": 3}])
 
     assert read_results(destination_1, 2) == [
         {"status": "absorbed", "values": {"cnt": 7}},
@@ -905,6 +907,86 @@ def test_timeout_of_a_body_both_referenced_and_called_replays_in_both(config, po
         {"status": "absorbed", "values": {"cnt": 3}},
         {"status": "timeout", "values": {"cnt": 3}},
     ]
+
+
+def create_places_config(config, network_source_1, network_source_2):
+    """the same aggregate() at three places: referenced from the first log
+    path, and called at two sites of the second one"""
+    file_destination = config.create_file_destination(file_name="output.log", template="'$MSG\n'")
+
+    config.set_raw_config(f"""
+@version: {config.get_version()}
+
+filterx "aggregate_in_body" {{
+    input = parse_json($MSG);
+    (status, values) = aggregate(key=(input["key"]), values={{"cnt": input["cnt"]}}, id="places", timeout=5);
+    $MSG = json();
+    $MSG.status = status;
+    $MSG.values = values;
+}};
+
+destination d_file {{ {render_statement(file_destination)}; }};
+
+log {{
+    source {{ {render_statement(network_source_1)}; }};
+    filterx("aggregate_in_body");
+    filterx {{ $MSG.place = "referenced"; }};
+    destination(d_file);
+}};
+
+log {{
+    source {{ {render_statement(network_source_2)}; }};
+    filterx {{
+        if ($MSG =~ "first-site") {{
+            aggregate_in_body();
+            $MSG.place = "first";
+        }} else {{
+            aggregate_in_body();
+            $MSG.place = "second";
+        }};
+    }};
+    destination(d_file);
+}};
+""")
+    return file_destination
+
+
+@pytest.mark.timing
+def test_groups_of_a_body_are_separate_at_each_place_and_stay_so_after_a_reload(config, port_allocator, syslog_ng):
+    source_1 = config.create_network_source(port=port_allocator(), flags="no-parse")
+    source_2 = config.create_network_source(port=port_allocator(), flags="no-parse")
+
+    def send_to_each_place():
+        send_messages(source_1, [{"key": "host-a", "cnt": 1}])
+        send_messages(
+            source_2, [
+                {"key": "host-a", "cnt": 10, "site": "first-site"},
+                {"key": "host-a", "cnt": 100, "site": "other"},
+            ],
+        )
+
+    def by_place(results):
+        return {result["place"]: (result["status"], result["values"]["cnt"]) for result in results}
+
+    file_destination = create_places_config(config, source_1, source_2)
+    syslog_ng.start(config)
+
+    send_to_each_place()
+    assert by_place(read_results(file_destination, 3)) == {
+        "referenced": ("absorbed", 1), "first": ("absorbed", 10), "second": ("absorbed", 100),
+    }
+
+    file_destination = create_places_config(config, source_1, source_2)
+    syslog_ng.reload(config)
+
+    send_to_each_place()
+    results = read_results(file_destination, 9)[3:]
+    assert by_place(results[:3]) == {
+        "referenced": ("absorbed", 2), "first": ("absorbed", 20), "second": ("absorbed", 200),
+    }
+    assert by_place(results[3:]) == {
+        "referenced": ("timeout", 2), "first": ("timeout", 20), "second": ("timeout", 200),
+    }
 
 
 def create_call_reload_config(

@@ -18,3 +18,7 @@ next message for the same key starts a fresh group.
 `aggregate()` can only be used as a statement, as the right hand side of an `=` assignment, or as the condition of an
 `if`. The same goes for a call to a named FilterX body that uses `aggregate()`. Anywhere else (e.g. as an operand or a
 function argument) it is a configuration error: assign the result to a variable first.
+
+A named FilterX body with `aggregate()` can be used at several places (referenced from log paths or called from other
+FilterX blocks). Each place has its own groups, even for the same `key`, and a timeout continues at the place where the
+messages of the group were received.
