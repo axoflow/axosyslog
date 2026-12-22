@@ -43,22 +43,6 @@ _get_variable_in_use(FilterXScope *self, FilterXVariableHandle handle)
   return &self->variables[idx];
 }
 
-static inline gboolean
-_validate_variable(FilterXScope *self, FilterXVariable *variable)
-{
-  if (filterx_variable_is_declared(variable))
-    return TRUE;
-
-  if (filterx_variable_is_floating(variable) &&
-      !filterx_variable_is_same_generation(variable, self->generation))
-    return FALSE;
-
-  if (filterx_variable_is_message_tied(variable) &&
-      !filterx_variable_is_same_generation(variable, self->msg->generation))
-    return FALSE;
-  return TRUE;
-}
-
 static FilterXVariable *
 _pull_variable_from_parent_scope(FilterXScope *self, FilterXVariablePullMode pull_mode,
                                  FilterXVariable *parent_variable, FilterXVariable *output)
@@ -85,8 +69,9 @@ _pull_variable_from_parent_scope(FilterXScope *self, FilterXVariablePullMode pul
   return output;
 }
 
-static inline FilterXVariable *
-_search_and_pull_from_parent_scopes(FilterXScope *self, FilterXVariableHandle handle, FilterXVariable *output)
+/* fill the empty slot @output of @self from the nearest parent scope that has the variable of @handle */
+FilterXVariable *
+filterx_scope_pull_variable_from_parents(FilterXScope *self, FilterXVariableHandle handle, FilterXVariable *output)
 {
   gboolean crossed_fork_point = FALSE;
 
@@ -99,7 +84,7 @@ _search_and_pull_from_parent_scopes(FilterXScope *self, FilterXVariableHandle ha
       if (v)
         {
           /* NOTE: we validate against @self */
-          if (_validate_variable(self, v))
+          if (filterx_scope_validate_variable(self, v))
             {
               FilterXVariablePullMode pull_mode = crossed_fork_point ? FX_VAR_PULL_COPY : FX_VAR_PULL_MOVE;
               return _pull_variable_from_parent_scope(self, pull_mode, v, output);
@@ -111,25 +96,6 @@ _search_and_pull_from_parent_scopes(FilterXScope *self, FilterXVariableHandle ha
           return NULL;
         }
     }
-
-  return NULL;
-}
-
-FilterXVariable *
-filterx_scope_lookup_variable(FilterXScope *self, FilterXVariableHandle handle, gint scope_var_idx)
-{
-#if SYSLOG_NG_ENABLE_DEBUG
-  /* the index comes from the layout the scope was allocated with */
-  g_assert(scope_var_idx >= 0 && scope_var_idx < self->variables_size);
-#endif
-
-  FilterXVariable *v = &self->variables[scope_var_idx];
-
-  if (G_UNLIKELY(!v->variable_type))
-    return _search_and_pull_from_parent_scopes(self, handle, v);
-
-  if (_validate_variable(self, v))
-    return v;
 
   return NULL;
 }
@@ -184,7 +150,7 @@ filterx_scope_foreach_variable_readonly(FilterXScope *self, FilterXScopeForeachF
             continue;
 
           /* NOTE: we validate against @self */
-          if (!_validate_variable(self, variable))
+          if (!filterx_scope_validate_variable(self, variable))
             continue;
 
           if (g_hash_table_contains(already_found, GSIZE_TO_POINTER(variable->handle)))
@@ -418,7 +384,7 @@ filterx_scope_free(FilterXScope *self)
 
 /* Is the slot of @handle in use in a scope between @self and @scope, an
  * ancestor of @self?  The nearest scope where it is wins, like in a live
- * lookup (_search_and_pull_from_parent_scopes()), even if the variable
+ * lookup (filterx_scope_pull_variable_from_parents()), even if the variable
  * there is unset, stale or left out of the snapshot. */
 static gboolean
 _is_hidden_by_a_nearer_scope(FilterXScope *self, FilterXScope *scope, FilterXVariableHandle handle)
@@ -441,7 +407,7 @@ _variable_needs_dup(FilterXScope *self, FilterXVariable *variable)
   if (!variable->variable_type)
     return FALSE;
   /* NOTE: we validate against @self */
-  if (!_validate_variable(self, variable))
+  if (!filterx_scope_validate_variable(self, variable))
     return FALSE;
   if (filterx_variable_is_message_tied(variable))
     {
