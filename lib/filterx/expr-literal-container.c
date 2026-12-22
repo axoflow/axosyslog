@@ -129,6 +129,17 @@ _literal_container_eval_expr(FilterXExpr *expr, gboolean early_eval, gboolean su
     return filterx_expr_eval(expr);
 }
 
+static void
+_literal_container_unset_anchors(FilterXLiteralContainer *self)
+{
+  gsize len = filterx_pointer_list_get_length(&self->elements);
+  for (gsize i = 0; i < len; i++)
+    {
+      FilterXLiteralElement *elem = (FilterXLiteralElement *) filterx_pointer_list_index(&self->elements, i);
+      _literal_element_unset_anchor(elem);
+    }
+}
+
 static FilterXExpr *
 _literal_container_optimize(FilterXExpr *s)
 {
@@ -153,7 +164,11 @@ _literal_container_optimize(FilterXExpr *s)
       return NULL;
     }
   if (literal)
-    return filterx_literal_new(container);
+    {
+      /* self may have other references that still evaluate it, without a sparse_container */
+      _literal_container_unset_anchors(self);
+      return filterx_literal_new(container);
+    }
   else
     {
       self->sparse_container = container;
@@ -455,13 +470,7 @@ _literal_dict_eval_early(FilterXLiteralContainer *self)
 
   return dict_ref;
 error:
-
-  for (gsize i = 0; i < len; i++)
-    {
-      FilterXLiteralElement *elem = (FilterXLiteralElement *) filterx_pointer_list_index(&self->elements, i);
-      _literal_element_unset_anchor(elem);
-    }
-
+  _literal_container_unset_anchors(self);
   filterx_object_unref(dict_ref);
   return NULL;
 }
