@@ -69,12 +69,14 @@ FilterXIRValue fx_jit_emit_expr_eval(FilterXJIT *jit, FilterXExpr *expr);
 FilterXIRValue fx_jit_emit_expr_eval_typed(FilterXJIT *jit, FilterXExpr *expr);
 FilterXIRValue fx_jit_emit_expr_make_typed_object(FilterXJIT *jit, FilterXExpr *expr, FilterXIRValue obj);
 FilterXIRValue fx_jit_emit_expr_propagate_to_error_if_null(FilterXJIT *jit, FilterXExpr *expr, FilterXIRValue result);
+void fx_jit_emit_exit_if(FilterXJIT *jit, FilterXIRValue condition, FilterXIRSequence exit_seq);
 
 FilterXIRValue fx_jit_emit_object_ref(FilterXJIT *jit, FilterXIRValue obj);
 void fx_jit_emit_object_unref(FilterXJIT *jit, FilterXIRValue obj);
 FilterXIRValue fx_jit_emit_object_cow_fork2(FilterXJIT *jit, FilterXIRValue obj);
 FilterXIRValue fx_jit_emit_object_truthy(FilterXJIT *jit, FilterXIRValue obj);
 FilterXIRValue fx_jit_emit_boolean_new(FilterXJIT *jit, gboolean value);
+FilterXIRValue fx_jit_emit_boolean_from_truthy(FilterXJIT *jit, FilterXIRValue truthy);
 
 FilterXIRValue fx_jit_emit_const_ptr(FilterXJIT *jit, gconstpointer p);
 

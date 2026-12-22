@@ -352,6 +352,7 @@ filterx_free_object(FilterXObject *object)
 static inline FilterXObject *filterx_object_dup(FilterXObject *self);
 
 void _filterx_object_assert_object_is_not_shared(FilterXObject *self);
+void _filterx_object_dispose(FilterXObject *self);
 
 static inline void
 filterx_object_check_early_allocation(FilterXObject *self)
@@ -432,10 +433,7 @@ filterx_object_vunref(FilterXObject *self)
   g_assert(r > 0);
 
   if (--self->ref_cnt == 0)
-    {
-      self->type->free_fn(self);
-      filterx_free_object(self);
-    }
+    _filterx_object_dispose(self);
 }
 
 static inline void
@@ -444,6 +442,12 @@ filterx_object_unref(FilterXObject *self)
   if (!self)
     return;
   filterx_object_vunref(self);
+}
+
+static inline gboolean
+filterx_object_is_marshalled(FilterXObject *self)
+{
+  return !!self->type->unmarshal;
 }
 
 static inline FilterXObject *

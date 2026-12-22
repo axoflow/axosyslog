@@ -25,6 +25,7 @@
 #include "filterx/jit/bc-loader.h"
 #include "filterx/jit/ffi.h"
 #include "filterx/filterx-scope-var-layout.h"
+#include "filterx/filterx-eval.h"
 #include "messages.h"
 
 #if SYSLOG_NG_ENABLE_JIT
@@ -271,6 +272,9 @@ filterx_jit_ir_add_new_block(FilterXJIT *self, const gchar *block_name, FilterXS
   FilterXIRSequence entry = filterx_jit_ir_add_new_sequence_to_block(self, "entry", self->current_ir_block);
   filterx_jit_ir_set_insert_point_to_sequence_tail(self, entry);
 
+  self->current_scope = filterx_jit_ir_load_member(self, self->current_eval_context,
+                                                   G_STRUCT_OFFSET(FilterXEvalContext, scope),
+                                                   self->ffi.ptr_ty, "scope");
   _init_variables(self, layout);
 }
 
@@ -308,6 +312,47 @@ filterx_jit_ir_get_eval_context(FilterXJIT *self)
   return self->current_eval_context;
 }
 
+FilterXIRValue
+filterx_jit_ir_get_scope(FilterXJIT *self)
+{
+  g_assert(!self->mod_finalized);
+  g_assert(self->current_scope);
+  return self->current_scope;
+}
+
+FilterXIRValue
+filterx_jit_ir_load_member(FilterXJIT *self, FilterXIRValue object, gsize offset, FilterXIRType type,
+                           const gchar *name)
+{
+  g_assert(!self->mod_finalized);
+
+  LLVMValueRef member_offset = LLVMConstInt(self->ffi.i64_ty, offset, FALSE);
+  LLVMValueRef member = LLVMBuildInBoundsGEP2(self->ir, LLVMInt8TypeInContext(self->ctx), object,
+                                              &member_offset, 1, "");
+  return LLVMBuildLoad2(self->ir, type, member, name);
+}
+
+FilterXIRValue
+filterx_jit_ir_expect(FilterXJIT *self, FilterXIRValue value, FilterXIRValue expected)
+{
+  g_assert(!self->mod_finalized);
+
+  const gchar *name = "llvm.expect";
+  unsigned intrinsic = LLVMLookupIntrinsicID(name, strlen(name));
+  LLVMTypeRef value_ty = LLVMTypeOf(value);
+  LLVMValueRef fn = LLVMGetIntrinsicDeclaration(self->mod, intrinsic, &value_ty, 1);
+  LLVMTypeRef fn_ty = LLVMIntrinsicGetType(self->ctx, intrinsic, &value_ty, 1);
+  LLVMValueRef args[] = { value, expected };
+
+  return LLVMBuildCall2(self->ir, fn_ty, fn, args, G_N_ELEMENTS(args), "");
+}
+
+FilterXIRValue
+filterx_jit_ir_unlikely(FilterXJIT *self, FilterXIRValue condition)
+{
+  return filterx_jit_ir_expect(self, condition, LLVMConstInt(LLVMTypeOf(condition), FALSE, FALSE));
+}
+
 void
 filterx_jit_ir_finish_current_block(FilterXJIT *self, FilterXIRValue result)
 {
@@ -326,6 +371,7 @@ filterx_jit_ir_finish_current_block(FilterXJIT *self, FilterXIRValue result)
 
   self->current_ir_block = NULL;
   self->current_eval_context = NULL;
+  self->current_scope = NULL;
   self->current_debug_info_block = NULL;
   LLVMSetCurrentDebugLocation2(self->ir, NULL);
 }
@@ -757,7 +803,7 @@ filterx_jit_global_init(void)
 
   /* For debugging: -time-passes -pass-remarks=inline -pass-remarks-missed=inline -pass-remarks-analysis=inline */
   const gchar *extra_args = g_getenv("SYSLOG_NG_FILTERX_JIT_LLVM_ARGS");
-  gchar *cmdline = g_strconcat("syslog-ng -inline-threshold=512 ", extra_args, NULL);
+  gchar *cmdline = g_strconcat("syslog-ng -inline-threshold=100 ", extra_args, NULL);
 
 
   GError *error = NULL;
@@ -815,6 +861,27 @@ FilterXIRValue filterx_jit_ir_get_current_block(FilterXJIT *self)
 }
 
 FilterXIRValue filterx_jit_ir_get_eval_context(FilterXJIT *self)
+{
+  g_assert_not_reached();
+}
+
+FilterXIRValue filterx_jit_ir_get_scope(FilterXJIT *self)
+{
+  g_assert_not_reached();
+}
+
+FilterXIRValue filterx_jit_ir_load_member(FilterXJIT *self, FilterXIRValue object, gsize offset, FilterXIRType type,
+                                          const gchar *name)
+{
+  g_assert_not_reached();
+}
+
+FilterXIRValue filterx_jit_ir_expect(FilterXJIT *self, FilterXIRValue value, FilterXIRValue expected)
+{
+  g_assert_not_reached();
+}
+
+FilterXIRValue filterx_jit_ir_unlikely(FilterXJIT *self, FilterXIRValue condition)
 {
   g_assert_not_reached();
 }

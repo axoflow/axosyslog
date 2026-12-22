@@ -30,17 +30,27 @@ typedef struct _FilterXScopeVariableLayout
 {
   FilterXVariableHandle *handles;
   guint32 num_variables;
+  guint64 handle_bloom_filter;
 } FilterXScopeVariableLayout;
 
 FilterXScopeVariableLayout *filterx_scope_variable_layout_new(FilterXExpr *root);
 FilterXScopeVariableLayout *filterx_scope_variable_layout_new_from_handles(FilterXVariableHandle *handles, gsize size);
 void filterx_scope_variable_layout_free(FilterXScopeVariableLayout *self);
 
+static inline guint64
+filterx_scope_variable_layout_bloom_bit(FilterXVariableHandle handle)
+{
+  return G_GUINT64_CONSTANT(1) << (handle % 64);
+}
+
 /* the index of @handle in @self, -1 if it has none; inline, as the scope
  * looks a variable up in the layout of every ancestor it walks */
 static inline gint
 filterx_scope_variable_layout_get_index(FilterXScopeVariableLayout *self, FilterXVariableHandle handle)
 {
+  if (!(self->handle_bloom_filter & filterx_scope_variable_layout_bloom_bit(handle)))
+    return -1;
+
   gint l = 0, h = (gint) self->num_variables - 1;
 
   while (l <= h)

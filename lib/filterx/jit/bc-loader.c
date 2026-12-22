@@ -52,19 +52,7 @@ _mark_symbol_available_externally(LLVMValueRef symbol)
 }
 
 static void
-_mark_function_inline(LLVMContextRef ctx, LLVMValueRef fn)
-{
-  if (LLVMIsDeclaration(fn))
-    return;
-
-  const gchar *inline_str = "inlinehint";
-  guint inline_kind = LLVMGetEnumAttributeKindForName(inline_str, strlen(inline_str));
-  LLVMAttributeRef inline_attr = LLVMCreateEnumAttribute(ctx, inline_kind, 0);
-  LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, inline_attr);
-}
-
-static void
-_modify_symbols(LLVMContextRef ctx, LLVMModuleRef mod)
+_modify_symbols(LLVMModuleRef mod)
 {
   for (LLVMValueRef fn = LLVMGetFirstFunction(mod); fn; fn = LLVMGetNextFunction(fn))
     {
@@ -72,7 +60,6 @@ _modify_symbols(LLVMContextRef ctx, LLVMModuleRef mod)
       if (g_strcmp0(name, "fx_jit_attribute_template") == 0)
         continue;
 
-      _mark_function_inline(ctx, fn);
       _mark_symbol_available_externally(fn);
     }
 
@@ -106,7 +93,7 @@ filterx_jit_load_libfilterx_bitcode(LLVMContextRef ctx, GError **error)
       return NULL;
     }
 
-  _modify_symbols(ctx, mod);
+  _modify_symbols(mod);
   return mod;
 }
 

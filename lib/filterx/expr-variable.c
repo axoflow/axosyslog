@@ -55,6 +55,22 @@ _eval_macro(FilterXVariableExpr *self, FilterXEvalContext *context)
   return filterx_unmarshal_repr(value, value_len, t);
 }
 
+static inline FilterXObject *
+_borrow_value_or_push_error(FilterXVariableExpr *self, FilterXVariable *variable)
+{
+  if (!variable)
+    {
+      filterx_eval_push_error("No such variable", self->variable_name);
+      return NULL;
+    }
+
+  FilterXObject *value = filterx_variable_borrow_value(variable);
+  if (!value)
+    filterx_eval_push_error("Variable is unset", self->variable_name);
+
+  return value;
+}
+
 static FilterXObject *
 _borrow_variable_value(FilterXVariableExpr *self, FilterXEvalContext *context)
 {
@@ -67,17 +83,7 @@ _borrow_variable_value(FilterXVariableExpr *self, FilterXEvalContext *context)
                                                  self->scope_var_idx);
     }
 
-  if (!variable)
-    {
-      filterx_eval_push_error("No such variable", self->variable_name);
-      return NULL;
-    }
-
-  FilterXObject *value = filterx_variable_borrow_value(variable);
-  if (!value)
-    filterx_eval_push_error("Variable is unset", self->variable_name);
-
-  return value;
+  return _borrow_value_or_push_error(self, variable);
 }
 
 static FilterXObject *
@@ -243,17 +249,46 @@ fx_jit_eval_variable(FilterXExpr *s)
 
 __attribute__((used))
 FilterXObject *
-fx_jit_borrow_variable_value(FilterXEvalContext *context, FilterXExpr *s)
+fx_jit_borrow_variable_value(FilterXScope *scope, FilterXVariableType variable_type, FilterXVariableHandle handle,
+                             gint scope_var_idx, FilterXExpr *s)
 {
-  return _borrow_variable_value((FilterXVariableExpr *) s, context);
+  FilterXVariable *variable = filterx_scope_lookup_variable(scope, handle, scope_var_idx);
+
+  if (!variable && variable_type == FX_VAR_MESSAGE_TIED)
+    variable = filterx_scope_register_variable(scope, variable_type, handle, scope_var_idx);
+
+  return _borrow_value_or_push_error((FilterXVariableExpr *) s, variable);
 }
 
 __attribute__((used))
 FilterXObject *
-fx_jit_assign_variable_in_scope(FilterXEvalContext *context, FilterXExpr *s, FilterXObject *new_value)
+fx_jit_assign_variable(FilterXScope *scope, FilterXVariableType variable_type, FilterXVariableHandle handle,
+                       gint scope_var_idx, FilterXObject *new_value)
 {
-  _assign_variable_in_scope((FilterXVariableExpr *) s, context, &new_value);
+  FilterXVariable *variable = filterx_scope_lookup_variable(scope, handle, scope_var_idx);
+
+  if (!variable)
+    variable = filterx_scope_register_variable(scope, variable_type, handle, scope_var_idx);
+
+  filterx_scope_set_variable(scope, variable, &new_value, TRUE);
   return new_value;
+}
+
+static FilterXIRValue
+_emit_scope_variable_call(FilterXVariableExpr *self, FilterXJIT *jit, const gchar *name, FilterXIRValue operand)
+{
+  FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
+  FilterXIRValue args[] =
+  {
+    filterx_jit_ir_get_scope(jit),
+    LLVMConstInt(ffi->i32_ty, self->variable_type, FALSE),
+    LLVMConstInt(ffi->i32_ty, self->handle, FALSE),
+    LLVMConstInt(ffi->i32_ty, self->scope_var_idx, FALSE),
+    operand,
+  };
+  FilterXIRType param_tys[] = { ffi->ptr_ty, ffi->i32_ty, ffi->i32_ty, ffi->i32_ty, ffi->ptr_ty };
+
+  return fx_jit_emit_extern_call(jit, name, ffi->ptr_ty, param_tys, args, G_N_ELEMENTS(args));
 }
 
 static FilterXIRValue
@@ -285,10 +320,8 @@ _variable_compile(FilterXExpr *s, FilterXJIT *jit)
 
   filterx_jit_ir_add_sequence_to_block(jit, fill, block);
   filterx_jit_ir_set_insert_point_to_sequence_tail(jit, fill);
-  FilterXIRValue args[] = { filterx_jit_ir_get_eval_context(jit), fx_jit_emit_const_ptr(jit, self) };
-  FilterXIRType param_tys[] = { ffi->ptr_ty, ffi->ptr_ty };
-  FilterXIRValue filled = fx_jit_emit_extern_call(jit, "fx_jit_borrow_variable_value",
-                                                  ffi->ptr_ty, param_tys, args, 2);
+  FilterXIRValue filled = _emit_scope_variable_call(self, jit, "fx_jit_borrow_variable_value",
+                                                    fx_jit_emit_const_ptr(jit, self));
   LLVMBuildStore(ir, filled, local);
   LLVMBuildBr(ir, merge);
 
@@ -306,19 +339,10 @@ static FilterXIRValue
 _variable_compile_assign(FilterXExpr *s, FilterXJIT *jit, FilterXIRValue new_value)
 {
   FilterXVariableExpr *self = (FilterXVariableExpr *) s;
-  FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
   FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
   FilterXIRValue local = filterx_jit_ir_get_variable(jit, self->scope_var_idx);
 
-  FilterXIRValue args[] =
-  {
-    filterx_jit_ir_get_eval_context(jit),
-    fx_jit_emit_const_ptr(jit, self),
-    new_value,
-  };
-  FilterXIRType param_tys[] = { ffi->ptr_ty, ffi->ptr_ty, ffi->ptr_ty };
-  FilterXIRValue stored = fx_jit_emit_extern_call(jit, "fx_jit_assign_variable_in_scope",
-                                                  ffi->ptr_ty, param_tys, args, 3);
+  FilterXIRValue stored = _emit_scope_variable_call(self, jit, "fx_jit_assign_variable", new_value);
 
   LLVMBuildStore(ir, stored, local);
   return stored;
