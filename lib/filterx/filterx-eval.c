@@ -107,6 +107,23 @@ _update_error_location_from_expr(FilterXError *error, FilterXExpr *expr)
 
 }
 
+const gchar *
+filterx_eval_get_place(FilterXEvalContext *context)
+{
+  const gchar *expr_path = context->pipe && context->pipe->expr_path ? context->pipe->expr_path : "";
+
+  if (!context->call)
+    return expr_path;
+
+  /* the innermost call first, a body name is an identifier: this is
+   * unambiguous whatever the names in the expression path contain */
+  GString *place = scratch_buffers_alloc();
+  for (FilterXEvalCall *call = context->call; call; call = call->outer)
+    g_string_append_printf(place, "%s()#%u<", call->body_name, call->index);
+  g_string_append(place, expr_path);
+  return place->str;
+}
+
 void
 filterx_eval_update_error_location_from_expr(FilterXExpr *expr)
 {

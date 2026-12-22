@@ -466,16 +466,35 @@ _wrap_result(const gchar *status, FilterXObject *values)
   return result;
 }
 
-static guint
-_tuple_key_hash(gconstpointer p)
+/*
+ * AggregateKey: identifies a group
+ *
+ * An aggregate() in a named body is shared by every log path and call that
+ * uses the body, but the groups are not: a group belongs to the place its
+ * messages are evaluated at (see filterx_eval_get_place()), as that is
+ * where its timeout continues.
+ */
+typedef struct _AggregateKey
 {
-  return filterx_object_hash((FilterXObject *) p);
+  gchar *place;
+  FilterXObject *tuple_key;
+} AggregateKey;
+
+static guint
+_aggregate_key_hash(gconstpointer p)
+{
+  const AggregateKey *key = (const AggregateKey *) p;
+
+  return g_str_hash(key->place) * 31 + filterx_object_hash(key->tuple_key);
 }
 
 static gboolean
-_tuple_key_equal(gconstpointer a, gconstpointer b)
+_aggregate_key_equal(gconstpointer pa, gconstpointer pb)
 {
-  return filterx_object_equal((FilterXObject *) a, (FilterXObject *) b);
+  const AggregateKey *a = (const AggregateKey *) pa;
+  const AggregateKey *b = (const AggregateKey *) pb;
+
+  return strcmp(a->place, b->place) == 0 && filterx_object_equal(a->tuple_key, b->tuple_key);
 }
 
 /*
@@ -487,7 +506,7 @@ typedef struct _AggregateSharedState
 {
   GAtomicCounter ref_cnt;
   GMutex lock;
-  GHashTable *entries;            /* tuple_key (ref) -> AggregateEntry* (ref) */
+  GHashTable *entries;            /* AggregateKey* (that of the entry) -> AggregateEntry* (ref) */
   FilterXEvalContinuation continuation;
   /* the environment of the configuration the continuation belongs to, for
    * the snapshots of the entries (borrowed, set along with continuation) */
@@ -500,17 +519,17 @@ typedef struct _AggregateSharedState
 } AggregateSharedState;
 
 /*
- * AggregateEntry: per-key state
+ * AggregateEntry: per-group state
  *
- * Created the first time a key is seen.  Accessed potentially from multiple
- * threads (e.g.  multiple aggregate invocations, as well as the timer on
- * the main thread).
+ * Created the first time a key is seen at a place.  Accessed potentially
+ * from multiple threads (e.g.  multiple aggregate invocations, as well as
+ * the timer on the main thread).
  */
 typedef struct _AggregateEntry
 {
   GAtomicCounter ref_cnt;
   AggregateSharedState *shared;
-  FilterXObject *tuple_key;
+  AggregateKey key;
   FilterXObject *values;
   /* per-field aux state (e.g. running sum/count for "average"), indexed
    * 1:1 with the aggregate() call site's field_aggregators; NULL iff that
@@ -569,8 +588,7 @@ _shared_state_new(void)
   g_atomic_counter_set(&shared->ref_cnt, 1);
   g_mutex_init(&shared->lock);
 
-  shared->entries = g_hash_table_new_full(_tuple_key_hash, _tuple_key_equal,
-                                          (GDestroyNotify) filterx_object_unref,
+  shared->entries = g_hash_table_new_full(_aggregate_key_hash, _aggregate_key_equal, NULL,
                                           (GDestroyNotify) _aggregate_entry_unref);
 
   return shared;
@@ -589,7 +607,8 @@ _aggregate_entry_unref(AggregateEntry *entry)
   if (g_atomic_counter_dec_and_test(&entry->ref_cnt))
     {
       filterx_eval_context_free_dup(entry->saved_context);
-      filterx_object_unref(entry->tuple_key);
+      g_free(entry->key.place);
+      filterx_object_unref(entry->key.tuple_key);
       filterx_object_unref(entry->values);
       if (entry->field_aux_state)
         g_ptr_array_free(entry->field_aux_state, TRUE);
@@ -621,7 +640,7 @@ _expire_entry(AggregateSharedState *shared, AggregateEntry *entry)
       /* the replay runs unlocked, a message for this key arriving meanwhile
        * must open a new window, not merge into the values under replay */
       _aggregate_entry_ref(entry);
-      g_hash_table_remove(shared->entries, entry->tuple_key);
+      g_hash_table_remove(shared->entries, &entry->key);
     }
   g_mutex_unlock(&shared->lock);
 
@@ -639,7 +658,7 @@ _close_entry(AggregateSharedState *shared, AggregateEntry *entry)
 {
   entry->closed = TRUE;
   ml_batched_timer_cancel(&entry->timer);
-  g_hash_table_remove(shared->entries, entry->tuple_key);
+  g_hash_table_remove(shared->entries, &entry->key);
 }
 
 static void
@@ -652,13 +671,14 @@ _on_aggregate_entry_expired(gpointer cookie)
 }
 
 static AggregateEntry *
-_new_entry(AggregateSharedState *shared, FilterXObject *tuple_key, GArray *field_aggregators)
+_new_entry(AggregateSharedState *shared, const AggregateKey *key, GArray *field_aggregators)
 {
   AggregateEntry *entry = g_new0(AggregateEntry, 1);
 
   g_atomic_counter_set(&entry->ref_cnt, 1);
   entry->shared = _shared_state_ref(shared);
-  entry->tuple_key = filterx_object_ref(tuple_key);
+  entry->key.place = g_strdup(key->place);
+  entry->key.tuple_key = filterx_object_ref(key->tuple_key);
   entry->values = filterx_dict_new();
   filterx_object_cow_prepare(&entry->values);
 
@@ -674,7 +694,7 @@ _new_entry(AggregateSharedState *shared, FilterXObject *tuple_key, GArray *field
   entry->timer.ref_cookie = (void *(*)(void *)) _aggregate_entry_ref;
   entry->timer.unref_cookie = (void (*)(void *)) _aggregate_entry_unref;
 
-  g_hash_table_insert(shared->entries, filterx_object_ref(tuple_key), entry);
+  g_hash_table_insert(shared->entries, &entry->key, entry);
   return entry;
 }
 
@@ -686,15 +706,15 @@ _arm_new_entry(AggregateSharedState *shared, AggregateEntry *entry, gint64 timeo
 }
 
 static FilterXObject *
-_aggregate(AggregateSharedState *shared, FilterXObject *tuple_key, FilterXObject *values,
+_aggregate(AggregateSharedState *shared, const AggregateKey *key, FilterXObject *values,
            gboolean close,
            gint64 timeout_seconds,
            GArray *field_aggregators)
 {
-  AggregateEntry *entry = g_hash_table_lookup(shared->entries, tuple_key);
+  AggregateEntry *entry = g_hash_table_lookup(shared->entries, key);
   gboolean is_new_entry = !entry;
   if (!entry)
-    entry = _new_entry(shared, tuple_key, field_aggregators);
+    entry = _new_entry(shared, key, field_aggregators);
 
   if (!_aggregate_merge(entry->values, values, field_aggregators, entry->field_aux_state))
     {
@@ -883,7 +903,12 @@ _eval_fx_aggregate(FilterXExpr *s)
   FilterXAllocatorState allocator_state;
   filterx_eval_disable_allocator(&allocator_state);
 
-  FilterXObject *tuple_key = _normalize_key_as_tuple(key);
+  /* the place is borrowed, an entry has its own copy */
+  AggregateKey group_key =
+  {
+    .place = (gchar *) filterx_eval_get_place(filterx_eval_get_context()),
+    .tuple_key = _normalize_key_as_tuple(key),
+  };
 
   /* the timer is armed under shared->lock and posting it waits for this
    * thread's earlier post, while the main loop takes shared->lock on expiry
@@ -891,10 +916,10 @@ _eval_fx_aggregate(FilterXExpr *s)
   main_loop_wait_for_pending_call_to_finish();
 
   g_mutex_lock(&self->shared->lock);
-  result = _aggregate(self->shared, tuple_key, values, close, self->timeout_seconds, self->field_aggregators);
+  result = _aggregate(self->shared, &group_key, values, close, self->timeout_seconds, self->field_aggregators);
   g_mutex_unlock(&self->shared->lock);
 
-  filterx_object_unref(tuple_key);
+  filterx_object_unref(group_key.tuple_key);
 
   filterx_eval_restore_allocator(&allocator_state);
 
@@ -1088,23 +1113,24 @@ _free(FilterXExpr *s)
   filterx_function_free_method(&self->super);
 }
 
-/* for tests only: synchronously runs the timeout/replay logic for @key, as
- * if its timer had just fired.  Returns FALSE if there's no pending entry
- * for @key. Must be invoked as-if on the main thread (i.e. not concurrently
- * with real message processing for the same aggregate() instance). */
+/* for tests only: synchronously runs the timeout/replay logic for @key at
+ * @place, as if its timer had just fired.  Returns FALSE if there's no
+ * pending entry for them. Must be invoked as-if on the main thread (i.e.
+ * not concurrently with real message processing for the same aggregate()
+ * instance). */
 gboolean
-filterx_function_aggregate_test_expire(FilterXExpr *s, FilterXObject *key)
+filterx_function_aggregate_test_expire(FilterXExpr *s, const gchar *place, FilterXObject *key)
 {
   FilterXFunctionAggregate *self = (FilterXFunctionAggregate *) s;
-  FilterXObject *tuple_key = _normalize_key_as_tuple(key);
+  AggregateKey group_key = { .place = (gchar *) place, .tuple_key = _normalize_key_as_tuple(key) };
 
   g_mutex_lock(&self->shared->lock);
-  AggregateEntry *entry = g_hash_table_lookup(self->shared->entries, tuple_key);
+  AggregateEntry *entry = g_hash_table_lookup(self->shared->entries, &group_key);
   if (entry)
     _aggregate_entry_ref(entry);
   g_mutex_unlock(&self->shared->lock);
 
-  filterx_object_unref(tuple_key);
+  filterx_object_unref(group_key.tuple_key);
 
   if (!entry)
     return FALSE;
