@@ -646,6 +646,28 @@ Test(filterx_func_parse_csv, test_values_without_columns)
   _assert_parse_csv_list("", NULL, 0);
 }
 
+Test(filterx_func_parse_csv, test_nul_byte_ends_the_input)
+{
+  GList *args = g_list_append(NULL, filterx_function_arg_new(NULL,
+                                                             filterx_literal_new(filterx_string_new("a\0b,c", 5))));
+
+  GError *err = NULL;
+  GError *args_err = NULL;
+  FilterXExpr *func = filterx_function_parse_csv_new(filterx_function_args_new(args, &args_err), &err);
+  cr_assert_null(args_err);
+  cr_assert_null(err);
+
+  FilterXObject *obj = init_and_eval_expr(func);
+  cr_assert_not_null(obj);
+
+  GString *repr = scratch_buffers_alloc();
+  cr_assert(filterx_object_repr(obj, repr));
+  cr_assert_str_eq(repr->str, "[\"a\"]");
+
+  filterx_object_unref(obj);
+  filterx_expr_unref(func);
+}
+
 static void
 setup(void)
 {
