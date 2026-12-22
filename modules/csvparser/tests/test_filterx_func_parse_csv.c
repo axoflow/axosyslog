@@ -509,6 +509,32 @@ Test(filterx_func_parse_csv, test_optional_argument_delimiter_unable_to_set_with
   g_error_free(err);
 }
 
+Test(filterx_func_parse_csv, test_empty_columns)
+{
+  GList *args = NULL;
+  args = g_list_append(args, filterx_function_arg_new(NULL, filterx_literal_new(filterx_string_new("foo;bar", -1))));
+  args = g_list_append(args, filterx_function_arg_new(FILTERX_FUNC_PARSE_CSV_ARG_NAME_COLUMNS,
+                                                      filterx_literal_new(filterx_list_new())));
+  args = g_list_append(args, filterx_function_arg_new(FILTERX_FUNC_PARSE_CSV_ARG_NAME_DELIMITER,
+                                                      filterx_literal_new(filterx_string_new(";", -1))));
+
+  GError *err = NULL;
+  GError *args_err = NULL;
+  FilterXExpr *func = filterx_function_parse_csv_new(filterx_function_args_new(args, &args_err), &err);
+  cr_assert(zero(ptr, args_err));
+  cr_assert(zero(ptr, err));
+
+  FilterXObject *obj = init_and_eval_expr(func);
+  cr_assert(not(zero(ptr, obj)));
+
+  GString *repr = scratch_buffers_alloc();
+  cr_assert(filterx_object_repr(obj, repr));
+  cr_assert(eq(str, repr->str, "{}"));
+
+  filterx_expr_unref(func);
+  filterx_object_unref(obj);
+}
+
 static void
 setup(void)
 {

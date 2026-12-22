@@ -181,7 +181,8 @@ _run_parsing(FilterXFunctionParseCSV *self,
   guint64 index = 0;
   gboolean ok = TRUE;
   gboolean is_list_object = columns && filterx_object_is_type(columns, &FILTERX_TYPE_NAME(list));
-  gboolean finished = FALSE;
+  /* the scanner takes 0 expected columns as unlimited */
+  gboolean finished = columns && num_of_columns == 0;
   while (!finished && csv_scanner_scan_next(&scanner) && ok)
     {
       const gchar *value = csv_scanner_get_current_value(&scanner);
