@@ -522,7 +522,8 @@ _table_clone(FilterXDictTable *target, FilterXDictTable *source, FilterXObject *
 
   target->entries_num = source->entries_num;
   target->entries_empty = source->entries_empty;
-  memcpy(_table_get_entries(target), _table_get_entries(source), source->entries_size * sizeof(FilterXDictEntry));
+  /* the entries past entries_num are not initialized, see _table_insert() */
+  memcpy(_table_get_entries(target), _table_get_entries(source), source->entries_num * sizeof(FilterXDictEntry));
 
   _table_clone_index(target, source, container, child_of_interest, dup);
 }
