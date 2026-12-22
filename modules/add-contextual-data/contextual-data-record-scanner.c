@@ -181,7 +181,7 @@ _get_next_record(ContextualDataRecordScanner *self, const gchar *input, Contextu
 {
   gboolean result = FALSE;
 
-  csv_scanner_init(&self->scanner, &self->options, input);
+  csv_scanner_init(&self->scanner, &self->options, input, -1);
   csv_scanner_set_expected_columns(&self->scanner, 3);
 
   if (!_fetch_selector(self, record))

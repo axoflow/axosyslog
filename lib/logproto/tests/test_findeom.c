@@ -118,3 +118,50 @@ StaticParameterizedTest(struct testcase_tuple *tup, test_failed_params, findeom,
             "EOM returned is not NULL, which was expected. eom_ofs=%d, eom=%s\n",
             tup->eom_ofs, eom);
 }
+
+static const guchar *
+_find_eom_bytewise(const guchar *s, gsize n)
+{
+  for (; n > 0; s++, n--)
+    {
+      if (*s == '\n' || *s == '\0')
+        return s;
+    }
+  return NULL;
+}
+
+Test(findeom, matches_a_bytewise_scan)
+{
+  /* besides plain text, the bytes that can fool a word at a time test: c ^ 0x01 and c ^ 0x80 */
+  static const guchar others[] = { 'a', 0x01, 0x0b, 0x80, 0x8a, 0xff };
+  static const guchar matches[] = { '\n', '\0' };
+  guchar buffer[64];
+  guint32 seed = 1;
+
+  for (gint round = 0; round < 2000; round++)
+    {
+      guint density = 4 << (round % 5);
+
+      for (gsize i = 0; i < sizeof(buffer); i++)
+        {
+          seed = seed * 1103515245 + 12345;
+          guint r = seed >> 8;
+          buffer[i] = (r % density == 0)
+                      ? matches[(r / density) % G_N_ELEMENTS(matches)]
+                      : others[(r / density) % G_N_ELEMENTS(others)];
+        }
+
+      for (gsize start = 0; start < sizeof(guint64); start++)
+        {
+          for (gsize len = 0; start + len <= sizeof(buffer); len++)
+            {
+              const guchar *found = find_eom(buffer + start, len);
+              const guchar *expected = _find_eom_bytewise(buffer + start, len);
+
+              if (found != expected)
+                cr_assert(found == expected, "round=%d start=%" G_GSIZE_FORMAT " len=%" G_GSIZE_FORMAT " found=%td expected=%td",
+                          round, start, len, found ? found - buffer : -1, expected ? expected - buffer : -1);
+            }
+        }
+    }
+}

@@ -97,3 +97,66 @@ StaticParameterizedTest(StringValueList *string_value_list, test_escaped_text_pa
                                                    string_value_list->unsafe_flags), escaping_was_applied));
   g_free(escaped_str);
 }
+
+typedef struct _SpecialByte
+{
+  const gchar *raw;
+  const gchar *escaped;
+  guint32 unsafe_flags;
+} SpecialByte;
+
+/* the 8 byte scan must not skip a special byte at any position within or between words */
+Test(test_utf8utils, test_escaped_at_every_position)
+{
+  const SpecialByte special_bytes[] =
+  {
+    {"\n", "\\n", 0},
+    {"\x01", "\\x01", 0},
+    {"\x1f", "\\x1f", 0},
+    {"\\", "\\\\", 0},
+    {"\"", "\\\"", AUTF8_UNSAFE_QUOTE},
+    {"\"", "\"", 0},
+    {"'", "\\'", AUTF8_UNSAFE_APOSTROPHE},
+    {"'", "'", AUTF8_UNSAFE_QUOTE},
+    {"\x7f", "\x7f", 0},
+    {"\xad", "\\xad", 0},
+    {"á", "á", 0},
+    {"\xe2\x82\xac", "\xe2\x82\xac", 0},
+  };
+  const gchar filler[] = "abcdefghijklmnopqrstuvwxyz0123456789 ~!#";
+
+  for (gsize i = 0; i < G_N_ELEMENTS(special_bytes); i++)
+    {
+      const SpecialByte *special = &special_bytes[i];
+
+      for (gsize pos = 0; pos <= sizeof(filler) - 1; pos++)
+        {
+          GString *raw = g_string_new_len(filler, pos);
+          g_string_append(raw, special->raw);
+          g_string_append(raw, filler + pos);
+
+          GString *expected = g_string_new_len(filler, pos);
+          g_string_append(expected, special->escaped);
+          g_string_append(expected, filler + pos);
+
+          GString *escaped = g_string_new(NULL);
+          append_unsafe_utf8_as_escaped_binary(escaped, raw->str, raw->len, special->unsafe_flags);
+          cr_assert(eq(str, escaped->str, expected->str), "special byte #%" G_GSIZE_FORMAT " at position %"
+                    G_GSIZE_FORMAT, i, pos);
+
+          g_string_free(escaped, TRUE);
+          g_string_free(expected, TRUE);
+          g_string_free(raw, TRUE);
+        }
+    }
+}
+
+Test(test_utf8utils, test_escaped_embedded_nul)
+{
+  const gchar raw[] = "0123456789\0abcdef";
+  GString *escaped = g_string_new(NULL);
+
+  append_unsafe_utf8_as_escaped_binary(escaped, raw, sizeof(raw) - 1, 0);
+  cr_assert(eq(str, escaped->str, "0123456789\\x00abcdef"));
+  g_string_free(escaped, TRUE);
+}

@@ -139,6 +139,33 @@ Test(filterx_func_parse_csv, test_skipped_opts_causes_default_behaviour)
   g_error_free(err);
 }
 
+/* a slice of 8 or more bytes points into its parent string, with no NUL after it */
+Test(filterx_func_parse_csv, test_input_without_terminating_nul)
+{
+  FilterXObject *parent = filterx_string_new("a,b,c,dddd|XYZ", -1);
+  FilterXObject *slice = filterx_string_new_slice(parent, 0, 10);
+  GList *args = NULL;
+  args = g_list_append(args, filterx_function_arg_new(NULL, filterx_literal_new(slice)));
+
+  GError *err = NULL;
+  GError *args_err = NULL;
+  FilterXExpr *func = filterx_function_parse_csv_new(filterx_function_args_new(args, &args_err), &err);
+  cr_assert(zero(ptr, args_err));
+  cr_assert(zero(ptr, err));
+
+  FilterXObject *obj = init_and_eval_expr(func);
+  cr_assert(not(zero(ptr, obj)));
+
+  GString *repr = scratch_buffers_alloc();
+  LogMessageValueType lmvt;
+  cr_assert(filterx_object_marshal(obj, repr, &lmvt));
+  cr_assert(eq(str, repr->str, "a,b,c,dddd"));
+
+  filterx_expr_unref(func);
+  filterx_object_unref(obj);
+  filterx_object_unref(parent);
+}
+
 Test(filterx_func_parse_csv, test_set_optional_first_argument_column_names)
 {
   GList *args = NULL;

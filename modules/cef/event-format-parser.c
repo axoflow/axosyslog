@@ -244,7 +244,7 @@ _parse_message(FilterXFunctionEventFormatParser *self, const gchar *log, gsize l
   FilterXObject *result = filterx_dict_new();
 
   CSVScanner csv_scanner;
-  csv_scanner_init(&csv_scanner, &self->csv_opts, log);
+  csv_scanner_init(&csv_scanner, &self->csv_opts, log, len);
   csv_scanner_set_expected_columns(&csv_scanner, self->config.header.num_fields);
   EventParserContext ctx = _new_context(self, &csv_scanner);
 

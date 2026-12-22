@@ -22,6 +22,7 @@
  */
 #include "utf8utils.h"
 #include "str-utils.h"
+#include "swar.h"
 
 static inline gboolean
 _is_character_unsafe(gunichar uchar, guint32 unsafe_flags)
@@ -156,6 +157,39 @@ _append_escaped_utf8_character(GString *escaped_output, const gchar **raw,
                                                     invalid_format);
 }
 
+/* a byte that is copied to the output as is: printable ASCII, except the escaped ones */
+static inline gboolean
+_is_byte_verbatim(guchar c, guint32 unsafe_flags)
+{
+  return c >= 0x20 && c < 0x80 && c != '\\' && !_is_character_unsafe(c, unsafe_flags);
+}
+
+/* the length of the prefix of raw that needs no escaping, checked 8 bytes at a time */
+static inline gsize
+_verbatim_prefix_len(const gchar *raw, gsize raw_len, guint32 unsafe_flags)
+{
+  const guint64 control = swar_broadcast(0x20);
+  const guint64 backslash = swar_broadcast('\\');
+  /* NUL is a control character, so matching it instead of a quote that is not escaped changes nothing */
+  const guint64 quote = swar_broadcast((unsafe_flags & AUTF8_UNSAFE_QUOTE) ? '"' : '\0');
+  const guint64 apostrophe = swar_broadcast((unsafe_flags & AUTF8_UNSAFE_APOSTROPHE) ? '\'' : '\0');
+  gsize i = 0;
+
+  for (; i + sizeof(guint64) <= raw_len; i += sizeof(guint64))
+    {
+      guint64 word = swar_load(raw + i);
+      guint64 special = (word & SWAR_HIGHS) | swar_less_bytes(word, control) |
+                        swar_equal_bytes(word, backslash) | swar_equal_bytes(word, quote) |
+                        swar_equal_bytes(word, apostrophe);
+
+      if (special)
+        return i + swar_first_byte(special);
+    }
+  while (i < raw_len && _is_byte_verbatim(raw[i], unsafe_flags))
+    i++;
+  return i;
+}
+
 static inline void
 _append_unsafe_utf8_as_escaped_with_specific_length(GString *escaped_output, const gchar *raw,
                                                     gsize raw_len,
@@ -166,8 +200,15 @@ _append_unsafe_utf8_as_escaped_with_specific_length(GString *escaped_output, con
   const gchar *raw_end = raw + raw_len;
 
   while (raw < raw_end)
-    _append_escaped_utf8_character(escaped_output, &raw, raw_end - raw, unsafe_flags,
-                                   control_format, invalid_format);
+    {
+      gsize verbatim_len = _verbatim_prefix_len(raw, raw_end - raw, unsafe_flags);
+
+      g_string_append_len(escaped_output, raw, verbatim_len);
+      raw += verbatim_len;
+      if (raw < raw_end)
+        _append_escaped_utf8_character(escaped_output, &raw, raw_end - raw, unsafe_flags,
+                                       control_format, invalid_format);
+    }
 }
 
 static inline void

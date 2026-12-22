@@ -162,6 +162,7 @@ set (LIB_HEADERS
     stackdump.h
     str-format.h
     str-utils.h
+    swar.h
     syslog-names.h
     syslog-ng.h
     string-list.h

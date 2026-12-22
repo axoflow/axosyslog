@@ -76,6 +76,8 @@ typedef struct
     CSV_STATE_FINISH,
   } state;
   const gchar *input;
+  /* the end of input, input + its length */
+  const gchar *input_end;
   const gchar *src;
   GString *current_value;
   const gchar *current_value_start_pos;
@@ -91,7 +93,7 @@ gboolean csv_scanner_scan_next(CSVScanner *pstate);
 gchar *csv_scanner_dup_current_value(CSVScanner *self);
 void csv_scanner_set_expected_columns(CSVScanner *scanner, gint expected_columns);
 
-void csv_scanner_init(CSVScanner *pstate, CSVScannerOptions *options, const gchar *input);
+void csv_scanner_init(CSVScanner *pstate, CSVScannerOptions *options, const gchar *input, gssize input_len);
 void csv_scanner_deinit(CSVScanner *pstate);
 
 static inline gint
@@ -127,7 +129,7 @@ static inline gboolean
 csv_scanner_is_scan_complete(CSVScanner *self)
 {
   /* we didn't process all of the input */
-  if (self->src[0] != 0)
+  if (self->src < self->input_end)
     return FALSE;
 
   return self->state == CSV_STATE_FINISH;
@@ -136,7 +138,7 @@ csv_scanner_is_scan_complete(CSVScanner *self)
 static inline gboolean
 csv_scanner_has_input_left(CSVScanner *self)
 {
-  return self->src[0] != '\0';
+  return self->src < self->input_end;
 }
 
 #endif
