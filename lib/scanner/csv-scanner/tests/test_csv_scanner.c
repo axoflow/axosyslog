@@ -582,6 +582,25 @@ Test(csv_scanner, plain_unquoted_values_without_columns)
   csv_scanner_deinit(&scanner);
 }
 
+Test(csv_scanner, null_value_without_flags)
+{
+  _default_options_with_flags(0);
+  csv_scanner_options_set_null_value(&options, "-");
+  csv_scanner_init(&scanner, &options, "val1,-,val3");
+  csv_scanner_set_expected_columns(&scanner, 3);
+
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(0, "val1"));
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(1, ""));
+  cr_expect(_scan_next());
+  cr_expect(_column_equals(2, "val3"));
+
+  cr_expect(not(_scan_next()));
+  cr_expect(_scan_complete());
+  csv_scanner_deinit(&scanner);
+}
+
 Test(csv_scanner, escaped_unquoted_delimiter)
 {
   _default_options_with_flags(CSV_SCANNER_STRIP_WHITESPACE);
