@@ -528,8 +528,9 @@ _table_clone(FilterXDictTable *target, FilterXDictTable *source, FilterXObject *
   _table_clone_index(target, source, container, child_of_interest, dup);
 }
 
+/* @release is FALSE for a table embedded in the dict object */
 static inline void
-_table_free(FilterXDictTable *table, gboolean free_entries)
+_table_free(FilterXDictTable *table, gboolean free_entries, gboolean release)
 {
   if (free_entries)
     {
@@ -539,7 +540,8 @@ _table_free(FilterXDictTable *table, gboolean free_entries)
           filterx_dict_entry_clear(entry);
         }
     }
-  g_free(table);
+  if (release)
+    g_free(table);
 }
 
 typedef struct _FilterXDictObject
@@ -552,10 +554,17 @@ typedef struct _FilterXDictObject
   FILTERX_MUTABLE_OBJECT_TAILER;
 } FilterXDictObject;
 
+/* a copy allocates its table along with the dict object, see _filterx_dict_clone_container() */
+static inline gboolean
+_filterx_dict_table_is_embedded(FilterXDictObject *self)
+{
+  return self->table == (FilterXDictTable *) (self + 1);
+}
+
 static inline void
 _filterx_dict_free_table(FilterXDictObject *self, gboolean free_entries)
 {
-  _table_free(self->table, free_entries);
+  _table_free(self->table, free_entries, !_filterx_dict_table_is_embedded(self));
 }
 
 static inline void
@@ -791,14 +800,19 @@ _filterx_dict_clone_container(FilterXObject *s, FilterXObject *container, Filter
                               gboolean dup)
 {
   FilterXDictObject *self = (FilterXDictObject *) s;
-  FilterXDictTable *new_table = NULL;
 
-  if (self->table)
-    {
-      new_table = _table_new(self->table->size);
-      _table_clone(new_table, self->table, container, child_of_interest, dup);
-    }
-  return _filterx_dict_new_bare_with_table(new_table);
+  if (!self->table)
+    return _filterx_dict_new_bare_with_table(NULL);
+
+  /* one allocation for the dict and its table */
+  gsize table_size = self->table->size;
+  FilterXDictObject *clone = filterx_new_object_with_extra(FilterXDictObject, _table_alloc_size(table_size));
+  filterx_mapping_init_instance(&clone->super, &FILTERX_TYPE_NAME(dict));
+  clone->table = (FilterXDictTable *) (clone + 1);
+  _table_init_without_index(clone->table, table_size);
+
+  _table_clone(clone->table, self->table, container, child_of_interest, dup);
+  return &clone->super.super;
 }
 
 static FilterXObject *
