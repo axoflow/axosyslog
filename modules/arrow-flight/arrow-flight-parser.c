@@ -64,6 +64,7 @@ static CfgLexerKeyword arrow_flight_keywords[] =
   { "not_implemented", KW_NOT_IMPLEMENTED },
   { "auth",          KW_AUTH },
   { "tls",           KW_TLS },
+  { "ca_file",       KW_CA_FILE },
   { NULL }
 };
 

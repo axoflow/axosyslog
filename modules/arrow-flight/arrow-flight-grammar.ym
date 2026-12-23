@@ -82,6 +82,7 @@
 %token KW_NOT_IMPLEMENTED
 %token KW_AUTH
 %token KW_TLS
+%token KW_CA_FILE
 
 %type <ptr> arrow_flight_dest
 %type <num> arrow_flight_dest_response
@@ -138,7 +139,16 @@ arrow_flight_keepalive_option
   ;
 
 arrow_flight_auth_option
-  : KW_TLS { arrow_flight_dd_enable_tls(last_driver); } '(' ')'
+  : KW_TLS { arrow_flight_dd_enable_tls(last_driver); } '(' arrow_flight_tls_options ')'
+  ;
+
+arrow_flight_tls_options
+  : arrow_flight_tls_option arrow_flight_tls_options
+  |
+  ;
+
+arrow_flight_tls_option
+  : KW_CA_FILE '(' path_check ')' { arrow_flight_dd_set_tls_ca_file(last_driver, $3); free($3); }
   ;
 
 arrow_flight_dest_response_action_items

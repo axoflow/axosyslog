@@ -79,6 +79,7 @@ struct TLSFile
 struct TLSOptions
 {
   bool enabled = false;
+  TLSFile ca;
 };
 
 class DestinationDriver final
@@ -174,6 +175,16 @@ public:
   void enable_tls()
   {
     this->tls.enabled = true;
+  }
+
+  void set_tls_ca_file(std::string path)
+  {
+    this->tls.ca.path = path;
+  }
+
+  const TLSOptions &get_tls() const
+  {
+    return this->tls;
   }
 
   LogTemplateOptions &get_template_options()

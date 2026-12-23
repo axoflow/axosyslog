@@ -101,7 +101,7 @@ DestinationDriver::init_tls()
       return false;
     }
 
-  return true;
+  return this->load_tls_file(this->tls.ca);
 }
 
 bool
@@ -319,6 +319,13 @@ arrow_flight_dd_enable_tls(LogDriver *d)
 {
   ArrowFlightDestDriver *self = (ArrowFlightDestDriver *) d;
   self->cpp->enable_tls();
+}
+
+void
+arrow_flight_dd_set_tls_ca_file(LogDriver *d, const gchar *path)
+{
+  ArrowFlightDestDriver *self = (ArrowFlightDestDriver *) d;
+  self->cpp->set_tls_ca_file(path);
 }
 
 void
