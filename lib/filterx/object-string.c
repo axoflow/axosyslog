@@ -204,6 +204,10 @@ _string_dedup(FilterXObject **pself, FilterXObjectDeduplicator *dedup)
 {
   FilterXString *self = (FilterXString *) *pself;
 
+  /* the key is NUL terminated, so it can't represent an embedded NUL */
+  if (memchr(self->str, '\0', self->str_len))
+    return;
+
   gchar *dedup_key = g_strdup_printf("string_%.*s", self->str_len, self->str);
   if (!filterx_object_deduplicator_dedup(dedup, pself, dedup_key))
     {
