@@ -79,6 +79,10 @@ _append_sanitized_label_value(GString *buf, const gchar *value, gssize value_len
         case '\n':
           escaped = "\\n";
           break;
+        case '\0':
+          /* valid in the format, but records are passed on as C strings */
+          escaped = "\\\\x00";
+          break;
         default:
           break;
         }
@@ -203,7 +207,7 @@ _append_formatted_label(GString *serialized_labels, const StatsClusterLabel *lab
    * diverge.  In those cases the hidden label can be used as a legacy
    * label, as the instance_id formatting ignores the name.
    */
-  if (label->name[0] == '.' || _is_str_empty(label->value))
+  if (label->name[0] == '.' || label->value_len == 0)
     return;
 
   if (*comma_needed)
