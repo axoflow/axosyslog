@@ -316,6 +316,10 @@ filterx_expr_optimize(FilterXExpr *self)
     return self;
 
   FilterXExpr *optimized = self->optimize(self);
+
+  /* not a failure, eval reports the errors if they still apply */
+  filterx_eval_clear_errors();
+
   if (!optimized)
     return self;
 

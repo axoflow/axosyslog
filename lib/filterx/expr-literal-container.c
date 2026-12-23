@@ -159,10 +159,8 @@ _literal_container_optimize(FilterXExpr *s)
     }
   FilterXObject *container = self->eval_early(self);
   if (!container)
-    {
-      filterx_eval_clear_errors();
-      return NULL;
-    }
+    return NULL;
+
   if (literal)
     {
       /* self may have other references that still evaluate it, without a sparse_container */
