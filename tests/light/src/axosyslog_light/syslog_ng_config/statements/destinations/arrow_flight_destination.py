@@ -24,6 +24,7 @@
 import typing
 
 from axosyslog_light.driver_io.arrow_flight.arrow_flight_io import ArrowFlightIO
+from axosyslog_light.helpers.tls.certificate_generator import TLSCertificates
 from axosyslog_light.syslog_ng_config.statements.destinations.destination_driver import DestinationDriver
 from axosyslog_light.syslog_ng_ctl.legacy_stats_handler import LegacyStatsHandler
 from axosyslog_light.syslog_ng_ctl.prometheus_stats_handler import PrometheusStatsHandler
@@ -46,11 +47,11 @@ class ArrowFlightDestination(DestinationDriver):
         self._io = None
         super(ArrowFlightDestination, self).__init__(stats_handler, prometheus_stats_handler, None, options)
 
-    def start_listener(self) -> None:
+    def start_listener(self, tls_certificates: typing.Optional[TLSCertificates] = None) -> None:
         if self.__port is None:
             raise RuntimeError("Cannot start listener without a port")
         if self._io is None:
-            self._io = ArrowFlightIO(self.__port)
+            self._io = ArrowFlightIO(self.__port, tls_certificates=tls_certificates)
         self._io.start_listener()
 
     def stop_listener(self) -> None:
