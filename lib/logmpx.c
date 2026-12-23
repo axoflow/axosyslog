@@ -55,6 +55,24 @@ _find_failover_fallback(LogMultiplexer *self)
   return -1;
 }
 
+/* The rest of the path after our branches only passes the message on until
+ * it is dropped, e.g. it is the end of the junctions we are in, like that of
+ * log { destination(d); };. It does not look at the message or at the filterx
+ * state, so it is not an arc of its own: our branches do not need to keep
+ * them for it. */
+static gboolean
+_rest_of_path_is_empty(LogMultiplexer *self)
+{
+  for (LogPipe *p = self->super.pipe_next; p; p = p->pipe_next)
+    {
+      if (p->queue != log_pipe_forward_msg)
+        return FALSE;
+      if (p->flags & (PIF_SYNC_FILTERX_TO_MSG | PIF_CONFIG_RELATED))
+        return FALSE;
+    }
+  return TRUE;
+}
+
 static gboolean
 log_multiplexer_init(LogPipe *s)
 {
@@ -77,6 +95,7 @@ log_multiplexer_init(LogPipe *s)
         }
     }
   self->failover_fallback = _find_failover_fallback(self);
+  self->rest_of_path_is_empty = _rest_of_path_is_empty(self);
   return TRUE;
 }
 
@@ -89,7 +108,8 @@ log_multiplexer_deinit(LogPipe *self)
 static gboolean
 _has_multiple_arcs(LogMultiplexer *self)
 {
-  gint num_arcs = self->next_hops->len + (self->super.pipe_next ? 1 : 0);
+  gboolean rest_of_path_is_an_arc = self->super.pipe_next && !self->rest_of_path_is_empty;
+  gint num_arcs = self->next_hops->len + (rest_of_path_is_an_arc ? 1 : 0);
   return num_arcs > 1;
 }
 
@@ -103,6 +123,7 @@ log_multiplexer_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_op
   LogPathDelivery delivery_outcome;
   gboolean delivered = FALSE;
   gint fallback;
+  FilterXFork fork = { NULL };
 
   log_path_options_push_junction(&local_path_options, &matched, path_options);
 
@@ -113,7 +134,7 @@ log_multiplexer_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_op
        * write protected so that changes in those branches don't overwrite
        * data we still need */
 
-      filterx_eval_prepare_for_fork(path_options->filterx_context, &msg, path_options);
+      filterx_eval_begin_fork(&fork, path_options->filterx_context, &msg, path_options);
       log_msg_write_protect(msg);
     }
   for (fallback = 0; (fallback == 0) || (fallback == 1 && self->fallback_exists && !delivered); fallback++)
@@ -148,6 +169,9 @@ log_multiplexer_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_op
                   local_path_options.delivery = &delivery_outcome;
                 }
             }
+
+          /* a final branch reaching the end of the junction ends the fork */
+          local_path_options.filterx_fork = (next_hop->flags & PIF_BRANCH_FINAL) ? &fork : NULL;
 
           matched = TRUE;
           log_msg_add_ack(msg, &local_path_options);
@@ -227,6 +251,9 @@ log_multiplexer_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_op
    *    through nesting.  Once a destination accepted the message, the
    *    failover is decided: log_path_options_may_reject() returns FALSE.
    */
+
+  /* all branches were run, the rest of the path is the only one left */
+  filterx_eval_end_fork(&fork);
 
   if (self->delivery_propagation)
     {

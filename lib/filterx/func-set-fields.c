@@ -99,12 +99,18 @@ _object_to_string(FilterXObject *obj)
   return repr->str;
 }
 
+static inline gboolean
+_has_values(GPtrArray *values)
+{
+  return values && values->len > 0;
+}
+
 static gboolean
 _set_with_fallbacks(FilterXObject *dict, FilterXObject *key, GPtrArray *values)
 {
   gboolean changed = FALSE;
 
-  if (!values || values->len == 0)
+  if (!_has_values(values))
     return changed;
 
   for (guint i = 0; i < values->len; i++)
@@ -154,6 +160,10 @@ _process_field(Field *field, FilterXObject *dict)
 {
   gboolean changed = _set_with_fallbacks(dict, field->key, field->overrides);
   if (changed)
+    return;
+
+  /* nothing to fall back to, whether the field is set or not */
+  if (!_has_values(field->replacements) && !_has_values(field->defaults))
     return;
 
   if (filterx_object_is_key_set(dict, field->key))
