@@ -160,12 +160,18 @@ def test_first_failure_is_kept(syslog_ng, config, failing_statement):
         "d = {}; isset(d.a.b);",
         "d = {}; isset(d[nonexisting]);",
         "d = {}; isset(d[[1]]);",
+        "m = regexp_search(nonexisting, /foo/);",
+        "m = regexp_subst(5, /a/, 'b');",
+        "s = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!'; m = s =~ /^(a+)+$/;",
     ], ids=[
         "setattr_null",
         "format_csv_invalid_column",
         "isset_missing_parent",
         "isset_missing_key_variable",
         "isset_invalid_key",
+        "regexp_search",
+        "regexp_subst",
+        "regexp_match_limit",
     ],
 )
 def test_suppressed_errors_are_not_in_failure_info(syslog_ng, config, suppressed_error):
