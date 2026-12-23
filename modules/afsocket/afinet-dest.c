@@ -369,17 +369,54 @@ afinet_dd_setup_addresses(AFSocketDestDriver *s)
 }
 
 static const gchar *
+_format_dest_name(const AFInetDestDriver *self, const gchar *hostname, gchar *buf, gsize buf_len)
+{
+  if (strchr(hostname, ':') != NULL)
+    g_snprintf(buf, buf_len, "[%s]:%d", hostname, _determine_port(self));
+  else
+    g_snprintf(buf, buf_len, "%s:%d", hostname, _determine_port(self));
+  return buf;
+}
+
+static const gchar *
 afinet_dd_get_dest_name(const AFSocketDestDriver *s)
 {
   const AFInetDestDriver *self = (const AFInetDestDriver *)s;
   static gchar buf[256];
-  const gchar *hostname = _afinet_dd_get_hostname(self);
 
-  if (strchr(hostname, ':') != NULL)
-    g_snprintf(buf, sizeof(buf), "[%s]:%d", hostname, _determine_port(self));
-  else
-    g_snprintf(buf, sizeof(buf), "%s:%d", hostname, _determine_port(self));
-  return buf;
+  return _format_dest_name(self, _afinet_dd_get_hostname(self), buf, sizeof(buf));
+}
+
+typedef struct _ForeachDestNameArgs
+{
+  const AFInetDestDriver *self;
+  void (*func)(const gchar *dest_name, gpointer user_data);
+  gpointer user_data;
+} ForeachDestNameArgs;
+
+static void
+_call_with_dest_name(gpointer hostname, gpointer user_data)
+{
+  ForeachDestNameArgs *args = (ForeachDestNameArgs *) user_data;
+  gchar buf[256];
+
+  args->func(_format_dest_name(args->self, (const gchar *) hostname, buf, sizeof(buf)), args->user_data);
+}
+
+static void
+afinet_dd_foreach_dest_name(const AFSocketDestDriver *s, void (*func)(const gchar *dest_name, gpointer user_data),
+                            gpointer user_data)
+{
+  const AFInetDestDriver *self = (const AFInetDestDriver *)s;
+
+  if (!_is_failover_used(self))
+    {
+      func(afinet_dd_get_dest_name(s), user_data);
+      return;
+    }
+
+  ForeachDestNameArgs args = { .self = self, .func = func, .user_data = user_data };
+  afinet_dd_failover_foreach_hostname(self->failover, _call_with_dest_name, &args);
 }
 
 static gboolean
@@ -563,6 +600,7 @@ afinet_dd_new_instance(TransportMapper *transport_mapper, gchar *hostname, const
   self->super.super.super.super.free_fn = afinet_dd_free;
   self->super.setup_addresses = afinet_dd_setup_addresses;
   self->super.get_dest_name = afinet_dd_get_dest_name;
+  self->super.foreach_dest_name = afinet_dd_foreach_dest_name;
   self->super.should_restore_connection = afinet_dd_should_restore_connection;
   self->super.restore_connection = afinet_dd_restore_connection;
   self->super.save_connection = afinet_dd_save_connection;

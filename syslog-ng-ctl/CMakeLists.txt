@@ -21,6 +21,8 @@ set(SYSLOG_NG_CTL_SOURCES
     commands/config.c
     commands/healthcheck.h
     commands/healthcheck.c
+    commands/endpoint.h
+    commands/endpoint.c
     control-client.c
 )
 

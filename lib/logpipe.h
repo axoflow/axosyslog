@@ -391,6 +391,10 @@ struct _LogPipe
 
   gboolean (*pre_init)(LogPipe *self);
   gboolean (*init)(LogPipe *self);
+  /* called once init() succeeded, a failure deinitializes the pipe; also
+   * see log_pipe_init() */
+  gboolean (*post_init)(LogPipe *self);
+  void (*pre_deinit)(LogPipe *self);
   gboolean (*deinit)(LogPipe *self);
   void (*post_deinit)(LogPipe *self);
 
@@ -466,12 +470,20 @@ log_pipe_init(LogPipe *s)
     {
       if (s->pre_init && !s->pre_init(s))
         return FALSE;
-      if (!s->init || s->init(s))
+      if (s->init && !s->init(s))
+        return FALSE;
+
+      /* a failing post_init() cleans up after itself, pre_deinit() is not called */
+      if (s->post_init && !s->post_init(s))
         {
-          s->flags |= PIF_INITIALIZED;
-          return TRUE;
+          if (s->deinit)
+            s->deinit(s);
+          if (s->post_deinit)
+            s->post_deinit(s);
+          return FALSE;
         }
-      return FALSE;
+      s->flags |= PIF_INITIALIZED;
+      return TRUE;
     }
   return TRUE;
 }
@@ -481,6 +493,8 @@ log_pipe_deinit(LogPipe *s)
 {
   if ((s->flags & PIF_INITIALIZED))
     {
+      if (s->pre_deinit)
+        s->pre_deinit(s);
       if (!s->deinit || s->deinit(s))
         {
           s->flags &= ~PIF_INITIALIZED;

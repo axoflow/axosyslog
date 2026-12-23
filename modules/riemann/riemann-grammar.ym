@@ -55,7 +55,6 @@
 %token KW_METRIC
 %token KW_TTL
 %token KW_ATTRIBUTES
-%token KW_TIMEOUT
 %token KW_CA_FILE
 %token KW_CERT_FILE
 %token KW_KEY_FILE

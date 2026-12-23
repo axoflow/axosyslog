@@ -15,6 +15,8 @@ modules_afmongodb_libafmongodb_la_SOURCES	=	\
 	modules/afmongodb/afmongodb.h			\
 	modules/afmongodb/afmongodb-worker.c			\
 	modules/afmongodb/afmongodb-worker.h			\
+	modules/afmongodb/afmongodb-health-check-probe.c	\
+	modules/afmongodb/afmongodb-health-check-probe.h	\
 	modules/afmongodb/afmongodb-private.h			\
 	modules/afmongodb/afmongodb-parser.c		\
 	modules/afmongodb/afmongodb-parser.h		\

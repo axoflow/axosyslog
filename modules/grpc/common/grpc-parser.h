@@ -24,6 +24,27 @@
 #ifndef GRPC_PARSER_H
 #define GRPC_PARSER_H
 
+/* the keywords of grpc-health(), see GRPC_HEALTH_PROBE_PARSER() */
+#define GRPC_HEALTH_PROBE_KEYWORDS \
+  { "grpc_health",               KW_GRPC_HEALTH }, \
+  { "service",                   KW_SERVICE }
+
+/* the parser of grpc-health() in a gRPC module, with @parse_func as its parser */
+#define GRPC_HEALTH_PROBE_PARSER(prefix, parse_func) \
+  static CfgLexerKeyword prefix ## _grpc_health_probe_keywords[] = \
+  { \
+    GRPC_HEALTH_PROBE_KEYWORDS, \
+    { NULL } \
+  }; \
+  \
+  CfgParser prefix ## _grpc_health_probe_parser = \
+  { \
+    .name = "grpc_health_probe", \
+    .keywords = prefix ## _grpc_health_probe_keywords, \
+    .parse = (gint (*)(CfgLexer *, gpointer *, gpointer)) parse_func, \
+    .cleanup = (void (*)(gpointer)) log_dest_endpoint_probe_options_free, \
+  }
+
 #define GRPC_KEYWORDS \
   { "insecure",                  KW_INSECURE }, \
   { "tls",                       KW_TLS }, \
@@ -48,7 +69,6 @@
   { "proto_var",                 KW_PROTO_VAR }, \
   { "keep_alive",                KW_KEEP_ALIVE }, \
   { "time",                      KW_TIME }, \
-  { "timeout",                   KW_TIMEOUT }, \
   { "max_pings_without_data",    KW_MAX_PINGS_WITHOUT_DATA }, \
   { "idle_reconnect_timeout",    KW_IDLE_RECONNECT_TIMEOUT }, \
   { "ip",                        KW_IP }, \

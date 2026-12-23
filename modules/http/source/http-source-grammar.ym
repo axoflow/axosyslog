@@ -51,7 +51,6 @@
 /* INCLUDE_DECLS */
 
 %token KW_EHTTP
-%token KW_MODE
 %token KW_AUTH_TOKEN
 %token KW_RESPONSE_BODY
 

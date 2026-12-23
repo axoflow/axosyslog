@@ -182,6 +182,7 @@ _init(LogPipe *d)
   if (!mqtt_client_options_checker(&self->options))
     return FALSE;
 
+  log_threaded_dest_driver_set_endpoint_url(&self->super, mqtt_client_options_get_address(&self->options));
   if (!log_threaded_dest_driver_init_method(d))
     {
       return FALSE;

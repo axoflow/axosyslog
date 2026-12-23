@@ -46,6 +46,8 @@
 #include "timeutils/misc.h"
 #include "stats/stats-control.h"
 #include "healthcheck/healthcheck-control.h"
+#include "endpoint/endpoint-control.h"
+#include "endpoint/endpoint-registry.h"
 #include "signal-handler.h"
 #include "file-monitor.h"
 #include "compat/valgrind.h"
@@ -210,6 +212,9 @@ main_loop_initialize_state(GlobalConfig *cfg, const gchar *persist_filename)
     return FALSE;
   if (!host_id_init(cfg->state))
     return FALSE;
+
+  /* before the drivers acquire their endpoints */
+  log_dest_endpoint_registry_restore_admin_states(cfg->state);
 
   if (!cfg_init(cfg))
     {
@@ -811,6 +816,7 @@ main_loop_read_and_init_config(MainLoop *self)
   main_loop_register_control_commands(self);
   stats_register_control_commands();
   healthcheck_register_control_commands();
+  log_dest_endpoint_register_control_commands();
   return 0;
 }
 

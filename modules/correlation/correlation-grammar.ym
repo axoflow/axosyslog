@@ -58,7 +58,6 @@ SyntheticMessage *last_message;
 %token KW_GROUPING_BY
 %token KW_INJECT_MODE
 %token KW_INHERIT_MODE
-%token KW_TIMEOUT
 %token KW_TRIGGER
 %token KW_WHERE
 %token KW_HAVING

@@ -32,6 +32,8 @@ endif()
     "afmongodb.c"
     "afmongodb-worker.h"
     "afmongodb-worker.c"
+    "afmongodb-health-check-probe.h"
+    "afmongodb-health-check-probe.c"
     "afmongodb-parser.h"
     "afmongodb-parser.c"
     "afmongodb-private.h"

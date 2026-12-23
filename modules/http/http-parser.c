@@ -24,6 +24,7 @@
 #include "driver.h"
 #include "cfg-parser.h"
 #include "http-grammar.h"
+#include "http-health-check-probe.h"
 
 extern int http_debug;
 
@@ -57,7 +58,6 @@ static CfgLexerKeyword http_keywords[] =
   { "retry",            KW_RETRY },
   { "drop",             KW_DROP },
   { "disconnect",       KW_DISCONNECT },
-  { "timeout",          KW_TIMEOUT },
   { "tls",              KW_TLS },
   { "flush_bytes",      KW_BATCH_BYTES, KWS_OBSOLETE, "The flush-bytes option is deprecated. Use batch-bytes instead." },
   { "batch_bytes",      KW_BATCH_BYTES },
@@ -82,6 +82,27 @@ CfgParser http_parser =
   .keywords = http_keywords,
   .parse = (gint (*)(CfgLexer *, gpointer *, gpointer)) http_parse,
   .cleanup = (void (*)(gpointer)) log_pipe_unref,
+};
+
+static CfgLexerKeyword http_request_probe_keywords[] =
+{
+  { "http_request",     KW_HTTP_REQUEST },
+  { "method",           KW_METHOD },
+  { "path",             KW_PATH },
+  { "body",             KW_BODY },
+  { "expect",           KW_EXPECT },
+  { NULL }
+};
+
+CfgParser http_request_probe_parser =
+{
+#if SYSLOG_NG_ENABLE_DEBUG
+  .debug_flag = &http_debug,
+#endif
+  .name = "http_request_probe",
+  .keywords = http_request_probe_keywords,
+  .parse = (gint (*)(CfgLexer *, gpointer *, gpointer)) http_parse,
+  .cleanup = (void (*)(gpointer)) log_dest_endpoint_probe_options_free,
 };
 
 CFG_PARSER_IMPLEMENT_LEXER_BINDING(http_, HTTP_, LogDriver **)

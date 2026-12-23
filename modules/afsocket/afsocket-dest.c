@@ -70,10 +70,133 @@ _connection_failure_from_errno(gint error)
     }
 }
 
+/* NOTE: every failure is followed by afsocket_dd_start_reconnect_timer() */
 static void
 _count_connection_failure(AFSocketDestDriver *self, AFSocketDestConnectionFailure failure)
 {
   stats_counter_inc(self->metrics.output_connection_failures[failure]);
+  log_dest_endpoint_reporter_failed(self->endpoint_reporter, connection_failure_reasons[failure]);
+}
+
+/* LogDestEndpoint support */
+
+static LogDestEndpointReporter *
+_lookup_endpoint_reporter(AFSocketDestDriver *self, LogDestEndpoint *endpoint)
+{
+  for (guint i = 0; i < self->endpoint_reporters->len; i++)
+    {
+      LogDestEndpointReporter *reporter = g_ptr_array_index(self->endpoint_reporters, i);
+
+      if (reporter->endpoint == endpoint)
+        return reporter;
+    }
+  return NULL;
+}
+
+/* NOTE: may run in any thread, see log_dest_endpoint_reporter_subscribe() */
+static void
+_endpoint_became_reachable(gpointer user_data)
+{
+  AFSocketDestDriver *self = (AFSocketDestDriver *) user_data;
+
+  iv_event_post(&self->endpoint_wakeup);
+}
+
+/* another driver reached our endpoint (or it was enabled using
+ * syslog-ng-ctl), retry now instead of waiting for time-reopen() */
+static void
+_reconnect_now(gpointer user_data)
+{
+  AFSocketDestDriver *self = (AFSocketDestDriver *) user_data;
+
+  if (!iv_timer_registered(&self->reconnect_timer))
+    return;
+
+  msg_debug("Destination endpoint became reachable, reconnecting",
+            evt_tag_str("endpoint", log_dest_endpoint_get_key(self->endpoint_reporter->endpoint)),
+            log_pipe_location_tag(&self->super.super.super));
+  iv_timer_unregister(&self->reconnect_timer);
+  afsocket_dd_reconnect(self);
+}
+
+static LogDestEndpointReporter *
+_add_endpoint(AFSocketDestDriver *self, const gchar *dest_name)
+{
+  LogDestEndpoint *endpoint =
+    log_dest_driver_acquire_endpoint(&self->super, transport_mapper_get_transport(self->transport_mapper), dest_name);
+
+  LogDestEndpointReporter *reporter = _lookup_endpoint_reporter(self, endpoint);
+  if (reporter)
+    {
+      log_dest_driver_release_endpoint(&self->super, endpoint);
+      return reporter;
+    }
+
+  reporter = g_new0(LogDestEndpointReporter, 1);
+  log_dest_endpoint_reporter_init(reporter, endpoint);
+  log_dest_endpoint_reporter_set_name(reporter, self->super.super.id);
+  g_ptr_array_add(self->endpoint_reporters, reporter);
+  return reporter;
+}
+
+static void
+_add_endpoint_of_dest_name(const gchar *dest_name, gpointer user_data)
+{
+  _add_endpoint((AFSocketDestDriver *) user_data, dest_name);
+}
+
+/* follow the server we are about to connect to, which changes with failover(servers()) */
+static void
+_select_endpoint(AFSocketDestDriver *self)
+{
+  main_loop_assert_main_thread();
+
+  LogDestEndpointReporter *current = self->endpoint_reporter;
+  LogDestEndpointReporter *reporter = _add_endpoint(self, afsocket_dd_get_dest_name(self));
+  if (reporter == current)
+    return;
+
+  if (current)
+    {
+      log_dest_endpoint_reporter_unsubscribe(current);
+      log_dest_endpoint_reporter_disconnected(current);
+    }
+  log_dest_endpoint_reporter_subscribe(reporter, _endpoint_became_reachable, self);
+  g_atomic_pointer_set(&self->endpoint_reporter, reporter);
+}
+
+static void
+_release_endpoints(AFSocketDestDriver *self)
+{
+  for (guint i = 0; i < self->endpoint_reporters->len; i++)
+    {
+      LogDestEndpointReporter *reporter = g_ptr_array_index(self->endpoint_reporters, i);
+      LogDestEndpoint *endpoint = reporter->endpoint;
+
+      log_dest_endpoint_reporter_deinit(reporter);
+      log_dest_driver_release_endpoint(&self->super, endpoint);
+      g_free(reporter);
+    }
+  g_ptr_array_set_size(self->endpoint_reporters, 0);
+  self->endpoint_reporter = NULL;
+
+  if (self->endpoint_wakeup_registered)
+    {
+      iv_event_unregister(&self->endpoint_wakeup);
+      self->endpoint_wakeup_registered = FALSE;
+    }
+}
+
+static void
+_init_endpoint(AFSocketDestDriver *self)
+{
+  iv_event_register(&self->endpoint_wakeup);
+  self->endpoint_wakeup_registered = TRUE;
+
+  /* all of them up front, so that e.g. health-check() can probe each */
+  if (self->foreach_dest_name)
+    self->foreach_dest_name(self, _add_endpoint_of_dest_name, self);
+  _select_endpoint(self);
 }
 
 
@@ -232,6 +355,10 @@ afsocket_dd_init_watches(AFSocketDestDriver *self)
   IV_TIMER_INIT(&self->reconnect_timer);
   self->reconnect_timer.cookie = self;
   self->reconnect_timer.handler = (void (*)(void *)) afsocket_dd_reconnect;
+
+  IV_EVENT_INIT(&self->endpoint_wakeup);
+  self->endpoint_wakeup.cookie = self;
+  self->endpoint_wakeup.handler = _reconnect_now;
 }
 
 static void
@@ -276,7 +403,6 @@ afsocket_dd_start_reconnect_timer(AFSocketDestDriver *self)
   iv_timer_register(&self->reconnect_timer);
 
   stats_counter_set(self->metrics.output_unreachable, 1);
-  g_atomic_int_set(&self->currently_unreachable, TRUE);
 }
 
 static gboolean
@@ -318,8 +444,9 @@ afsocket_dd_connected(AFSocketDestDriver *self)
 
   main_loop_assert_main_thread();
 
+  /* with failover(servers()), failing back to the primary connects here */
+  _select_endpoint(self);
   stats_counter_set(self->metrics.output_unreachable, 0);
-  g_atomic_int_set(&self->currently_unreachable, FALSE);
   msg_notice("Syslog connection established",
              evt_tag_int("fd", self->fd),
              evt_tag_str("server", g_sockaddr_format(self->dest_addr, buf2, sizeof(buf2), GSA_FULL)),
@@ -334,6 +461,7 @@ afsocket_dd_connected(AFSocketDestDriver *self)
 
   log_proto_client_restart_with_state(proto, cfg->state, afsocket_dd_format_connections_name(self));
   log_writer_reopen(self->writer, proto);
+  log_dest_endpoint_reporter_connected(self->endpoint_reporter);
   return TRUE;
 }
 
@@ -465,6 +593,7 @@ afsocket_dd_reconnect(AFSocketDestDriver *self)
 {
   gboolean addresses_resolved = afsocket_dd_setup_addresses(self);
 
+  _select_endpoint(self);
   if (!addresses_resolved)
     _count_connection_failure(self, AFSOCKET_DD_CONNECTION_FAILURE_RESOLVE);
 
@@ -739,6 +868,7 @@ afsocket_dd_setup_writer(AFSocketDestDriver *self)
         {
           self->fd = log_proto_client_get_fd(proto);
           log_writer_reopen(self->writer, proto);
+          log_dest_endpoint_reporter_connected(self->endpoint_reporter);
         }
     }
   self->connection_initialized = TRUE;
@@ -815,6 +945,7 @@ afsocket_dd_init(LogPipe *s)
   if (!_update_legacy_connection_persist_name(self))
     return FALSE;
 
+  _init_endpoint(self);
   afsocket_dd_register_stats(self);
 
   if (!_dd_init_socket(self))
@@ -868,6 +999,7 @@ afsocket_dd_deinit(LogPipe *s)
     }
 
   afsocket_dd_unregister_stats(self);
+  _release_endpoints(self);
   return log_dest_driver_deinit_method(s);
 }
 
@@ -902,6 +1034,9 @@ afsocket_dd_free(LogPipe *s)
 {
   AFSocketDestDriver *self = (AFSocketDestDriver *) s;
 
+  /* in case init() failed half-way, without a deinit() */
+  _release_endpoints(self);
+  g_ptr_array_free(self->endpoint_reporters, TRUE);
   g_free(self->driver_name);
   log_writer_options_destroy(&self->writer_options);
   g_sockaddr_unref(self->bind_addr);
@@ -915,7 +1050,8 @@ afsocket_dd_free(LogPipe *s)
 static gboolean
 afsocket_dd_reject_if_unreachable(AFSocketDestDriver *self, LogMessage *msg, const LogPathOptions *path_options)
 {
-  if (!log_path_options_may_reject(path_options) || !g_atomic_int_get(&self->currently_unreachable))
+  if (!log_path_options_may_reject(path_options) ||
+      log_dest_endpoint_reporter_is_reachable(g_atomic_pointer_get(&self->endpoint_reporter)))
     return FALSE;
 
   log_dest_driver_reject_message(&self->super, msg, path_options);
@@ -960,6 +1096,7 @@ afsocket_dd_init_instance(AFSocketDestDriver *self,
   self->connections_kept_alive_across_reloads = TRUE;
   self->connection_initialized = FALSE;
   self->driver_name = g_strdup(driver_name);
+  self->endpoint_reporters = g_ptr_array_new();
 
   self->writer_options.mark_mode = MM_GLOBAL;
   self->writer_options.stats_level = STATS_LEVEL0;

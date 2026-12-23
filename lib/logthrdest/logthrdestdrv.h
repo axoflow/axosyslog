@@ -35,6 +35,7 @@
 #include "mainloop-threaded-worker.h"
 #include "timeutils/misc.h"
 #include "template/templates.h"
+#include "endpoint/endpoint.h"
 
 #include <iv.h>
 #include <iv_event.h>
@@ -80,6 +81,8 @@ struct _LogThreadedDestWorker
   LogQueue *queue;
   struct iv_task  do_work;
   struct iv_event wake_up_event;
+  /* wake_up_event is registered, see log_threaded_dest_driver_wake_up_workers() */
+  gboolean wake_up_event_ready;
   struct iv_event shutdown_event;
   struct iv_timer timer_reopen;
   struct iv_timer timer_throttle;
@@ -101,6 +104,9 @@ struct _LogThreadedDestWorker
   time_t time_reopen;
 
   gboolean unreachable;
+
+  /* optional, set by the driver using log_threaded_dest_worker_set_endpoint() */
+  LogDestEndpointReporter endpoint_reporter;
 
   struct
   {
@@ -201,6 +207,21 @@ struct _LogThreadedDestDriver
   gint num_workers;
   gint created_workers;
   guint last_worker;
+
+  /* optional, for drivers whose workers report to no endpoint: whether
+   * the driver can deliver at all (e.g. not all of its servers are known
+   * to be down), consulted for flags(destination-failover) messages, may
+   * run in any thread */
+  gboolean (*is_reachable)(LogThreadedDestDriver *self);
+  GMutex wake_up_lock;
+
+  /* the endpoint the workers report to, see log_threaded_dest_driver_set_endpoint() */
+  struct
+  {
+    gchar *transport;
+    gchar *address;
+    gchar *url;
+  } endpoint;
 
   gboolean flush_on_key_change;
   gboolean worker_partition_autoscaling;
@@ -350,6 +371,18 @@ void log_threaded_dest_worker_init_instance(LogThreadedDestWorker *self,
                                             gint worker_index);
 void log_threaded_dest_worker_free_method(LogThreadedDestWorker *self);
 void log_threaded_dest_worker_free(LogThreadedDestWorker *self);
+void log_threaded_dest_worker_set_endpoint(LogThreadedDestWorker *self, LogDestEndpoint *endpoint);
+
+/* The endpoint all workers send to, so that each reports to it, unless
+ * the driver sets the endpoint of its workers on its own.  Call before
+ * log_threaded_dest_driver_init_method(). */
+void log_threaded_dest_driver_set_endpoint(LogThreadedDestDriver *self, const gchar *transport,
+                                           const gchar *host, gint port);
+void log_threaded_dest_driver_set_endpoint_url(LogThreadedDestDriver *self, const gchar *url);
+
+/* makes the workers retry right away, e.g. when the driver learns that
+ * one of its servers became reachable; may run in any thread */
+void log_threaded_dest_driver_wake_up_workers(LogThreadedDestDriver *self);
 
 void log_threaded_dest_worker_written_bytes_add(LogThreadedDestWorker *self, gsize b);
 void log_threaded_dest_driver_insert_msg_length_stats(LogThreadedDestDriver *self, gsize len);

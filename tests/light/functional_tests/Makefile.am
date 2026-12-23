@@ -27,11 +27,14 @@ EXTRA_DIST += \
 	tests/light/functional_tests/destination_drivers/network_destination/test_destination_reload_protocol_change.py \
 	tests/light/functional_tests/destination_drivers/network_destination/test_network_destination_transport.py \
 	tests/light/functional_tests/destination_drivers/network_destination/test_kept_alive_tls_connection_doing_handshake_after_reload.py \
+	tests/light/functional_tests/destination_drivers/network_destination/test_health_check.py \
 	tests/light/functional_tests/destination_drivers/network_destination/test_network_destination_connection_failures.py \
 	tests/light/functional_tests/destination_drivers/network_destination/test_network_destination_transport.py \
+	tests/light/functional_tests/destination_drivers/network_destination/test_shared_endpoint.py \
 	tests/light/functional_tests/destination_drivers/network_destination/test_tls_destination_verification.py \
 	tests/light/functional_tests/destination_drivers/network_destination/test_tls_destination_write_batching.py \
 	tests/light/functional_tests/destination_drivers/opentelemetry_destination/test_opentelemetry_destination_batching.py \
+	tests/light/functional_tests/destination_drivers/opentelemetry_destination/test_opentelemetry_destination_health_check.py \
 	tests/light/functional_tests/destination_drivers/opentelemetry_destination/test_opentelemetry_destination_idle_reconnect.py \
 	tests/light/functional_tests/destination_drivers/opentelemetry_destination/test_opentelemetry_destination_prefix.py \
 	tests/light/functional_tests/destination_drivers/http/test_http_destination.py \
@@ -144,5 +147,6 @@ EXTRA_DIST += \
 	tests/light/functional_tests/template_functions/slog/test_secure_logging.py \
 	tests/light/functional_tests/templates/test_template_stmt.py \
 	tests/light/functional_tests/tools/loggen/test_loggen_with_reconnect.py \
+	tests/light/functional_tests/tools/syslog_ng_ctl/test_endpoint.py \
 	tests/light/functional_tests/tools/syslog_ng_ctl/test_stop_force.py \
 	tests/light/functional_tests/value-pairs/test_value_pairs.py

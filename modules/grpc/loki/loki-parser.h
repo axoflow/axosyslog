@@ -27,6 +27,7 @@
 #include "driver.h"
 
 extern CfgParser loki_parser;
+extern CfgParser loki_grpc_health_probe_parser;
 
 CFG_PARSER_DECLARE_LEXER_BINDING(loki_, LOKI_, LogDriver **)
 

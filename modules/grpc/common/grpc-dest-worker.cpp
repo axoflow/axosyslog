@@ -46,56 +46,19 @@ DestWorker::DestWorker(GrpcDestWorker *s)
 std::shared_ptr<::grpc::ChannelCredentials>
 DestWorker::create_credentials()
 {
-  return this->owner.credentials_builder.build();
+  return this->owner.create_credentials();
 }
 
 ::grpc::ChannelArguments
 DestWorker::create_channel_args()
 {
-  ::grpc::ChannelArguments args;
-
-  if (this->owner.keepalive_time != -1)
-    args.SetInt(GRPC_ARG_KEEPALIVE_TIME_MS, this->owner.keepalive_time);
-  if (this->owner.keepalive_timeout != -1)
-    args.SetInt(GRPC_ARG_KEEPALIVE_TIMEOUT_MS, this->owner.keepalive_timeout);
-  if (this->owner.keepalive_max_pings_without_data != -1)
-    args.SetInt(GRPC_ARG_HTTP2_MAX_PINGS_WITHOUT_DATA, this->owner.keepalive_max_pings_without_data);
-
-  if (this->owner.compression)
-    args.SetCompressionAlgorithm(GRPC_COMPRESS_GZIP);
-
-  args.SetInt(GRPC_ARG_KEEPALIVE_PERMIT_WITHOUT_CALLS, 1);
-  args.SetInt(GRPC_ARG_USE_LOCAL_SUBCHANNEL_POOL, 1);
-
-  for (auto nv : this->owner.int_extra_channel_args)
-    args.SetInt(nv.first, nv.second);
-  for (auto nv : this->owner.string_extra_channel_args)
-    args.SetString(nv.first, nv.second);
-
-  return args;
+  return this->owner.create_channel_args();
 }
 
 std::shared_ptr<::grpc::Channel>
 DestWorker::create_channel()
 {
-  DestDriver *owner_ = &this->owner;
-
-  ::grpc::ChannelArguments args = this->create_channel_args();
-  auto credentials = this->create_credentials();
-  if (!credentials)
-    {
-      msg_error("Error querying gRPC credentials", log_pipe_location_tag((LogPipe *) this->super->super.owner));
-      return nullptr;
-    }
-
-  auto channel_ = ::grpc::CreateCustomChannel(owner_->get_url(), credentials, args);
-  if (!channel_)
-    {
-      msg_error("Error creating gRPC channel", log_pipe_location_tag((LogPipe *) this->super->super.owner));
-      return nullptr;
-    }
-
-  return channel_;
+  return this->owner.create_channel();
 }
 
 bool

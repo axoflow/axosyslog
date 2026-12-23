@@ -165,3 +165,151 @@ def test_http_destination_counts_refused_connection(config, syslog_ng, port_allo
 
     metric_filter = MetricFilter("syslogng_output_connection_failures_total", {"driver": "http", "reason": "connect"})
     assert wait_until_true(lambda: sum(s.value for s in config.get_prometheus_samples([metric_filter])) >= 1)
+
+
+def test_http_destination_health_check_options_do_not_clash_with_its_own(config, syslog_ng, syslog_ng_ctl, port_allocator):
+    port = port_allocator()
+    num_messages = 5
+
+    generator_source = config.create_example_msg_generator_source(
+        num=num_messages,
+        template=config.stringify("test message"),
+    )
+    # timeout() means http's own option outside of health-check(), and the probe's within
+    http_destination = config.create_http_destination(
+        port=port,
+        timeout=10,
+        health_check="tcp-connect() timeout(1) interval(1) rise(1) fall(1)",
+    )
+    config.create_logpath(statements=[generator_source, http_destination])
+
+    syslog_ng.start(config)
+
+    key = "http://127.0.0.1:{}".format(port)
+
+    def _health_checked():
+        lines = syslog_ng_ctl.endpoint("list")["stdout"].splitlines()
+        return any(line.startswith("endpoint={} ".format(key)) and " health-check=reachable" in line for line in lines)
+
+    assert wait_until_true(_health_checked)
+    assert len(http_destination.read_logs(num_messages)) == num_messages
+
+
+def _http_endpoint_line(syslog_ng_ctl, port):
+    key = "http://127.0.0.1:{}".format(port)
+    lines = [line for line in syslog_ng_ctl.endpoint("list")["stdout"].splitlines() if line.startswith("endpoint={} ".format(key))]
+    return lines[0] if lines else ""
+
+
+def _start_http_destination_with_health_check(config, syslog_ng, port, health_check):
+    generator_source = config.create_example_msg_generator_source(num=1, template=config.stringify("test message"))
+    http_destination = config.create_http_destination(port=port, health_check=health_check)
+    config.create_logpath(statements=[generator_source, http_destination])
+    syslog_ng.start(config)
+    return http_destination
+
+
+def test_http_destination_health_check_defaults_to_an_http_request(config, syslog_ng, syslog_ng_ctl, port_allocator):
+    port = port_allocator()
+    _start_http_destination_with_health_check(config, syslog_ng, port, "interval(1) timeout(1) rise(1)")
+
+    assert wait_until_true(lambda: " health-check=reachable" in _http_endpoint_line(syslog_ng_ctl, port))
+    show = syslog_ng_ctl.endpoint("show", "http://127.0.0.1:{}".format(port))["stdout"]
+    assert 'health-check: http-request(method("GET") path("/")) mode(liveness) interval(1) timeout(1) rise(1) fall(3)' in show
+
+
+def test_http_destination_health_check_with_an_unexpected_status_fails(config, syslog_ng, syslog_ng_ctl, port_allocator):
+    port = port_allocator()
+    _start_http_destination_with_health_check(
+        config, syslog_ng, port, 'http-request(method("POST") path("/ready") body("{}") expect(299)) interval(1) timeout(1) rise(1) fall(1)',
+    )
+
+    syslog_ng.wait_for_message_in_console_log("unexpected HTTP status")
+    assert " health-check=unreachable " in _http_endpoint_line(syslog_ng_ctl, port)
+
+
+def test_http_request_probe_in_a_network_destination_is_an_error(config, syslog_ng, port_allocator):
+    source = config.create_network_source(ip="localhost", port=port_allocator(), transport="tcp")
+    destination = config.create_network_destination(ip="127.0.0.1", port=port_allocator(), transport="tcp", health_check="http-request()")
+    config.create_logpath(statements=[source, destination])
+
+    with pytest.raises(Exception):
+        syslog_ng.start(config)
+    assert syslog_ng.is_message_in_console_log("http-request() works only in http() destinations")
+
+
+def test_http_destination_with_several_urls_health_checks_each(config, syslog_ng, syslog_ng_ctl, port_allocator):
+    port = port_allocator()
+    dead_port = port_allocator()
+    num_messages = 5
+
+    generator_source = config.create_example_msg_generator_source(num=num_messages, template=config.stringify("test message"))
+    http_destination = config.create_http_destination(
+        port=port,
+        url='"http://127.0.0.1:{}" "http://127.0.0.1:{}"'.format(port, dead_port),
+        workers=2,
+        health_check="interval(1) timeout(1) rise(1) fall(1)",
+    )
+    config.create_logpath(statements=[generator_source, http_destination])
+    syslog_ng.start(config)
+
+    assert wait_until_true(lambda: " health-check=reachable" in _http_endpoint_line(syslog_ng_ctl, port))
+    assert wait_until_true(lambda: " health-check=unreachable" in _http_endpoint_line(syslog_ng_ctl, dead_port))
+    show = syslog_ng_ctl.endpoint("show", "http://127.0.0.1:{}".format(dead_port))["stdout"]
+    assert "/url1" in show
+
+    # the target known to be down is not used
+    assert len(http_destination.read_logs(num_messages)) == num_messages
+
+
+def test_http_destination_with_a_templated_path_is_tracked_by_its_server(config, syslog_ng, syslog_ng_ctl, port_allocator):
+    port = port_allocator()
+    num_messages = 5
+
+    generator_source = config.create_example_msg_generator_source(num=num_messages, template=config.stringify("test message"))
+    http_destination = config.create_http_destination(
+        port=port,
+        url='"http://127.0.0.1:{}/logs/${{PROGRAM}}"'.format(port),
+        worker_partition_key='"${PROGRAM}"',
+        health_check="interval(1) timeout(1) rise(1)",
+    )
+    config.create_logpath(statements=[generator_source, http_destination])
+    syslog_ng.start(config)
+
+    assert len(http_destination.read_logs(num_messages)) == num_messages
+    assert wait_until_true(lambda: " health-check=reachable" in _http_endpoint_line(syslog_ng_ctl, port))
+
+
+def test_http_destination_with_several_urls_down_fails_over(config, syslog_ng, syslog_ng_ctl, port_allocator):
+    # log {
+    #     source(source);
+    #     log {
+    #         log { destination(http with two urls, nothing listening); flags(final); };
+    #         log { destination(secondary); flags(final); };
+    #         flags(destination-failover);
+    #     };
+    # };
+    dead_ports = [port_allocator(), port_allocator()]
+    source = config.create_network_source(ip="localhost", port=port_allocator(), transport="tcp")
+    http_destination = config.create_http_destination(
+        port=port_allocator(),
+        url=" ".join('"http://127.0.0.1:{}"'.format(port) for port in dead_ports),
+        workers=2,
+        health_check="interval(1) timeout(1) rise(1) fall(1)",
+    )
+    secondary = config.create_file_destination(file_name="secondary.log")
+    alternatives = [
+        config.create_inner_logpath(statements=[http_destination], flags="final"),
+        config.create_inner_logpath(statements=[secondary], flags="final"),
+    ]
+    config.create_logpath(statements=[source, config.create_inner_logpath(statements=alternatives, flags="destination-failover")])
+    syslog_ng.start(config)
+
+    for port in dead_ports:
+        assert wait_until_true(lambda: " health-check=unreachable" in _http_endpoint_line(syslog_ng_ctl, port))
+
+    num_messages = 10
+    messages = ["failover {:03d}".format(i) for i in range(num_messages)]
+    source.write_logs(["<13>Oct 11 22:14:15 host prog: {}".format(message) for message in messages])
+    # read_until_logs() consumes the list
+    assert len(secondary.read_until_logs(list(messages))) == num_messages

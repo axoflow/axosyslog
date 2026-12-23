@@ -60,6 +60,7 @@
 
 start
   : LL_CONTEXT_DESTINATION loki_dest { YYACCEPT; }
+  | LL_CONTEXT_HEALTH_CHECK_PROBE grpc_health_probe { *instance = (LogDriver *) $2; YYACCEPT; }
   ;
 
 loki_dest

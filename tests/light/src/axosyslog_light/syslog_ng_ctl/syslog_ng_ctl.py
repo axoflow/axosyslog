@@ -94,6 +94,13 @@ class SyslogNgCtl(object):
             command=ctl_credentials_command,
         )
 
+    def endpoint(self, subcommand, *args):
+        return self.__syslog_ng_ctl_executor.run_command(
+            self.__instance_name,
+            command_short_name="endpoint_{}".format(subcommand),
+            command=["endpoint", subcommand, *args],
+        )
+
     def is_control_socket_alive(self):
         try:
             return self.stats(reset=False)["exit_code"] == 0

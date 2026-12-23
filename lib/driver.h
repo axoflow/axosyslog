@@ -29,6 +29,8 @@
 #include "logqueue.h"
 #include "cfg.h"
 #include "signal-slot-connector/signal-slot-connector.h"
+#include "endpoint/endpoint.h"
+#include "endpoint/endpoint-probe.h"
 
 /*
  * Drivers overview
@@ -79,6 +81,11 @@ struct _LogDriverPlugin
 
   gboolean (*attach)(LogDriverPlugin *s, LogDriver *d);
   void (*detach)(LogDriverPlugin *s, LogDriver *d);
+
+  /* optional, called after the driver is initialized and before it is
+   * deinitialized, e.g. to use what the driver set up in its init() */
+  gboolean (*init)(LogDriverPlugin *s, LogDriver *d);
+  void (*deinit)(LogDriverPlugin *s, LogDriver *d);
   void (*free_fn)(LogDriverPlugin *s);
 };
 
@@ -86,6 +93,21 @@ static inline gboolean
 log_driver_plugin_attach(LogDriverPlugin *self, LogDriver *d)
 {
   return self->attach(self, d);
+}
+
+static inline gboolean
+log_driver_plugin_init(LogDriverPlugin *self, LogDriver *d)
+{
+  if (self->init)
+    return self->init(self, d);
+  return TRUE;
+}
+
+static inline void
+log_driver_plugin_deinit(LogDriverPlugin *self, LogDriver *d)
+{
+  if (self->deinit)
+    self->deinit(self, d);
 }
 
 static inline void
@@ -177,6 +199,15 @@ struct _LogDestDriver
   /* messages rejected while unreachable on a destination-failover path */
   StatsClusterKey *rejected_messages_key;
   StatsCounterItem *rejected_messages;
+
+  /* the endpoints this driver sends to, one item per acquisition, see
+   * log_dest_driver_acquire_endpoint(), NULL until the first one */
+  GPtrArray *endpoints;
+
+  /* optional: the probe health-check() uses for this driver when none is
+   * configured, e.g. one speaking the protocol of the driver, see
+   * endpoint/endpoint-probe.h */
+  LogDestEndpointProbeOptions *(*new_default_probe_options)(LogDestDriver *self);
 };
 
 /* returns a reference */
@@ -194,6 +225,28 @@ log_dest_driver_acquire_queue(LogDestDriver *self, const gchar *persist_name, gi
     }
   return q;
 }
+
+/* Endpoints (see endpoint/endpoint.h) are acquired through the driver,
+ * so that driver plugins (e.g. health-check()) can find the endpoints the
+ * driver sends to, once the driver is initialized.  The same endpoint may
+ * be acquired several times (e.g. by each worker), each acquisition needs
+ * a release.  NOTE: these run in the main thread. */
+LogDestEndpoint *log_dest_driver_acquire_endpoint(LogDestDriver *self, const gchar *transport, const gchar *address);
+LogDestEndpoint *log_dest_driver_acquire_endpoint_url(LogDestDriver *self, const gchar *url);
+void log_dest_driver_release_endpoint(LogDestDriver *self, LogDestEndpoint *endpoint);
+
+/* returns NULL if the driver has no probe of its own */
+static inline LogDestEndpointProbeOptions *
+log_dest_driver_new_default_probe_options(LogDestDriver *self)
+{
+  if (self->new_default_probe_options)
+    return self->new_default_probe_options(self);
+  return NULL;
+}
+
+/* calls @func once for each endpoint, stops when @func returns FALSE */
+typedef gboolean (*LogDestDriverEndpointFunc)(LogDestEndpoint *endpoint, gpointer user_data);
+gboolean log_dest_driver_foreach_endpoint(LogDestDriver *self, LogDestDriverEndpointFunc func, gpointer user_data);
 
 /* consumes the reference in @q */
 static inline void

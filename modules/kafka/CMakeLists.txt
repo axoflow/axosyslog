@@ -38,6 +38,8 @@ set(KAFKA_SOURCES
   kafka-internal.c
   kafka-topic-parts.h
   kafka-topic-parts.c
+  kafka-health-check-probe.h
+  kafka-health-check-probe.c
   kafka-plugin.c
 )
 

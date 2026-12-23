@@ -63,6 +63,7 @@
 
 start
   : LL_CONTEXT_DESTINATION pubsub_dest { YYACCEPT; }
+  | LL_CONTEXT_HEALTH_CHECK_PROBE grpc_health_probe { *instance = (LogDriver *) $2; YYACCEPT; }
   ;
 
 pubsub_dest

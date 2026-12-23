@@ -25,6 +25,7 @@
 
 
 #include "kafka-dest-driver.h"
+#include "kafka-health-check-probe.h"
 #include "kafka-dest-worker.h"
 #include "kafka-internal.h"
 #include "kafka-props.h"
@@ -476,6 +477,21 @@ kafka_dd_reopen(LogDriver *s)
   return TRUE;
 }
 
+/* the cluster is a single endpoint, identified by bootstrap-servers() */
+static void
+_set_endpoint(KafkaDestDriver *self)
+{
+  GString *url = g_string_new("kafka://");
+
+  for (const gchar *c = self->options.super.bootstrap_servers; *c; c++)
+    {
+      if (!g_ascii_isspace(*c))
+        g_string_append_c(url, *c);
+    }
+  log_threaded_dest_driver_set_endpoint_url(&self->super, url->str);
+  g_string_free(url, TRUE);
+}
+
 gboolean
 kafka_dd_init(LogPipe *s)
 {
@@ -521,6 +537,7 @@ kafka_dd_init(LogPipe *s)
 
     }
 
+  _set_endpoint(self);
   if (!log_threaded_dest_driver_init_method(s))
     return FALSE;
 
@@ -614,6 +631,7 @@ kafka_dd_new(GlobalConfig *cfg)
   self->super.format_stats_key = _format_stats_key;
   self->super.stats_source = stats_register_type("kafka");
   self->super.worker.construct = _construct_worker;
+  self->super.super.new_default_probe_options = kafka_dd_new_default_probe_options;
 
   g_mutex_init(&self->topics_lock);
 

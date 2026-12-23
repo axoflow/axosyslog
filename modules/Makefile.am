@@ -26,6 +26,7 @@ include modules/geoip2/Makefile.am
 include modules/getent/Makefile.am
 include modules/graphite/Makefile.am
 include modules/hook-commands/Makefile.am
+include modules/health-check/Makefile.am
 include modules/http/Makefile.am
 include modules/http-adapters/Makefile.am
 include modules/java/Makefile.am
@@ -76,6 +77,7 @@ SYSLOG_NG_MODULES	=	\
 	mod-map-value-pairs mod-tags-parser mod-xml \
 	mod-appmodel mod-openbsd mod-snmp mod-secure-logging \
 	mod-mqtt mod-regexp-parser mod-rate-limit-filter mod-metrics-probe \
+	mod-health-check \
 	mod-darwinosl \
 	mod-grpc mod-cloud-auth mod-arrow-flight mod-splunk-s2s \
 	mod-altp-proto \
@@ -96,6 +98,7 @@ modules_test_subdirs	=	\
 	modules_cef modules_diskq modules-add-contextual-data modules_getent \
 	modules_map-value-pairs modules_tagsparser modules_xml modules_appmodel \
 	modules_regexp-parser modules_rate-limit-filter modules_metrics-probe \
+	modules_health-check \
 	modules_altp-proto \
 	modules_splunk_s2s \
 	modules_lumberjack-proto

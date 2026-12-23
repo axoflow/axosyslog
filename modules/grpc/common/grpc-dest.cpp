@@ -24,6 +24,7 @@
 
 #include "grpc-dest.hpp"
 #include "grpc-dest-worker.hpp"
+#include "grpc-health-probe.h"
 
 using namespace syslogng::grpc;
 
@@ -92,6 +93,59 @@ DestDriver::set_worker_partition_key()
     }
 
   return true;
+}
+
+std::shared_ptr<::grpc::ChannelCredentials>
+DestDriver::create_credentials()
+{
+  return this->credentials_builder.build();
+}
+
+::grpc::ChannelArguments
+DestDriver::create_channel_args()
+{
+  ::grpc::ChannelArguments args;
+
+  if (this->keepalive_time != -1)
+    args.SetInt(GRPC_ARG_KEEPALIVE_TIME_MS, this->keepalive_time);
+  if (this->keepalive_timeout != -1)
+    args.SetInt(GRPC_ARG_KEEPALIVE_TIMEOUT_MS, this->keepalive_timeout);
+  if (this->keepalive_max_pings_without_data != -1)
+    args.SetInt(GRPC_ARG_HTTP2_MAX_PINGS_WITHOUT_DATA, this->keepalive_max_pings_without_data);
+
+  if (this->compression)
+    args.SetCompressionAlgorithm(GRPC_COMPRESS_GZIP);
+
+  args.SetInt(GRPC_ARG_KEEPALIVE_PERMIT_WITHOUT_CALLS, 1);
+  args.SetInt(GRPC_ARG_USE_LOCAL_SUBCHANNEL_POOL, 1);
+
+  for (auto nv : this->int_extra_channel_args)
+    args.SetInt(nv.first, nv.second);
+  for (auto nv : this->string_extra_channel_args)
+    args.SetString(nv.first, nv.second);
+
+  return args;
+}
+
+std::shared_ptr<::grpc::Channel>
+DestDriver::create_channel()
+{
+  ::grpc::ChannelArguments args = this->create_channel_args();
+  auto credentials = this->create_credentials();
+  if (!credentials)
+    {
+      msg_error("Error querying gRPC credentials", log_pipe_location_tag((LogPipe *) this->super));
+      return nullptr;
+    }
+
+  auto channel_ = ::grpc::CreateCustomChannel(this->get_url(), credentials, args);
+  if (!channel_)
+    {
+      msg_error("Error creating gRPC channel", log_pipe_location_tag((LogPipe *) this->super));
+      return nullptr;
+    }
+
+  return channel_;
 }
 
 bool
@@ -351,11 +405,44 @@ _deinit(LogPipe *s)
   return self->cpp->deinit();
 }
 
+/* the endpoint of a gRPC target, e.g. "dns:///otel:4317" -> grpc://otel:4317 */
+static std::string
+_format_endpoint_address(const std::string &url)
+{
+  static const char *schemes[] = {"dns:///", "dns:", "ipv4:", "ipv6:"};
+  std::string target = url;
+
+  for (const char *prefix : schemes)
+    {
+      if (target.rfind(prefix, 0) == 0)
+        {
+          target.erase(0, strlen(prefix));
+          break;
+        }
+    }
+
+  if (target.rfind("unix:", 0) == 0)
+    return target;
+
+  /* the default port of gRPC */
+  std::string::size_type bracket = target.rfind(']');
+  std::string::size_type colon = target.rfind(':');
+  if (colon == std::string::npos || (bracket != std::string::npos && colon < bracket))
+    target += ":443";
+  return target;
+}
+
 static LogThreadedDestWorker *
 _construct_worker(LogThreadedDestDriver *s, gint worker_index)
 {
   GrpcDestDriver *self = (GrpcDestDriver *) s;
-  return self->cpp->construct_worker(worker_index);
+  LogThreadedDestWorker *worker = self->cpp->construct_worker(worker_index);
+
+  std::string address = _format_endpoint_address(self->cpp->get_url());
+  LogDestEndpoint *endpoint = log_dest_driver_acquire_endpoint(&s->super, "grpc", address.c_str());
+  if (endpoint)
+    log_threaded_dest_worker_set_endpoint(worker, endpoint);
+  return worker;
 }
 
 static void
@@ -379,6 +466,7 @@ grpc_dd_new(GlobalConfig *cfg, const gchar *stats_name)
   self->super.super.super.super.generate_persist_name = _generate_persist_name;
 
   self->super.worker.construct = _construct_worker;
+  self->super.super.new_default_probe_options = grpc_dd_new_default_probe_options;
   self->super.stats_source = stats_register_type(stats_name);
   self->super.format_stats_key = _format_stats_key;
 

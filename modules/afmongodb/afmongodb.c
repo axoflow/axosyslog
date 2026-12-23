@@ -23,6 +23,7 @@
 
 
 #include "afmongodb.h"
+#include "afmongodb-health-check-probe.h"
 #include "afmongodb-parser.h"
 #include "afmongodb-worker.h"
 #include "apphook.h"
@@ -289,6 +290,8 @@ _init(LogPipe *s)
   if (!afmongodb_dd_client_pool_init(self))
     return FALSE;
 
+  /* the servers of uri() are a single endpoint */
+  log_threaded_dest_driver_set_endpoint_url(&self->super, self->uri_str->str);
   if (!log_threaded_dest_driver_init_method(s))
     return FALSE;
 
@@ -394,6 +397,7 @@ afmongodb_dd_new(GlobalConfig *cfg)
   self->super.format_stats_key = _format_stats_key;
   self->super.stats_source = stats_register_type("mongodb");
   self->super.worker.construct = afmongodb_dw_new;
+  self->super.super.new_default_probe_options = afmongodb_dd_new_default_probe_options;
 
   LogTemplate *template = log_template_new(cfg, NULL);
   log_template_compile_literal_string(template, "messages");

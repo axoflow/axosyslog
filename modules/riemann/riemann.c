@@ -251,6 +251,21 @@ _value_pairs_always_exclude_properties(RiemannDestDriver *self)
     value_pairs_add_glob_pattern(self->fields.attributes, properties[i], FALSE);
 }
 
+static const gchar *
+_format_transport(riemann_client_type_t type)
+{
+  switch (type)
+    {
+    case RIEMANN_CLIENT_UDP:
+      return "udp";
+    case RIEMANN_CLIENT_TLS:
+      return "tls";
+    case RIEMANN_CLIENT_TCP:
+    default:
+      return "tcp";
+    }
+}
+
 static gboolean
 riemann_dd_init(LogPipe *s)
 {
@@ -264,6 +279,7 @@ riemann_dd_init(LogPipe *s)
   if (self->port == -1)
     self->port = 5555;
 
+  log_threaded_dest_driver_set_endpoint(&self->super, _format_transport(self->type), self->server, self->port);
   if (!log_threaded_dest_driver_init_method(s))
     return FALSE;
 

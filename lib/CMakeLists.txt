@@ -17,6 +17,7 @@ add_subdirectory(ack-tracker)
 add_subdirectory(compat)
 add_subdirectory(control)
 add_subdirectory(healthcheck)
+add_subdirectory(endpoint)
 add_subdirectory(debugger)
 add_subdirectory(filter)
 add_subdirectory(filterx)
@@ -46,6 +47,7 @@ set(LIB_SUBDIR_HEADERS
     ${COMPAT_HEADERS}
     ${CONTROL_HEADERS}
     ${HEALTHCHECK_HEADERS}
+    ${ENDPOINT_HEADERS}
     ${DEBUGGER_HEADERS}
     ${FILTER_HEADERS}
     ${FILTERX_HEADERS}
@@ -275,6 +277,7 @@ set(LIB_SOURCES
     ${COMPAT_SOURCES}
     ${CONTROL_SOURCES}
     ${HEALTHCHECK_SOURCES}
+    ${ENDPOINT_SOURCES}
     ${DEBUGGER_SOURCES}
     ${FILTER_SOURCES}
     ${FILTERX_SOURCES}
@@ -472,6 +475,7 @@ install(FILES ${VALUE_PAIRS_HEADERS} DESTINATION include/syslog-ng/value-pairs)
 install(FILES ${COMPAT_HEADERS} DESTINATION include/syslog-ng/compat)
 install(FILES ${CONTROL_HEADERS} DESTINATION include/syslog-ng/control)
 install(FILES ${HEALTHCHECK_HEADERS} DESTINATION include/syslog-ng/healthcheck)
+install(FILES ${ENDPOINT_HEADERS} DESTINATION include/syslog-ng/endpoint)
 install(FILES ${DEBUGGER_HEADERS} DESTINATION include/syslog-ng/debugger)
 install(FILES ${FILTER_HEADERS} DESTINATION include/syslog-ng/filter)
 install(FILES ${FILTERX_HEADERS} DESTINATION include/syslog-ng/filterx)

@@ -54,7 +54,6 @@ static CfgLexerKeyword cloud_auth_keywords[] =
   { "gcp_auth_header_params",        KW_GCP_AUTH_HEADER_PARAMS },
   { "ca_file",                       KW_CA_FILE },
   { "ca_dir",                        KW_CA_DIR },
-  { "timeout",                       KW_TIMEOUT },
   { NULL }
 };
 

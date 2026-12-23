@@ -74,7 +74,6 @@ CloudAuthenticator *last_authenticator;
 %token KW_GCP_AUTH_HEADER_PARAMS
 %token KW_CA_FILE
 %token KW_CA_DIR
-%token KW_TIMEOUT
 
 %%
 

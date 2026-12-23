@@ -52,4 +52,6 @@ CfgParser bigquery_parser =
   .cleanup = (void (*)(gpointer)) log_pipe_unref,
 };
 
+GRPC_HEALTH_PROBE_PARSER(bigquery, bigquery_parse);
+
 CFG_PARSER_IMPLEMENT_LEXER_BINDING(bigquery_, BIGQUERY_, LogDriver **)
