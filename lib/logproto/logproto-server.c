@@ -27,6 +27,9 @@
 #include "plugin.h"
 #include "plugin-types.h"
 #include "ack-tracker/ack_tracker_factory.h"
+#include "stats/stats-registry.h"
+#include "stats/stats-cluster-single.h"
+#include "metrics/metric-names.h"
 
 /**
  * Find the character terminating the buffer.
@@ -121,8 +124,38 @@ log_proto_server_validate_options_method(LogProtoServer *s)
 }
 
 void
+log_proto_server_register_stats_method(LogProtoServer *self, StatsClusterKeyBuilder *kb)
+{
+  stats_cluster_key_builder_push(kb);
+  stats_cluster_key_builder_set_name(kb, METRIC(input_transport_errors_total));
+  stats_cluster_key_builder_add_label(kb, stats_cluster_label("reason", "message-truncated"));
+  StatsClusterKey *message_truncated_key = stats_cluster_key_builder_build_single(kb);
+  stats_cluster_key_builder_pop(kb);
+
+  stats_lock();
+  {
+    stats_register_counter(STATS_LEVEL1, message_truncated_key, SC_TYPE_SINGLE_VALUE,
+                           &self->metrics.message_truncated);
+  }
+  stats_unlock();
+
+  stats_cluster_key_free(message_truncated_key);
+}
+
+static void
+_unregister_stats(LogProtoServer *self)
+{
+  stats_lock();
+  {
+    stats_unregister_counter_item(&self->metrics.message_truncated);
+  }
+  stats_unlock();
+}
+
+void
 log_proto_server_free_method(LogProtoServer *self)
 {
+  _unregister_stats(self);
   log_transport_stack_shutdown(&self->transport_stack);
   log_transport_stack_deinit(&self->transport_stack);
 }
@@ -140,6 +173,7 @@ log_proto_server_init(LogProtoServer *self, LogTransport *transport, const LogPr
 {
   self->validate_options = log_proto_server_validate_options_method;
   self->free_fn = log_proto_server_free_method;
+  self->register_stats = log_proto_server_register_stats_method;
   self->options = options;
   log_transport_stack_init(&self->transport_stack, transport);
 }

@@ -29,6 +29,8 @@
 #include "persist-state.h"
 #include "transport/transport-aux-data.h"
 #include "ack-tracker/bookmark.h"
+#include "stats/stats-cluster-key-builder.h"
+#include "stats/stats-counter.h"
 
 typedef struct _LogProtoServer LogProtoServer;
 typedef struct _LogProtoServerOptions LogProtoServerOptions;
@@ -90,6 +92,14 @@ struct _LogProtoServer
    */
   LogProtoServer *proto_replacement;
 
+  struct
+  {
+    /* a message larger than log-msg-size() was cut, either trimmed or split */
+    StatsCounterItem *message_truncated;
+  } metrics;
+  /* the message returned by the last fetch() was cut */
+  gboolean fetched_message_truncated;
+
   /* NOTE: a proto that requests write-only readiness while the window is
    * exhausted promises that the fetch() which follows returns no message.  A
    * broken promise trips the window assertion in log_source_post().
@@ -98,6 +108,8 @@ struct _LogProtoServer
   gboolean (*restart_with_state)(LogProtoServer *s, PersistState *state, const gchar *persist_name);
   LogProtoStatus (*fetch)(LogProtoServer *s, const guchar **msg, gsize *msg_len, gboolean *may_read,
                           LogTransportAuxData *aux, Bookmark *bookmark);
+  /* the counters are unregistered by free_fn */
+  void (*register_stats)(LogProtoServer *s, StatsClusterKeyBuilder *kb);
   LogProtoStatus (*fetch_structured)(LogProtoServer *s, LogMessage **msg, LogTransportAuxData *aux, Bookmark *bookmark);
   gboolean (*validate_options)(LogProtoServer *s);
   void (*free_fn)(LogProtoServer *s);
@@ -137,9 +149,32 @@ static inline LogProtoStatus
 log_proto_server_fetch(LogProtoServer *s, const guchar **msg, gsize *msg_len, gboolean *may_read,
                        LogTransportAuxData *aux, Bookmark *bookmark)
 {
+  s->fetched_message_truncated = FALSE;
   if (s->status == LPS_SUCCESS)
     return s->fetch(s, msg, msg_len, may_read, aux, bookmark);
   return s->status;
+}
+
+/* To be called by fetch() when the message it returns was cut at
+ * log-msg-size(), either trimmed or split. */
+static inline void
+log_proto_server_mark_message_truncated(LogProtoServer *s)
+{
+  stats_counter_inc(s->metrics.message_truncated);
+  s->fetched_message_truncated = TRUE;
+}
+
+static inline gboolean
+log_proto_server_is_fetched_message_truncated(LogProtoServer *s)
+{
+  return s->fetched_message_truncated;
+}
+
+static inline void
+log_proto_server_register_stats(LogProtoServer *s, StatsClusterKeyBuilder *kb)
+{
+  if (s->register_stats)
+    s->register_stats(s, kb);
 }
 
 static inline gint
@@ -193,6 +228,7 @@ gboolean log_proto_server_validate_options_method(LogProtoServer *s);
 void log_proto_server_init(LogProtoServer *s, LogTransport *transport, const LogProtoServerOptions *options);
 void log_proto_server_free_method(LogProtoServer *s);
 void log_proto_server_free(LogProtoServer *s);
+void log_proto_server_register_stats_method(LogProtoServer *s, StatsClusterKeyBuilder *kb);
 
 static inline void
 log_proto_server_set_ack_tracker(LogProtoServer *s, AckTracker *ack_tracker)

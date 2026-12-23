@@ -31,6 +31,7 @@ from axosyslog_light.syslog_ng_ctl.prometheus_stats_handler import MetricFilter
 
 #  Only for TCP/TLS transport errors, not for UDP
 METRIC_NAME = "syslogng_input_transport_errors_total"
+TAGS_TEMPLATE = r'"${TAGS}\n"'
 
 
 def _get_samples(config, reason):
@@ -147,3 +148,72 @@ def test_tls_wrong_client_cert_metric(config, syslog_ng, port_allocator, testcas
     assert len(samples) == 1
     assert samples[0].labels["tls_error"] == "0A0000C7"
     assert samples[0].labels["tls_error_string"] == "SSL routines::peer did not return a certificate"
+
+
+def _send_raw(port, data):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.connect(("localhost", port))
+    sock.sendall(data)
+    sock.close()
+
+
+def test_message_truncated_metric_framed(config, syslog_ng, port_allocator, testcase_parameters):
+    config.update_global_options(stats_level=1, log_msg_size=64, trim_large_messages="yes")
+
+    source = config.create_syslog_source(
+        ip="localhost",
+        port=port_allocator(),
+        transport="tcp",
+    )
+    file_destination = config.create_file_destination(file_name="output.log", template=TAGS_TEMPLATE)
+    config.create_logpath(statements=[source, file_destination])
+
+    syslog_ng.start(config)
+
+    message = b"<13>1 - host prog - - - " + b"x" * 100
+    _send_raw(source.options["port"], b"%d %s" % (len(message), message))
+
+    assert wait_until_true(lambda: _get_metric_value(config, "message-truncated") == 1)
+    assert _get_metric_value(config, "invalid-frame-header") == 0
+    assert "message.truncated" in file_destination.read_log().strip().split(",")
+
+
+def test_too_large_frame_counts_as_invalid_frame_header(config, syslog_ng, port_allocator, testcase_parameters):
+    config.update_global_options(stats_level=1, log_msg_size=64)
+
+    source = config.create_syslog_source(
+        ip="localhost",
+        port=port_allocator(),
+        transport="tcp",
+    )
+    file_destination = config.create_file_destination(file_name="output.log")
+    config.create_logpath(statements=[source, file_destination])
+
+    syslog_ng.start(config)
+
+    message = b"<13>1 - host prog - - - " + b"x" * 100
+    _send_raw(source.options["port"], b"%d %s" % (len(message), message))
+
+    assert wait_until_true(lambda: _get_metric_value(config, "invalid-frame-header") == 1)
+    assert _get_metric_value(config, "message-truncated") == 0
+
+
+def test_message_truncated_metric_text(config, syslog_ng, port_allocator, testcase_parameters):
+    config.update_global_options(stats_level=1, log_msg_size=64)
+
+    source = config.create_network_source(
+        ip="localhost",
+        port=port_allocator(),
+        transport="tcp",
+    )
+    file_destination = config.create_file_destination(file_name="output.log", template=TAGS_TEMPLATE)
+    config.create_logpath(statements=[source, file_destination])
+
+    syslog_ng.start(config)
+
+    _send_raw(source.options["port"], b"<13>short message\n<13>" + b"x" * 100 + b"\n")
+
+    # the long line is split in two, both pieces are incomplete
+    assert wait_until_true(lambda: _get_metric_value(config, "message-truncated") == 2)
+    tags = [line.strip().split(",") for line in file_destination.read_logs(3)]
+    assert ["message.truncated" in t for t in tags] == [False, True, True]

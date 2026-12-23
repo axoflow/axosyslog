@@ -69,7 +69,6 @@ typedef struct _LogProtoFramedServer
 
   struct
   {
-    StatsClusterKey *invalid_frame_header_key;
     StatsCounterItem *invalid_frame_header_counter;
   } metrics;
 } LogProtoFramedServer;
@@ -319,6 +318,8 @@ _on_frame_extract(LogProtoFramedServer *self, LogProtoStatus *status)
           msg_error("Incoming frame larger than log_msg_size()",
                     evt_tag_int("log_msg_size", self->super.options->max_msg_size),
                     evt_tag_int("frame_length", self->frame_len));
+          /* the frame header is valid, but we can't take a frame this large */
+          stats_counter_inc(self->metrics.invalid_frame_header_counter);
           *status = LPS_ERROR;
           return LPFSSCTRL_RETURN_WITH_STATUS;
         }
@@ -347,6 +348,7 @@ _on_trim_message(LogProtoFramedServer *self, const guchar **msg, gsize *msg_len,
       *msg = &self->buffer[self->buffer_pos];
       *msg_len = self->buffer_end - self->buffer_pos;
       self->frame_len -= *msg_len;
+      log_proto_server_mark_message_truncated(&self->super);
 
       self->state = LPFSS_CONSUME_TRIMMED;
       self->half_message_in_buffer = TRUE;
@@ -443,24 +445,26 @@ _step_state_machine(LogProtoFramedServer *self, const guchar **msg, gsize *msg_l
 }
 
 static void
-_register_stats(LogProtoFramedServer *self, StatsClusterKeyBuilder *kb)
+log_proto_framed_server_register_stats(LogProtoServer *s, StatsClusterKeyBuilder *kb)
 {
-  if (!kb)
-    return;
+  LogProtoFramedServer *self = (LogProtoFramedServer *) s;
+
+  log_proto_server_register_stats_method(s, kb);
 
   stats_cluster_key_builder_push(kb);
   stats_cluster_key_builder_set_name(kb, METRIC(input_transport_errors_total));
   stats_cluster_key_builder_add_label(kb, stats_cluster_label("reason", "invalid-frame-header"));
-
-  self->metrics.invalid_frame_header_key = stats_cluster_key_builder_build_single(kb);
+  StatsClusterKey *invalid_frame_header_key = stats_cluster_key_builder_build_single(kb);
   stats_cluster_key_builder_pop(kb);
 
   stats_lock();
   {
-    stats_register_counter(STATS_LEVEL1, self->metrics.invalid_frame_header_key, SC_TYPE_SINGLE_VALUE,
+    stats_register_counter(STATS_LEVEL1, invalid_frame_header_key, SC_TYPE_SINGLE_VALUE,
                            &self->metrics.invalid_frame_header_counter);
   }
   stats_unlock();
+
+  stats_cluster_key_free(invalid_frame_header_key);
 }
 
 static LogProtoStatus
@@ -486,18 +490,11 @@ log_proto_framed_server_fetch(LogProtoServer *s, const guchar **msg, gsize *msg_
 static void
 _unregister_stats(LogProtoFramedServer *self)
 {
-  if (!self->metrics.invalid_frame_header_key)
-    return;
-
   stats_lock();
   {
-    stats_unregister_counter(self->metrics.invalid_frame_header_key, SC_TYPE_SINGLE_VALUE,
-                             &self->metrics.invalid_frame_header_counter);
+    stats_unregister_counter_item(&self->metrics.invalid_frame_header_counter);
   }
   stats_unlock();
-
-  stats_cluster_key_free(self->metrics.invalid_frame_header_key);
-  self->metrics.invalid_frame_header_key = NULL;
 }
 
 static void
@@ -513,8 +510,7 @@ log_proto_framed_server_free(LogProtoServer *s)
 }
 
 LogProtoServer *
-log_proto_framed_server_new(LogTransport *transport, const LogProtoServerOptions *options,
-                            StatsClusterKeyBuilder *kb)
+log_proto_framed_server_new(LogTransport *transport, const LogProtoServerOptions *options)
 {
   LogProtoFramedServer *self = g_new0(LogProtoFramedServer, 1);
 
@@ -522,10 +518,9 @@ log_proto_framed_server_new(LogTransport *transport, const LogProtoServerOptions
   self->super.poll_prepare = log_proto_framed_server_poll_prepare;
   self->super.fetch = log_proto_framed_server_fetch;
   self->super.free_fn = log_proto_framed_server_free;
+  self->super.register_stats = log_proto_framed_server_register_stats;
   self->half_message_in_buffer = FALSE;
   self->state = LPFSS_FRAME_READ;
-
-  _register_stats(self, kb);
 
   return &self->super;
 }

@@ -139,7 +139,8 @@ struct _KafkaSourceDriver
   StatsAggregator *max_message_size;
   StatsAggregator *average_messages_size;
   StatsAggregator *CPS;
-
+  /* topic -> message-truncated StatsCounterItem, registered with stats_topics */
+  GHashTable *stats_topic_message_truncated;
 };
 
 void kafka_sd_merge_config(LogDriver *d, GList *props);
@@ -161,7 +162,8 @@ void kafka_sd_set_separate_worker_queues(LogDriver *s, gboolean new_value);
 void kafka_sd_set_store_kafka_metadata(LogDriver *s, gboolean new_value);
 void kafka_sd_set_log_msg_size(LogDriver *s, gint log_msg_size);
 
-LogMessage *kafka_sd_parse_payload(KafkaSourceDriver *self, const guchar *payload, gsize length);
+LogMessage *kafka_sd_parse_payload(KafkaSourceDriver *self, const gchar *topic,
+                                   const guchar *payload, gsize length);
 
 LogDriver *kafka_sd_new(GlobalConfig *cfg);
 

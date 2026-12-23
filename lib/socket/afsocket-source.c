@@ -138,6 +138,11 @@ afsocket_sc_init(LogPipe *s)
   gboolean restored_kept_alive_source = !!self->reader;
   if (!restored_kept_alive_source)
     {
+      /* LogSource adds the id label to kb only when the reader is initialized,
+       * the proto and the transports build their keys now */
+      stats_cluster_key_builder_push(kb);
+      stats_cluster_key_builder_add_label(kb, stats_cluster_label("id", self->owner->super.super.id));
+
       if (self->owner->construct_proto)
         proto = self->owner->construct_proto(self, kb);
       else
@@ -157,6 +162,7 @@ afsocket_sc_init(LogPipe *s)
         }
 
       log_transport_stack_register_stats(&proto->transport_stack, kb);
+      log_proto_server_register_stats(proto, kb);
 
       /* NOTE: intentionally conditional.  restart_with_state() binds the proto
        * to a single persist entry named after the driver and shared by all of
@@ -176,6 +182,8 @@ afsocket_sc_init(LogPipe *s)
               return FALSE;
             }
         }
+
+      stats_cluster_key_builder_pop(kb);
 
       self->reader = log_reader_new(s->cfg);
       log_pipe_set_options(&self->reader->super.super, &self->super.options);
