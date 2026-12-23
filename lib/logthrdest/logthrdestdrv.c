@@ -1025,12 +1025,11 @@ _register_worker_stats(LogThreadedDestWorker *self)
 static void
 _unregister_worker_stats(LogThreadedDestWorker *self)
 {
-  stats_byte_counter_deinit(&self->metrics.written_bytes, self->metrics.output_event_bytes_key);
+  stats_byte_counter_deinit(&self->metrics.written_bytes);
 
   stats_lock();
   {
-    stats_unregister_counter(self->metrics.output_unreachable_key, SC_TYPE_SINGLE_VALUE,
-                             &self->metrics.output_unreachable);
+    stats_unregister_counter(&self->metrics.output_unreachable);
   }
   stats_unlock();
 
@@ -1781,15 +1780,13 @@ _unregister_driver_stats(LogThreadedDestDriver *self)
   _unregister_driver_aggregated_stats(self);
   stats_lock();
   {
-    stats_unregister_counter(self->metrics.output_events_key, SC_TYPE_DROPPED, &self->metrics.dropped_messages);
-    stats_unregister_counter(self->metrics.output_events_key, SC_TYPE_WRITTEN, &self->metrics.written_messages);
-    stats_unregister_counter(self->metrics.processed_key, SC_TYPE_SINGLE_VALUE, &self->metrics.processed_messages);
-    stats_unregister_counter(self->metrics.output_event_retries_key, SC_TYPE_SINGLE_VALUE,
-                             &self->metrics.output_event_retries);
-    stats_unregister_counter(self->metrics.active_partitions_key, SC_TYPE_SINGLE_VALUE,
-                             &self->metrics.active_partitions);
-    stats_unregister_counter(self->metrics.workers_key, SC_TYPE_SINGLE_VALUE, &self->metrics.workers);
-    stats_unregister_counter(self->metrics.batch_timedout_key, SC_TYPE_SINGLE_VALUE, &self->metrics.batch_timedout);
+    stats_unregister_counter(&self->metrics.dropped_messages);
+    stats_unregister_counter(&self->metrics.written_messages);
+    stats_unregister_counter(&self->metrics.processed_messages);
+    stats_unregister_counter(&self->metrics.output_event_retries);
+    stats_unregister_counter(&self->metrics.active_partitions);
+    stats_unregister_counter(&self->metrics.workers);
+    stats_unregister_counter(&self->metrics.batch_timedout);
   }
   stats_unlock();
 

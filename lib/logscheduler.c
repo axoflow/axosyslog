@@ -258,10 +258,8 @@ _partition_clear(LogSchedulerPartition *partition)
   g_assert(iv_list_empty(&partition->batches));
   stats_lock();
   {
-    stats_unregister_counter(&partition->metrics.assigned_events_total_key, SC_TYPE_SINGLE_VALUE,
-                             &partition->metrics.assigned_events_total);
-    stats_unregister_counter(&partition->metrics.processed_events_total_key, SC_TYPE_SINGLE_VALUE,
-                             &partition->metrics.processed_events_total);
+    stats_unregister_counter(&partition->metrics.assigned_events_total);
+    stats_unregister_counter(&partition->metrics.processed_events_total);
     stats_cluster_key_cloned_free(&partition->metrics.assigned_events_total_key);
     stats_cluster_key_cloned_free(&partition->metrics.processed_events_total_key);
   }
@@ -480,25 +478,13 @@ _register_aggregated_stats(LogScheduler *self)
 static inline void
 _unregister_aggregated_stats(LogScheduler *self)
 {
-  StatsClusterKey sc_key;
-  StatsClusterLabel labels[] = { stats_cluster_label("parallelize", self->id),
-                                 stats_cluster_label("measurement_point", "input")
-                               };
-  stats_cluster_hist_key_set(&sc_key, METRIC(event_processing_latency_seconds), labels, G_N_ELEMENTS(labels));
-  stats_cluster_key_add_unit(&sc_key, SCU_MILLISECONDS);
-
   stats_aggregator_lock();
   stats_unregister_aggregator(&self->processing_latency);
   stats_aggregator_unlock();
 
-  StatsClusterLabel labels2[] = { stats_cluster_label("parallelize", self->id) };
-  stats_cluster_hist_key_set(&sc_key, METRIC(parallelized_batch_size), labels2, G_N_ELEMENTS(labels2));
-
   stats_aggregator_lock();
   stats_unregister_aggregator(&self->batch_size);
   stats_aggregator_unlock();
-
-  stats_cluster_hist_key_set(&sc_key, METRIC(parallelized_input_batch_size), labels2, G_N_ELEMENTS(labels2));
 
   stats_aggregator_lock();
   stats_unregister_aggregator(&self->input_batch_size);
@@ -523,11 +509,7 @@ static void
 _deinit_scheduler_metrics(LogScheduler *self)
 {
   stats_lock();
-  {
-    StatsClusterKey sc_key;
-    stats_cluster_single_key_set(&sc_key, METRIC(parallelize_failed_events_total), NULL, 0);
-    stats_unregister_counter(&sc_key, SC_TYPE_SINGLE_VALUE, &self->parallelize_failed_events_total);
-  }
+  stats_unregister_counter(&self->parallelize_failed_events_total);
   stats_unlock();
 
   _unregister_aggregated_stats(self);

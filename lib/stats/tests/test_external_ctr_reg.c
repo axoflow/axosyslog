@@ -130,7 +130,7 @@ Test(stats_external_counter, reset_counter_is_disabled_for_external_counters)
     StatsCluster *sc = stats_register_external_counter(0, &sc_key, SC_TYPE_PROCESSED, &test_ctr);
     counter = stats_cluster_get_counter(sc, SC_TYPE_PROCESSED);
     cr_expect(eq(ptr, &sc->counter_group.counters[SC_TYPE_PROCESSED], counter));
-    stats_unregister_counter(&sc_key, SC_TYPE_PROCESSED, &counter);
+    stats_unregister_counter(&counter);
     cr_expect(zero(ptr, counter));
     cr_expect(ne(ptr, sc->counter_group.counters[SC_TYPE_PROCESSED].value_ref, &test_ctr));
     atomic_gssize *embedded_ctr = &(sc->counter_group.counters[SC_TYPE_PROCESSED].value);
@@ -158,7 +158,7 @@ Test(stats_external_counter, register_same_ctr_as_internal_after_external_unregi
     stats_cluster_logpipe_key_legacy_set(&sc_key, SCS_GLOBAL, "test_ctr", NULL);
     stats_register_external_counter(0, &sc_key, SC_TYPE_PROCESSED, &test_ctr);
     counter = stats_get_counter(&sc_key, SC_TYPE_PROCESSED);
-    stats_unregister_counter(&sc_key, SC_TYPE_PROCESSED, &counter);
+    stats_unregister_counter(&counter);
     stats_register_counter(0, &sc_key, SC_TYPE_PROCESSED, &counter);
     cr_expect(ne(ptr, counter->value_ref, &test_ctr));
     stats_counter_inc(counter);
@@ -178,7 +178,7 @@ Test(stats_external_counter, register_same_ctr_as_external_after_internal_unregi
     StatsClusterKey sc_key;
     stats_cluster_logpipe_key_legacy_set(&sc_key, SCS_GLOBAL, "test_ctr", NULL);
     stats_register_counter(0, &sc_key, SC_TYPE_PROCESSED, &counter);
-    stats_unregister_counter(&sc_key, SC_TYPE_PROCESSED, &counter);
+    stats_unregister_counter(&counter);
     // assert, SIGABRT:
     stats_register_external_counter(0, &sc_key, SC_TYPE_PROCESSED, &test_ctr);
     // this is because we are not unset the live mask even when the use_ctr is 0...
@@ -204,7 +204,7 @@ Test(stats_external_counter, re_register_internal_ctr_as_external, .signal = SIG
     StatsClusterKey sc_key;
     stats_cluster_logpipe_key_legacy_set(&sc_key, SCS_GLOBAL, "test_ctr", NULL);
     stats_register_counter(0, &sc_key, SC_TYPE_PROCESSED, &internal_counter);
-    stats_unregister_counter(&sc_key, SC_TYPE_PROCESSED, &internal_counter);
+    stats_unregister_counter(&internal_counter);
     cr_expect(zero(ptr, internal_counter));
     // assert, SIGABRT:
     stats_register_external_counter(0, &sc_key, SC_TYPE_PROCESSED, &test_ctr);
@@ -232,8 +232,8 @@ Test(stats_external_counter, re_register_external_ctr_as_internal)
     external_counter = stats_get_counter(&sc_key, SC_TYPE_PROCESSED);
     cr_expect(not(zero(ptr, external_counter)));
     stats_register_counter(0, &sc_key, SC_TYPE_PROCESSED, &internal_counter);
-    stats_unregister_counter(&sc_key, SC_TYPE_PROCESSED, &internal_counter);
-    stats_unregister_counter(&sc_key, SC_TYPE_PROCESSED, &tmp_counter);
+    stats_unregister_counter(&internal_counter);
+    stats_unregister_counter(&tmp_counter);
     stats_register_counter(0, &sc_key, SC_TYPE_PROCESSED, &internal_counter);
     stats_counter_inc(internal_counter);
     cr_expect(eq(sz, stats_counter_get(internal_counter), 1));

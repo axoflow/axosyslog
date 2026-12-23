@@ -118,12 +118,8 @@ filter_call_free(FilterExprNode *s)
   filter_expr_unref(self->filter_expr);
 
   stats_lock();
-  StatsClusterKey sc_key;
-  StatsClusterLabel labels[] = { stats_cluster_label("id", self->rule) };
-  stats_cluster_logpipe_key_set(&sc_key, METRIC(filtered_events_total), labels, G_N_ELEMENTS(labels));
-  stats_cluster_logpipe_key_add_legacy_alias(&sc_key, SCS_FILTER, self->rule, NULL );
-  stats_unregister_counter(&sc_key, SC_TYPE_MATCHED, &self->super.matched);
-  stats_unregister_counter(&sc_key, SC_TYPE_NOT_MATCHED, &self->super.not_matched);
+  stats_unregister_counter(&self->super.matched);
+  stats_unregister_counter(&self->super.not_matched);
   stats_unlock();
 
   g_free((gchar *) self->super.type);

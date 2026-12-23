@@ -240,13 +240,12 @@ _inc_tls_handshake_error_counter(LogTransportTLS *self)
   StatsClusterKey *key = stats_cluster_key_builder_build_single(self->kb);
   stats_cluster_key_builder_pop(self->kb);
 
-  StatsCluster *cluster;
   StatsCounterItem *counter;
   stats_lock();
   {
-    cluster = stats_register_dynamic_counter(STATS_LEVEL1, key, SC_TYPE_SINGLE_VALUE, &counter);
+    stats_register_dynamic_counter(STATS_LEVEL1, key, SC_TYPE_SINGLE_VALUE, &counter);
     stats_counter_inc(counter);
-    stats_unregister_dynamic_counter(cluster, SC_TYPE_SINGLE_VALUE, &counter);
+    stats_unregister_counter(&counter);
   }
   stats_unlock();
 

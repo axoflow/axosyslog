@@ -55,7 +55,7 @@ _unregister_single_cluster_locked(StatsCluster *cluster)
   stats_lock();
   {
     StatsCounterItem *counter = stats_cluster_single_get_counter(cluster);
-    stats_unregister_dynamic_counter(cluster, SC_TYPE_SINGLE_VALUE, &counter);
+    stats_unregister_counter(&counter);
   }
   stats_unlock();
 }

@@ -644,22 +644,13 @@ afinter_global_deinit(void)
   if (internal_msg_queue)
     {
       stats_lock();
-      StatsClusterKey sc_key;
-      stats_cluster_logpipe_key_set(&sc_key, METRIC(internal_events_total), NULL, 0);
-      stats_cluster_logpipe_key_add_legacy_alias(&sc_key, SCS_GLOBAL, "internal_source", NULL );
-      stats_unregister_counter(&sc_key, SC_TYPE_QUEUED, &metrics.queued);
-      stats_unregister_counter(&sc_key, SC_TYPE_DROPPED, &metrics.dropped);
-      stats_unregister_counter(&sc_key, SC_TYPE_PROCESSED, &metrics.processed);
-
-      stats_cluster_single_key_set(&sc_key, METRIC(internal_events_queue_capacity), NULL, 0);
-      stats_unregister_counter(&sc_key, SC_TYPE_SINGLE_VALUE, &metrics.queue_capacity);
+      stats_unregister_counter(&metrics.queued);
+      stats_unregister_counter(&metrics.dropped);
+      stats_unregister_counter(&metrics.processed);
+      stats_unregister_counter(&metrics.queue_capacity);
 
       for (gint severity = 0; severity <= SYSLOG_PRIMASK; severity++)
-        {
-          StatsClusterLabel label;
-          _events_by_severity_key_set(&sc_key, &label, severity);
-          stats_unregister_counter(&sc_key, SC_TYPE_SINGLE_VALUE, &events_by_severity[severity]);
-        }
+        stats_unregister_counter(&events_by_severity[severity]);
       stats_unlock();
 
       g_queue_free_full(internal_msg_queue, (GDestroyNotify)log_msg_unref);
