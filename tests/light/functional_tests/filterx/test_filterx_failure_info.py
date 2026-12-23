@@ -192,3 +192,9 @@ def test_suppressed_errors_are_not_in_failure_info(syslog_ng, config, suppressed
 def test_isset_keeps_the_errors_of_earlier_arguments(syslog_ng, config):
     errors = _get_errors_of_failing_block(syslog_ng, config, 'd = {}; m = glob_match(nonexisting, isset(d.p) ? d.p : "*");')
     assert errors[0] == 'No such variable: "nonexisting"'
+
+
+def test_plus_assign_fails_when_the_result_cannot_be_stored(syslog_ng, config):
+    errors = _get_errors_of_failing_block(syslog_ng, config, '$PRIORITY += "x";')
+    assert len(errors) == 1
+    assert "Macro based variable cannot be changed" in errors[0]
