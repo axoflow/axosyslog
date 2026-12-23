@@ -880,6 +880,7 @@ Test(logmpx, filterx_fork_of_branches_that_are_not_final_lasts_until_every_branc
   assert_fork_points(first, TRUE);
   assert_fork_points(second, TRUE);
   assert_fork_points(after, TRUE, TRUE);
+  cr_assert_not(filterx_scope_is_fork_point(graph.scope));
   _fork_test_graph_free(&graph);
 }
 
