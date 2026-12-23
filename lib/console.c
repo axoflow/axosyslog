@@ -89,7 +89,10 @@ console_acquire_from_fds(gint fds[3])
     {
       if (!using_initial_console)
         goto exit;
-      (void) write(1, takeover_message_on_old_console, strlen(takeover_message_on_old_console));
+      if (write(1, takeover_message_on_old_console, strlen(takeover_message_on_old_console)) < 0)
+        {
+          /* best effort: the old console may already be gone */
+        }
     }
 
   dup2(fds[0], STDIN_FILENO);

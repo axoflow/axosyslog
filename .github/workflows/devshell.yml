@@ -74,6 +74,7 @@ jobs:
             -DCMAKE_C_FLAGS=-Werror
             -DCMAKE_INSTALL_PREFIX=${HOME}/install/syslog-ng
             -DPYTHON_VERSION=3
+            -DENABLE_JAVA=OFF
             `[ $CC = clang ] && echo '-DSANITIZER=address' || true`
           "
 
