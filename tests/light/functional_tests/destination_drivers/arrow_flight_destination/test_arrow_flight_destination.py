@@ -24,9 +24,12 @@
 import datetime
 import time
 import uuid
+from pathlib import Path
 
 import pyarrow as pa
+import pytest
 from axosyslog_light.common.blocking import wait_until_true
+from axosyslog_light.helpers.tls.certificate_generator import generate_tls_certificates
 from axosyslog_light.syslog_ng_config.__init__ import stringify
 from axosyslog_light.syslog_ng_ctl.prometheus_stats_handler import MetricFilter
 
@@ -588,3 +591,33 @@ def test_arrow_flight_destination_idle_reconnect(config, syslog_ng, port_allocat
     assert arrow_flight_destination.get_stats()["dropped"] == 0
     assert arrow_flight_destination.get_row_count(ARROW_FLIGHT_PATH) == 2
     assert arrow_flight_destination.get_stream_count(ARROW_FLIGHT_PATH) == 2
+
+
+def tls_file_options(**paths):
+    return {"tls": {name.replace("_", "-"): stringify(str(path)) for name, path in paths.items()}}
+
+
+@pytest.mark.parametrize("url_scheme, mutual", [("", False), ("grpc+tls://", True)], ids=["tls", "mutual_tls"])
+def test_arrow_flight_destination_tls(config, syslog_ng, port_allocator, url_scheme, mutual):
+    certs = generate_tls_certificates(Path.cwd())
+    custom_msg = f"test message {uuid.uuid4()}"
+    generator_source = config.create_example_msg_generator_source(num=1, template=stringify(custom_msg))
+
+    port = port_allocator()
+    tls_files = {"ca_file": certs.ca_cert}
+    if mutual:
+        tls_files.update({"cert_file": certs.client_cert, "key_file": certs.client_key})
+    options = {
+        **ARROW_FLIGHT_OPTIONS,
+        "url": stringify(f"{url_scheme}localhost:{port}"),
+        "auth": tls_file_options(**tls_files),
+    }
+    arrow_flight_destination = config.create_arrow_flight_destination(port=port, **options)
+    config.create_logpath(statements=[generator_source, arrow_flight_destination])
+
+    arrow_flight_destination.start_listener(tls_certificates=certs, verify_client=mutual)
+    syslog_ng.start(config)
+
+    assert wait_until_true(lambda: arrow_flight_destination.get_stats().get("written", 0) == 1)
+    assert arrow_flight_destination.get_stats()["dropped"] == 0
+    assert arrow_flight_destination.read_logs(ARROW_FLIGHT_PATH) == [{"message": custom_msg}]
