@@ -116,6 +116,19 @@ stats_cluster_key_labels_hash(StatsClusterLabel *labels, gsize labels_len)
   return hash;
 }
 
+/* g_strndup() would stop at an embedded NUL */
+static gchar *
+_clone_label_str(const gchar *str, gsize len)
+{
+  if (!str)
+    return NULL;
+
+  gchar *cloned = g_malloc(len + 1);
+  memcpy(cloned, str, len);
+  cloned[len] = '\0';
+  return cloned;
+}
+
 StatsClusterLabel *
 stats_cluster_key_labels_clone(StatsClusterLabel *labels, gsize labels_len)
 {
@@ -126,8 +139,8 @@ stats_cluster_key_labels_clone(StatsClusterLabel *labels, gsize labels_len)
       StatsClusterLabel *label = &labels[i];
       g_assert(label->name);
 
-      cloned[i] = stats_cluster_label(g_strndup(label->name, label->name_len),
-                                      g_strndup(label->value, label->value_len));
+      cloned[i] = stats_cluster_label_len(_clone_label_str(label->name, label->name_len), label->name_len,
+                                          _clone_label_str(label->value, label->value_len), label->value_len);
     }
 
   return cloned;
