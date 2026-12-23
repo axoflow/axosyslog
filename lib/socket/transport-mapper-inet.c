@@ -361,10 +361,21 @@ transport_mapper_udp6_new(void)
   return self;
 }
 
+/* Resolved before anything is derived from the name, so that an alias behaves
+ * the same in every respect, e.g. in $TRANSPORT and in the labels of metrics. */
+static void
+_resolve_transport_alias(TransportMapper *self)
+{
+  if (strcasecmp(self->transport, "relay-tcp") == 0)
+    transport_mapper_set_transport(self, "relay");
+}
+
 static gboolean
 transport_mapper_network_apply_transport(TransportMapper *s, GlobalConfig *cfg)
 {
   TransportMapperInet *self = (TransportMapperInet *) s;
+
+  _resolve_transport_alias(s);
 
   /* determine default port, apply transport setting to afsocket flags */
 
@@ -479,6 +490,9 @@ static gboolean
 transport_mapper_syslog_apply_transport(TransportMapper *s, GlobalConfig *cfg)
 {
   TransportMapperInet *self = (TransportMapperInet *) s;
+
+  _resolve_transport_alias(s);
+
   const gchar *transport = self->super.transport;
 
   /* determine default port, apply transport setting to afsocket flags */

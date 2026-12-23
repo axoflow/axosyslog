@@ -265,6 +265,18 @@ Test(transport_mapper_inet, test_network_transport_foo_apply_transport_sets_defa
   assert_transport_mapper_transport_name(transport_mapper, "bsdsyslog+foo");
 }
 
+Test(transport_mapper_inet, test_network_transport_relay_tcp_is_an_alias_of_relay)
+{
+  transport_mapper = transport_mapper_network_new();
+  assert_transport_mapper_apply(transport_mapper, "relay-tcp");
+  assert_transport_mapper_tcp_socket(transport_mapper);
+
+  assert_transport_mapper_transport(transport_mapper, "relay");
+  assert_transport_mapper_logproto(transport_mapper, "relay");
+  assert_transport_mapper_inet_server_port(transport_mapper, 514);
+  assert_transport_mapper_transport_name(transport_mapper, "bsdsyslog+relay");
+}
+
 Test(transport_mapper_inet, test_syslog_transport_udp_apply_transport_sets_defaults)
 {
   transport_mapper = transport_mapper_syslog_new();
@@ -316,6 +328,18 @@ Test(transport_mapper_inet, test_syslog_transport_tls_apply_transport_sets_defau
   assert_transport_mapper_stats_source(transport_mapper, SCS_SYSLOG);
   assert_transport_mapper_inet_server_port(transport_mapper, 6514);
   assert_transport_mapper_transport_name(transport_mapper, "rfc5425");
+}
+
+Test(transport_mapper_inet, test_syslog_transport_relay_tcp_is_an_alias_of_relay)
+{
+  transport_mapper = transport_mapper_syslog_new();
+  assert_transport_mapper_apply(transport_mapper, "relay-tcp");
+  assert_transport_mapper_tcp_socket(transport_mapper);
+
+  assert_transport_mapper_transport(transport_mapper, "relay");
+  assert_transport_mapper_logproto(transport_mapper, "relay");
+  assert_transport_mapper_inet_server_port(transport_mapper, 514);
+  assert_transport_mapper_transport_name(transport_mapper, "rfc5424+relay");
 }
 
 Test(transport_mapper_inet, test_syslog_transport_foo_apply_transport_sets_defaults)
