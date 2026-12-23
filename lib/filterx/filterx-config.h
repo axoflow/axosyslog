@@ -27,6 +27,7 @@
 #include "filterx/jit/jit.h"
 #include "filterx/object-string.h"
 #include "filterx/filterx-env.h"
+#include "filterx/filterx-variable.h"
 
 #include <string.h>
 
@@ -39,11 +40,16 @@ typedef struct _FilterXConfig
   /* config related objects, e.g. frozen string literals, etc: a context
    * snapshot can keep them alive past the configuration */
   FilterXEnvironment *global_env;
+  /* handles of the variables that a declare statement names anywhere in
+   * the configuration */
+  GHashTable *declared_variables;
 } FilterXConfig;
 
 FilterXConfig *filterx_config_get(GlobalConfig *cfg);
 void filterx_config_dedup_object(GlobalConfig *cfg, FilterXObject **object);
 void filterx_config_freeze_object(GlobalConfig *cfg, FilterXObject **object);
+void filterx_config_declare_variable(GlobalConfig *cfg, FilterXVariableHandle handle);
+gboolean filterx_config_is_variable_declared(GlobalConfig *cfg, FilterXVariableHandle handle);
 
 static inline void
 filterx_config_enable_jit(FilterXConfig *self, gboolean enable)

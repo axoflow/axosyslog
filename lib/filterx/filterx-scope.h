@@ -67,7 +67,8 @@ typedef FilterXObject *(*FilterXScopeValueSnapshotFunc)(FilterXObject *value);
 
 void filterx_scope_sync(FilterXScope *self, LogMessage **pmsg, const LogPathOptions *path_options);
 
-FilterXVariable *filterx_scope_lookup_variable(FilterXScope *self, FilterXVariableHandle handle, gint scope_var_idx);
+FilterXVariable *filterx_scope_pull_variable_from_parents(FilterXScope *self, FilterXVariableHandle handle,
+                                                          FilterXVariable *output, gboolean for_overwrite);
 FilterXVariable *filterx_scope_register_variable(FilterXScope *self,
                                                  FilterXVariableType variable_type,
                                                  FilterXVariableHandle handle, gint scope_var_idx);
@@ -173,6 +174,82 @@ static inline gboolean
 filterx_scope_is_fork_point(FilterXScope *self)
 {
   return self->forks > 0;
+}
+
+/* a variable of a past generation (an earlier message) is stale, unless it is declared */
+static inline gboolean
+filterx_scope_validate_variable(FilterXScope *self, FilterXVariable *variable)
+{
+  if (filterx_variable_is_declared(variable))
+    return TRUE;
+
+  if (filterx_variable_is_floating(variable) &&
+      !filterx_variable_is_same_generation(variable, self->generation))
+    return FALSE;
+
+  if (filterx_variable_is_message_tied(variable) &&
+      !filterx_variable_is_same_generation(variable, self->msg->generation))
+    return FALSE;
+  return TRUE;
+}
+
+static inline FilterXVariable *
+_filterx_scope_lookup_variable(FilterXScope *self, FilterXVariableHandle handle, gint scope_var_idx,
+                               gboolean for_overwrite)
+{
+#if SYSLOG_NG_ENABLE_DEBUG
+  /* the index comes from the layout the scope was allocated with */
+  g_assert(scope_var_idx >= 0 && scope_var_idx < self->variables_size);
+#endif
+
+  FilterXVariable *v = &self->variables[scope_var_idx];
+
+  if (G_UNLIKELY(!v->variable_type))
+    return filterx_scope_pull_variable_from_parents(self, handle, v, for_overwrite);
+
+  if (filterx_scope_validate_variable(self, v))
+    return v;
+
+  return NULL;
+}
+
+/*
+ * The variable of @handle in the slot @scope_var_idx of @self.  An empty
+ * slot is filled from the nearest parent scope that has the variable, see
+ * filterx_scope_pull_variable_from_parents().  NULL if the variable is not
+ * set, or its value is stale.
+ */
+static inline FilterXVariable *
+filterx_scope_lookup_variable(FilterXScope *self, FilterXVariableHandle handle, gint scope_var_idx)
+{
+  return _filterx_scope_lookup_variable(self, handle, scope_var_idx, FALSE);
+}
+
+/*
+ * Like filterx_scope_lookup_variable(), for a caller that overwrites the
+ * value right away: a variable pulled across a fork point keeps its type, but
+ * its value is not copied.
+ */
+static inline FilterXVariable *
+filterx_scope_lookup_variable_for_overwrite(FilterXScope *self, FilterXVariableHandle handle, gint scope_var_idx)
+{
+  return _filterx_scope_lookup_variable(self, handle, scope_var_idx, TRUE);
+}
+
+/* like filterx_scope_lookup_variable(), without pulling the variable from a parent scope */
+static inline FilterXVariable *
+filterx_scope_lookup_own_variable(FilterXScope *self, gint scope_var_idx)
+{
+#if SYSLOG_NG_ENABLE_DEBUG
+  g_assert(scope_var_idx >= 0 && scope_var_idx < self->variables_size);
+#endif
+
+  FilterXVariable *v = &self->variables[scope_var_idx];
+
+  if (!v->variable_type || !filterx_scope_validate_variable(self, v))
+    return NULL;
+
+  return v;
 }
 
 #endif
