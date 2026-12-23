@@ -33,6 +33,7 @@
 #include "filterx/filterx-eval.h"
 #include "filterx/filterx-sequence.h"
 #include "filterx/object-list.h"
+#include "filterx/object-primitive.h"
 
 #include "apphook.h"
 #include "scratch-buffers.h"
@@ -171,6 +172,43 @@ Test(filterx_func_affix, literal_haystack_and_literal_list_needle_is_folded)
   assert_object_repr_equals(res, "true");
 
   filterx_object_unref(res);
+  filterx_expr_unref(fn);
+}
+
+Test(filterx_func_affix, literal_list_needle_is_folded_with_ignorecase)
+{
+  GList *args = NULL;
+  args = g_list_append(args, filterx_function_arg_new(NULL, filterx_literal_new(filterx_string_new("fooBAR", -1))));
+  args = g_list_append(args, filterx_function_arg_new(NULL, _literal_list_needle("qux", "bar")));
+  args = g_list_append(args, filterx_function_arg_new("ignorecase", filterx_literal_new(filterx_boolean_new(TRUE))));
+
+  GError *error = NULL;
+  FilterXExpr *fn = filterx_function_includes_new(filterx_function_args_new(args, NULL), &error);
+  cr_assert(zero(ptr, error));
+  cr_assert(not(zero(ptr, fn)));
+
+  fn = filterx_expr_optimize(fn);
+  cr_assert(filterx_expr_is_literal(fn));
+
+  FilterXObject *res = init_and_eval_expr(fn);
+  cr_assert(not(zero(ptr, res)));
+  assert_object_repr_equals(res, "true");
+
+  filterx_object_unref(res);
+  filterx_expr_unref(fn);
+}
+
+Test(filterx_func_affix, literal_list_needle_with_non_string_element_fails_only_at_eval)
+{
+  FilterXExpr *needle = filterx_literal_list_of(filterx_literal_new(filterx_string_new(",allow,", -1)),
+                                                filterx_literal_new(filterx_integer_new(5)), NULL);
+  FilterXExpr *fn = _create_optimized_affix_expr_from_exprs(filterx_function_includes_new,
+                                                            _non_literal_string(",abort,deny,"), needle);
+  cr_assert(eq(int, filterx_eval_get_error_count(), 0));
+
+  cr_assert(zero(ptr, init_and_eval_expr(fn)));
+  cr_assert(gt(int, filterx_eval_get_error_count(), 0));
+
   filterx_expr_unref(fn);
 }
 
