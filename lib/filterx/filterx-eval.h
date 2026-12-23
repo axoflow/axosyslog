@@ -89,7 +89,7 @@ struct _FilterXEvalContext
   FilterXEvalControl eval_control_modifier;
   FilterXEvalContext *previous_context;
 
-  guint8 failure_info_collect_falsy:1, allocations_shared:1;
+  guint8 failure_info_collect_falsy:1, allocations_shared:1, allocator_position_saved:1;
   GArray *failure_info;
   gint weak_refs_offset;
   FilterXEnvironment *env;
