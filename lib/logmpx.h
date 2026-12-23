@@ -45,6 +45,14 @@ typedef struct _LogMultiplexer
   /* the next_hop that buffers instead of rejecting, as the last alternative
    * of flags(destination-failover), -1 without it */
   gint failover_fallback;
+
+  /* what follows us only passes the message on until it is dropped, see
+   * _rest_of_path_is_empty() */
+  gboolean rest_of_path_is_empty;
+
+  /* the next_hop after which nothing needs the filterx state of our fork,
+   * see _find_last_arc(), -1 if there is none */
+  gint last_arc;
 } LogMultiplexer;
 
 void log_multiplexer_add_next_hop(LogMultiplexer *self, LogPipe *next_hop);

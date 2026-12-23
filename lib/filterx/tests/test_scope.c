@@ -35,6 +35,10 @@
 #include "filterx/filterx-variable.h"
 #include "filterx/object-primitive.h"
 #include "filterx/object-string.h"
+#include "filterx/expr-variable.h"
+#include "filterx/expr-assign.h"
+#include "filterx/expr-literal.h"
+#include "cfg.h"
 
 #include <signal.h>
 
@@ -492,6 +496,269 @@ Test(filterx_scope, test_scope_dup_of_a_scope_without_a_layout)
   assert_object_str_equals(v->value, "in-the-parent");
 
   filterx_scope_free(dup);
+}
+
+static FilterXScope *
+_new_scope_with_declared_variable(FilterXScopeVariableLayout *layout, FilterXVariableHandle handle, gint64 value)
+{
+  FilterXScope *scope = filterx_scope_new(NULL, layout);
+  FilterXVariable *v = filterx_scope_register_variable(scope, FX_VAR_DECLARED_FLOATING, handle, 0);
+  FilterXObject *o = filterx_integer_new(value);
+  filterx_scope_set_variable(scope, v, &o, TRUE);
+  filterx_object_unref(o);
+  return scope;
+}
+
+static void
+_eval_assignment(GlobalConfig *cfg, FilterXExpr *lhs, gint64 value)
+{
+  filterx_variable_expr_set_scope_var_idx(lhs, 0);
+  FilterXExpr *assign = filterx_assign_new(lhs, filterx_literal_new(filterx_integer_new(value)));
+
+  cr_assert(filterx_expr_init(assign, cfg));
+  FilterXObject *result = filterx_expr_eval(assign);
+  cr_assert_not_null(result);
+  filterx_object_unref(result);
+  filterx_expr_deinit(assign, cfg);
+  filterx_expr_unref(assign);
+}
+
+static void
+_assert_variable_value(FilterXVariable *v, gint64 expected)
+{
+  gint64 value;
+
+  cr_assert_not_null(v);
+  cr_assert(filterx_integer_unwrap(filterx_variable_get_value(v), &value));
+  cr_assert_eq(value, expected);
+}
+
+Test(filterx_scope, test_declare_shadows_the_variable_of_the_parent_scope)
+{
+  GlobalConfig *cfg = cfg_new_snippet();
+  FilterXVariableHandle handle = filterx_map_varname_to_handle("declaredvar", FX_VAR_DECLARED_FLOATING);
+  FilterXVariableHandle handles[] = { handle };
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+
+  FilterXScope *parent = _new_scope_with_declared_variable(l, handle, 1);
+  set_libtest_filterx_scope(filterx_scope_new(parent, l));
+
+  FilterXExpr *lhs = filterx_floating_variable_expr_new("declaredvar");
+  filterx_variable_expr_declare(lhs, cfg);
+  _eval_assignment(cfg, lhs, 2);
+
+  FilterXScope *child = filterx_eval_get_scope();
+  FilterXVariable *v = filterx_scope_lookup_own_variable(child, 0);
+  cr_assert(filterx_variable_is_declared(v));
+  _assert_variable_value(v, 2);
+
+  /* the parent keeps its own value, the child shadows it */
+  _assert_variable_value(filterx_scope_lookup_own_variable(parent, 0), 1);
+
+  FilterXScope *grandchild = filterx_scope_new(child, l);
+  _assert_variable_value(filterx_scope_lookup_variable(grandchild, handle, 0), 2);
+  filterx_scope_free(grandchild);
+
+  set_libtest_filterx_scope(filterx_scope_new(NULL, NULL));
+  filterx_scope_free(parent);
+  filterx_scope_variable_layout_free(l);
+  cfg_free(cfg);
+}
+
+Test(filterx_scope, test_plain_assignment_keeps_a_variable_declared_by_a_parent_scope_declared)
+{
+  GlobalConfig *cfg = cfg_new_snippet();
+  FilterXVariableHandle handle = filterx_map_varname_to_handle("declaredvar", FX_VAR_DECLARED_FLOATING);
+  FilterXVariableHandle handles[] = { handle };
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+
+  /* the declare statement of an earlier block */
+  FilterXExpr *declaration = filterx_floating_variable_expr_new("declaredvar");
+  filterx_variable_expr_declare(declaration, cfg);
+  filterx_expr_unref(declaration);
+
+  FilterXScope *parent = _new_scope_with_declared_variable(l, handle, 1);
+  set_libtest_filterx_scope(filterx_scope_new(parent, l));
+
+  _eval_assignment(cfg, filterx_floating_variable_expr_new("declaredvar"), 2);
+
+  FilterXVariable *v = filterx_scope_lookup_own_variable(filterx_eval_get_scope(), 0);
+  cr_assert(filterx_variable_is_declared(v));
+  _assert_variable_value(v, 2);
+
+  set_libtest_filterx_scope(filterx_scope_new(NULL, NULL));
+  filterx_scope_free(parent);
+  filterx_scope_variable_layout_free(l);
+  cfg_free(cfg);
+}
+
+Test(filterx_scope, test_plain_assignment_across_a_fork_point_leaves_the_parent_scope_alone)
+{
+  GlobalConfig *cfg = cfg_new_snippet();
+  FilterXVariableHandle handle = filterx_map_varname_to_handle("declaredvar", FX_VAR_DECLARED_FLOATING);
+  FilterXVariableHandle handles[] = { handle };
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+
+  FilterXExpr *declaration = filterx_floating_variable_expr_new("declaredvar");
+  filterx_variable_expr_declare(declaration, cfg);
+  filterx_expr_unref(declaration);
+
+  FilterXScope *parent = _new_scope_with_declared_variable(l, handle, 1);
+  filterx_scope_mark_fork_point(parent);
+  set_libtest_filterx_scope(filterx_scope_new(parent, l));
+
+  _eval_assignment(cfg, filterx_floating_variable_expr_new("declaredvar"), 2);
+
+  FilterXVariable *v = filterx_scope_lookup_own_variable(filterx_eval_get_scope(), 0);
+  cr_assert(filterx_variable_is_declared(v));
+  _assert_variable_value(v, 2);
+  _assert_variable_value(filterx_scope_lookup_own_variable(parent, 0), 1);
+
+  set_libtest_filterx_scope(filterx_scope_new(NULL, NULL));
+  filterx_scope_free(parent);
+  filterx_scope_variable_layout_free(l);
+  cfg_free(cfg);
+}
+
+Test(filterx_scope, test_lookup_for_overwrite_does_not_copy_the_value_across_a_fork_point)
+{
+  FilterXVariableHandle handle = filterx_map_varname_to_handle("declaredvar", FX_VAR_DECLARED_FLOATING);
+  FilterXVariableHandle handles[] = { handle };
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+
+  FilterXScope *parent = _new_scope_with_declared_variable(l, handle, 1);
+  filterx_scope_mark_fork_point(parent);
+  FilterXScope *child = filterx_scope_new(parent, l);
+
+  FilterXVariable *v = filterx_scope_lookup_variable_for_overwrite(child, handle, 0);
+  cr_assert_not_null(v);
+  cr_assert(filterx_variable_is_declared(v));
+  cr_assert_null(filterx_variable_borrow_value(v));
+  _assert_variable_value(filterx_scope_lookup_own_variable(parent, 0), 1);
+
+  filterx_scope_free(child);
+  filterx_scope_free(parent);
+  filterx_scope_variable_layout_free(l);
+}
+
+static FilterXScopeVariableLayout *
+_new_read_only_layout(FilterXVariableHandle *handles, gsize n)
+{
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(handles, n);
+  l->read_only = TRUE;
+  return l;
+}
+
+Test(filterx_scope, test_read_only_scope_borrows_the_variable_of_its_parent_even_across_a_fork_point)
+{
+  FilterXVariableHandle handle = filterx_map_varname_to_handle("declaredvar", FX_VAR_DECLARED_FLOATING);
+  FilterXVariableHandle handles[] = { handle };
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+  FilterXScopeVariableLayout *rol = _new_read_only_layout(handles, G_N_ELEMENTS(handles));
+
+  FilterXScope *parent = _new_scope_with_declared_variable(l, handle, 1);
+  filterx_scope_mark_fork_point(parent);
+  FilterXObject *value = filterx_variable_borrow_value(filterx_scope_lookup_own_variable(parent, 0));
+  guint32 ref_cnt = value->ref_cnt;
+
+  FilterXScope *child = filterx_scope_new(parent, rol);
+  FilterXVariable *v = filterx_scope_lookup_variable(child, handle, 0);
+
+  /* neither copied nor moved, and no reference of its own */
+  cr_assert(eq(ptr, filterx_variable_borrow_value(v), value));
+  cr_assert(eq(u32, value->ref_cnt, ref_cnt));
+  cr_assert(eq(ptr, filterx_variable_borrow_value(filterx_scope_lookup_own_variable(parent, 0)), value));
+  cr_assert(eq(ptr, filterx_variable_borrow_value(filterx_scope_lookup_variable(child, handle, 0)), value));
+
+  filterx_scope_free(child);
+  cr_assert(eq(u32, value->ref_cnt, ref_cnt));
+  _assert_variable_value(filterx_scope_lookup_own_variable(parent, 0), 1);
+
+  filterx_scope_unmark_fork_point(parent);
+  filterx_scope_free(parent);
+  filterx_scope_variable_layout_free(rol);
+  filterx_scope_variable_layout_free(l);
+}
+
+Test(filterx_scope, test_scopes_below_a_read_only_scope_take_the_variable_from_its_owner)
+{
+  FilterXVariableHandle handle = filterx_map_varname_to_handle("declaredvar", FX_VAR_DECLARED_FLOATING);
+  FilterXVariableHandle handles[] = { handle };
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+  FilterXScopeVariableLayout *rol = _new_read_only_layout(handles, G_N_ELEMENTS(handles));
+
+  FilterXScope *parent = _new_scope_with_declared_variable(l, handle, 1);
+  FilterXObject *value = filterx_variable_borrow_value(filterx_scope_lookup_own_variable(parent, 0));
+  FilterXScope *child = filterx_scope_new(parent, rol);
+  cr_assert_not_null(filterx_scope_lookup_variable(child, handle, 0));
+
+  FilterXScope *grandchild = filterx_scope_new(child, l);
+  FilterXVariable *v = filterx_scope_lookup_variable(grandchild, handle, 0);
+
+  /* moved from the owner, the borrowed slot in between is skipped */
+  cr_assert(eq(ptr, filterx_variable_borrow_value(v), value));
+  cr_assert_null(filterx_scope_lookup_own_variable(parent, 0));
+  _assert_variable_value(v, 1);
+
+  filterx_scope_free(grandchild);
+  filterx_scope_free(child);
+  filterx_scope_free(parent);
+  filterx_scope_variable_layout_free(rol);
+  filterx_scope_variable_layout_free(l);
+}
+
+Test(filterx_scope, test_setting_a_borrowed_variable_takes_it_over_and_leaves_the_parent_alone)
+{
+  FilterXVariableHandle handle = filterx_map_varname_to_handle("declaredvar", FX_VAR_DECLARED_FLOATING);
+  FilterXVariableHandle handles[] = { handle };
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+  FilterXScopeVariableLayout *rol = _new_read_only_layout(handles, G_N_ELEMENTS(handles));
+
+  FilterXScope *parent = _new_scope_with_declared_variable(l, handle, 1);
+  FilterXObject *value = filterx_variable_borrow_value(filterx_scope_lookup_own_variable(parent, 0));
+  guint32 ref_cnt = value->ref_cnt;
+  FilterXScope *child = filterx_scope_new(parent, rol);
+  FilterXVariable *v = filterx_scope_lookup_variable(child, handle, 0);
+
+  FilterXObject *o = filterx_integer_new(2);
+  filterx_scope_set_variable(child, v, &o, FALSE);
+  filterx_object_unref(o);
+
+  _assert_variable_value(filterx_scope_lookup_variable(child, handle, 0), 2);
+  _assert_variable_value(filterx_scope_lookup_own_variable(parent, 0), 1);
+  cr_assert(eq(u32, value->ref_cnt, ref_cnt));
+
+  filterx_scope_free(child);
+  cr_assert(eq(u32, value->ref_cnt, ref_cnt));
+  filterx_scope_free(parent);
+  filterx_scope_variable_layout_free(rol);
+  filterx_scope_variable_layout_free(l);
+}
+
+Test(filterx_scope, test_plain_assignment_of_an_undeclared_variable_registers_a_floating_one)
+{
+  GlobalConfig *cfg = cfg_new_snippet();
+  FilterXVariableHandle handle = filterx_map_varname_to_handle("plainvar", FX_VAR_FLOATING);
+  FilterXVariableHandle handles[] = { handle };
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+
+  FilterXScope *parent = filterx_scope_new(NULL, l);
+  FilterXVariable *pv = filterx_scope_register_variable(parent, FX_VAR_FLOATING, handle, 0);
+  FilterXObject *o = filterx_integer_new(1);
+  filterx_scope_set_variable(parent, pv, &o, TRUE);
+  filterx_object_unref(o);
+  set_libtest_filterx_scope(filterx_scope_new(parent, l));
+
+  _eval_assignment(cfg, filterx_floating_variable_expr_new("plainvar"), 2);
+
+  FilterXVariable *v = filterx_scope_lookup_own_variable(filterx_eval_get_scope(), 0);
+  cr_assert_not(filterx_variable_is_declared(v));
+  _assert_variable_value(v, 2);
+
+  set_libtest_filterx_scope(filterx_scope_new(NULL, NULL));
+  filterx_scope_free(parent);
+  filterx_scope_variable_layout_free(l);
+  cfg_free(cfg);
 }
 
 static void

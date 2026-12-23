@@ -126,11 +126,44 @@ stats_cluster_label_len(const gchar *name, gsize name_len, const gchar *value, g
   };
 }
 
+/* orders like strcmp(), but by name_len: names need not be NUL terminated,
+ * see stats_cluster_labels_sort() */
+static inline gint
+stats_cluster_label_name_cmp(const StatsClusterLabel *lhs, const StatsClusterLabel *rhs)
+{
+  gint result = memcmp(lhs->name, rhs->name, MIN(lhs->name_len, rhs->name_len));
+  if (result)
+    return result;
+  return (lhs->name_len > rhs->name_len) - (lhs->name_len < rhs->name_len);
+}
+
+static inline gboolean
+stats_cluster_label_name_equals(const StatsClusterLabel *label, const gchar *name, gsize name_len)
+{
+  return label->name_len == name_len && memcmp(label->name, name, name_len) == 0;
+}
+
+/* the labels of a key packed into a single block, see
+ * stats_cluster_labels_pack() */
+typedef struct _StatsClusterLabelsBlob
+{
+  const gchar *data;
+  gsize len;
+  guint hash;
+} StatsClusterLabelsBlob;
+
 struct _StatsClusterKey
 {
   const gchar *name;
   StatsClusterLabel *labels;
   gsize labels_len;
+
+  /* Optional: the labels packed into a single block (see
+   * stats_cluster_labels_pack()) and its hash.  Equal labels give
+   * equal blocks, so a key that has one is hashed and compared as one
+   * memory block instead of label by label.  Borrowed in a key being looked
+   * up, owned by a cloned key, which always has one. */
+  StatsClusterLabelsBlob labels_blob;
 
   struct
   {
@@ -149,6 +182,14 @@ struct _StatsClusterKey
 };
 
 void stats_cluster_key_add_unit(StatsClusterKey *key, StatsClusterUnit stored_unit);
+
+void stats_cluster_labels_sort(StatsClusterLabel *labels, gsize labels_len);
+gsize stats_cluster_labels_packed_size(const StatsClusterLabel *labels, gsize labels_len);
+void stats_cluster_labels_pack_to(const StatsClusterLabel *labels, gsize labels_len, gchar *dst);
+void stats_cluster_labels_pack(const StatsClusterLabel *labels, gsize labels_len, GString *blob);
+guint stats_cluster_labels_blob_hash(const gchar *data, gsize len);
+void stats_cluster_labels_blob_init(StatsClusterLabelsBlob *self, const gchar *data, gsize len);
+void stats_cluster_key_set_labels_blob(StatsClusterKey *self, const StatsClusterLabelsBlob *blob);
 
 
 /* NOTE: This struct can only be used by the stats implementation and not by client code. */

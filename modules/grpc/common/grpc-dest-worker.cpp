@@ -46,7 +46,7 @@ DestWorker::DestWorker(GrpcDestWorker *s)
 std::shared_ptr<::grpc::ChannelCredentials>
 DestWorker::create_credentials()
 {
-  return this->owner.credentials_builder.build();
+  return this->owner.credentials;
 }
 
 ::grpc::ChannelArguments

@@ -17,6 +17,8 @@ lib_filterx_tests_TESTS		 =              \
 		lib/filterx/tests/test_expr_function	\
 		lib/filterx/tests/test_expr_comparison \
 		lib/filterx/tests/test_expr_condition \
+		lib/filterx/tests/test_expr_atomic \
+		lib/filterx/tests/test_named_body \
 		lib/filterx/tests/test_expr_compound \
 		lib/filterx/tests/test_expr_function \
 		lib/filterx/tests/test_builtin_functions \
@@ -29,9 +31,11 @@ lib_filterx_tests_TESTS		 =              \
 		lib/filterx/tests/test_expr_regexp_subst	\
 		lib/filterx/tests/test_expr_regexp	\
 		lib/filterx/tests/test_expr_null_coalesce	\
+		lib/filterx/tests/test_expr_isset	\
 		lib/filterx/tests/test_expr_plus	\
 		lib/filterx/tests/test_expr_plus \
 		lib/filterx/tests/test_metrics_labels \
+		lib/filterx/tests/test_object_filterx_metrics_labels \
 		lib/filterx/tests/test_object_dict_interface \
 		lib/filterx/tests/test_func_keys \
 		lib/filterx/tests/test_func_format_json \
@@ -103,6 +107,12 @@ lib_filterx_tests_test_expr_comparison_LDADD   = $(TEST_LDADD) $(JSON_LIBS)
 lib_filterx_tests_test_expr_condition_CFLAGS = $(TEST_CFLAGS)
 lib_filterx_tests_test_expr_condition_LDADD	 = $(TEST_LDADD) $(JSON_LIBS)
 
+lib_filterx_tests_test_expr_atomic_CFLAGS = $(TEST_CFLAGS)
+lib_filterx_tests_test_expr_atomic_LDADD	 = $(TEST_LDADD) $(JSON_LIBS)
+
+lib_filterx_tests_test_named_body_CFLAGS = $(TEST_CFLAGS)
+lib_filterx_tests_test_named_body_LDADD	 = $(TEST_LDADD) $(JSON_LIBS)
+
 lib_filterx_tests_test_expr_compound_CFLAGS = $(TEST_CFLAGS)
 lib_filterx_tests_test_expr_compound_LDADD	 = $(TEST_LDADD) $(JSON_LIBS)
 
@@ -157,11 +167,17 @@ lib_filterx_tests_test_expr_regexp_LDADD   = $(TEST_LDADD) $(JSON_LIBS)
 lib_filterx_tests_test_expr_null_coalesce_CFLAGS  = $(TEST_CFLAGS)
 lib_filterx_tests_test_expr_null_coalesce_LDADD   = $(TEST_LDADD) $(JSON_LIBS)
 
+lib_filterx_tests_test_expr_isset_CFLAGS  = $(TEST_CFLAGS)
+lib_filterx_tests_test_expr_isset_LDADD   = $(TEST_LDADD) $(JSON_LIBS)
+
 lib_filterx_tests_test_expr_plus_CFLAGS  = $(TEST_CFLAGS)
 lib_filterx_tests_test_expr_plus_LDADD   = $(TEST_LDADD) $(JSON_LIBS)
 
 lib_filterx_tests_test_metrics_labels_CFLAGS  = $(TEST_CFLAGS)
 lib_filterx_tests_test_metrics_labels_LDADD   = $(TEST_LDADD) $(JSON_LIBS)
+
+lib_filterx_tests_test_object_filterx_metrics_labels_CFLAGS  = $(TEST_CFLAGS)
+lib_filterx_tests_test_object_filterx_metrics_labels_LDADD   = $(TEST_LDADD) $(JSON_LIBS)
 
 lib_filterx_tests_test_object_dict_interface_CFLAGS  = $(TEST_CFLAGS)
 lib_filterx_tests_test_object_dict_interface_LDADD   = $(TEST_LDADD) $(JSON_LIBS)

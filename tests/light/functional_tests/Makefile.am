@@ -5,6 +5,7 @@ EXTRA_DIST += \
 	tests/light/functional_tests/config_change/test_confgen_network_load_balancer.py \
 	tests/light/functional_tests/config_change/test_manipulating_config_between_reload.py \
 	tests/light/functional_tests/config_change/test_python_custom_options.py \
+	tests/light/functional_tests/config_change/test_threaded_workers_start_after_config_init.py \
 	tests/light/functional_tests/config_change/test_warning_pragma.py \
 	tests/light/functional_tests/config_change/test_list_files.py \
 	tests/light/functional_tests/conftest.py \
@@ -28,6 +29,7 @@ EXTRA_DIST += \
 	tests/light/functional_tests/destination_drivers/network_destination/test_network_destination_transport.py \
 	tests/light/functional_tests/destination_drivers/network_destination/test_kept_alive_tls_connection_doing_handshake_after_reload.py \
 	tests/light/functional_tests/destination_drivers/network_destination/test_network_destination_connection_failures.py \
+	tests/light/functional_tests/destination_drivers/network_destination/test_network_destination_connections.py \
 	tests/light/functional_tests/destination_drivers/network_destination/test_network_destination_transport.py \
 	tests/light/functional_tests/destination_drivers/network_destination/test_tls_destination_verification.py \
 	tests/light/functional_tests/destination_drivers/network_destination/test_tls_destination_write_batching.py \

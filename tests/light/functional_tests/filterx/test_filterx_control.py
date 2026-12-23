@@ -27,7 +27,7 @@ from axosyslog_light.common.operations import ignore_asan_memleaks
 from axosyslog_light.syslog_ng_config.renderer import render_statement
 
 
-def create_config(config, filterx_expr_1, filterx_expr_2=None, msg="foobar", template="'$MSG\n'"):
+def create_config(config, filterx_expr_1, filterx_expr_2=None, msg="foobar", template="'$MSG\n'", toplevel=""):
     file_true = config.create_file_destination(file_name="dest-true.log", template=template)
     file_false = config.create_file_destination(file_name="dest-false.log", template=template)
 
@@ -64,6 +64,8 @@ destination dest_true {{
 destination dest_false {{
     {render_statement(file_false)};
 }};
+
+{toplevel}
 
 log {{
     source(genmsg);
@@ -735,3 +737,195 @@ def test_switch_nested_switch_break(config, syslog_ng):
     assert file_true.get_stats()["processed"] == 1
     assert "processed" not in file_false.get_stats()
     assert file_true.read_log() == "inner outer-case-continued"
+
+
+def test_if_atomic_rolls_back_a_failing_branch(config, syslog_ng):
+    (file_true, file_false) = create_config(
+        config, """
+    $out = "default";
+    $kept = "default";
+    d = {"a": "default"};
+    if atomic {
+        $out = "first";
+        d.a = "first";
+        $dropped = "set";
+        false;
+    } elif atomic {
+        $kept = "second";
+    } else {
+        $out = "else";
+    };
+    $MSG = $out + " " + $kept + " " + d.a;
+    if (isset($dropped)) {
+        $MSG = "rolled back variable leaked";
+    };
+""",
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert file_true.read_log() == "default second default"
+
+
+def test_if_atomic_without_a_matching_branch_continues(config, syslog_ng):
+    (file_true, file_false) = create_config(
+        config, """
+    $MSG = "default";
+    if atomic {
+        $MSG = "first";
+        false;
+    } elif atomic {
+        $MSG = "second";
+        false;
+    };
+""",
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert file_true.read_log() == "default"
+
+
+def test_if_atomic_rolls_back_direct_message_changes(config, syslog_ng):
+    (file_true, file_false) = create_config(
+        config, """
+    set_pri(50);
+    if atomic {
+        set_pri(100);
+        false;
+    };
+    $rolled_back = $PRI;
+    if atomic {
+        set_pri(101);
+    };
+    $MSG = string($rolled_back) + " " + string($PRI);
+""",
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert file_true.read_log() == "50 101"
+
+
+def test_if_atomic_keeps_unsynced_in_place_changes(config, syslog_ng):
+    (file_true, file_false) = create_config(
+        config, """
+    ${values.json}.emb_key1 = "changed";
+    if atomic {
+        x = ${values.json}.emb_key2;
+    };
+""", template='"${values.json}\n"',
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert '"emb_key1":"changed"' in file_true.read_log()
+
+
+def test_named_body_commits_its_changes_to_the_caller(config, syslog_ng):
+    (file_true, file_false) = create_config(
+        config, """
+    $out = "default";
+    local = "caller";
+    set_out();
+    $MSG = $out + " " + declared + " " + local;
+""", toplevel="""
+filterx "set_out" {
+    $out = "body";
+    declare declared = "declared";
+    local = "body";
+};
+""",
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert file_true.read_log() == "body declared caller"
+
+
+def test_named_body_is_shared_by_callers(config, syslog_ng):
+    (file_true, file_false) = create_config(
+        config,
+        filterx_expr_1="""
+    a = "a";
+    append();
+""",
+        filterx_expr_2="""
+    b = "b";
+    append();
+    $MSG = $out;
+""",
+        toplevel="""
+filterx "append" {
+    $out = string($out ?? "") + "x";
+};
+""",
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert file_true.read_log() == "xx"
+
+
+def test_named_body_failure_rolls_back_inside_if_atomic(config, syslog_ng):
+    (file_true, file_false) = create_config(
+        config, """
+    $out = "default";
+    if atomic {
+        fails();
+    } else {
+        $out = $out + " else";
+    };
+    $MSG = $out;
+""", toplevel="""
+filterx "fails" {
+    $out = "changed";
+    false;
+};
+""",
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert file_true.read_log() == "default else"
+
+
+def test_named_body_failure_fails_the_caller(config, syslog_ng):
+    (file_true, file_false) = create_config(
+        config, """
+    fails();
+""", toplevel="""
+filterx "fails" {
+    false;
+};
+""",
+    )
+    syslog_ng.start(config)
+
+    assert file_false.get_stats()["processed"] == 1
+    assert "processed" not in file_true.get_stats()
+
+
+def test_named_body_done_returns_from_the_call(config, syslog_ng):
+    (file_true, file_false) = create_config(
+        config, """
+    early();
+    $MSG = $out + " after";
+""", toplevel="""
+filterx "early" {
+    $out = "early";
+    done;
+    $out = "late";
+};
+""",
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert file_true.read_log() == "early after"

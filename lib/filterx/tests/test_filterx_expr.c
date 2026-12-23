@@ -36,6 +36,7 @@
 #include "filterx/filterx-sequence.h"
 #include "filterx/filterx-mapping.h"
 #include "filterx/expr-assign.h"
+#include "filterx/expr-plus-assign.h"
 #include "filterx/expr-variable.h"
 #include "filterx/expr-setattr.h"
 #include "filterx/expr-getattr.h"
@@ -263,6 +264,31 @@ Test(filterx_expr, test_filterx_assign)
   filterx_expr_unref(assign);
   filterx_object_unref(result_obj);
 
+  filterx_scope_variable_layout_free(l);
+}
+
+Test(filterx_expr, test_filterx_failing_plus_assign_keeps_the_variable)
+{
+  FilterXExpr *var = filterx_msg_variable_expr_new("var");
+
+  /* var = 1; var += "a"; */
+  FilterXExpr *assign = filterx_assign_new(filterx_expr_ref(var), _int_literal(1));
+  FilterXExpr *plus_assign = filterx_operator_plus_assign_new(filterx_expr_ref(var),
+                                                              filterx_literal_new(filterx_string_new("a", -1)));
+
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new(assign);
+  set_libtest_filterx_scope(filterx_scope_new(NULL, l));
+
+  _assert_int_value_and_unref(init_and_eval_expr(assign), 1);
+
+  cr_assert(zero(ptr, init_and_eval_expr(plus_assign)));
+  filterx_eval_clear_errors();
+
+  _assert_int_value_and_unref(init_and_eval_expr(var), 1);
+
+  filterx_expr_unref(plus_assign);
+  filterx_expr_unref(assign);
+  filterx_expr_unref(var);
   filterx_scope_variable_layout_free(l);
 }
 
