@@ -63,6 +63,20 @@ typedef struct _FilterXFailureInfo
   gint error_count;
 } FilterXFailureInfo;
 
+/*
+ * An atomic frame runs a part of a block as a transaction: its changes
+ * (variables and the message) are either committed together, or discarded,
+ * see filterx_eval_begin_atomic().  The frame is a scope (see
+ * filterx_scope_begin_frame()), this is what the evaluation keeps on top of
+ * it while the frame is open.
+ */
+typedef struct _FilterXAtomicFrame FilterXAtomicFrame;
+struct _FilterXAtomicFrame
+{
+  /* the errors pushed before the frame was opened */
+  gint error_count;
+};
+
 typedef struct _FilterXEvalContext FilterXEvalContext;
 struct _FilterXEvalContext
 {
@@ -155,6 +169,23 @@ void filterx_eval_begin_context(FilterXEvalContext *context, FilterXEvalContext 
                                 FilterXScope *scope_storage, LogMessage *msg);
 void filterx_eval_end_context(FilterXEvalContext *context);
 LogMessage *filterx_eval_make_message_writable(FilterXEvalContext *context);
+
+/*
+ * filterx_eval_begin_atomic():
+ *
+ * Opens an atomic frame on @context: from here on the evaluation runs in
+ * @scope_storage, a scope of filterx_eval_get_atomic_frame_size() bytes
+ * (usually on the stack) that the frame initializes.  The frame has to be
+ * closed by filterx_eval_commit_atomic(), which makes its changes visible
+ * as if they were made without a frame, or by filterx_eval_discard_atomic(),
+ * which drops its changes, including those made to the message, and the
+ * errors pushed since the frame was opened.  Frames nest.
+ */
+gsize filterx_eval_get_atomic_frame_size(FilterXEvalContext *context);
+void filterx_eval_begin_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame,
+                               FilterXScope *scope_storage, gsize scope_storage_size);
+void filterx_eval_commit_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame);
+void filterx_eval_discard_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame);
 void filterx_eval_begin_restricted_context(FilterXEvalContext *context, FilterXEnvironment *env);
 void filterx_eval_end_restricted_context(FilterXEvalContext *context);
 
