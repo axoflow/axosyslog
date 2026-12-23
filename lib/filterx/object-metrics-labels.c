@@ -247,7 +247,9 @@ _iter(FilterXObject *s, FilterXObjectIterFunc func, gpointer user_data)
 {
   FilterXObjectMetricsLabels *self = (FilterXObjectMetricsLabels *) s;
 
-  for (guint i = 0; i < self->labels->len; i++)
+  /* func() may append to this very object, as in "labels += labels" */
+  guint len = self->labels->len;
+  for (guint i = 0; i < len; i++)
     {
       StatsClusterLabel *label = &g_array_index(self->labels, StatsClusterLabel, i);
 
