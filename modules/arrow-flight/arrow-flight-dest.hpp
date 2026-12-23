@@ -218,6 +218,8 @@ public:
   DestDriverMetrics metrics;
 
 private:
+  bool init_tls();
+
   ArrowFlightDestDriver *super;
 
   std::string url;

@@ -63,6 +63,23 @@ DestinationDriver::~DestinationDriver()
 }
 
 bool
+DestinationDriver::init_tls()
+{
+  if (!this->tls.enabled)
+    return true;
+
+  if (this->get_url().rfind("grpc+tls://", 0) != 0)
+    {
+      msg_error("Error initializing arrow-flight destination, auth(tls()) requires a grpc+tls:// url()",
+                evt_tag_str("url", this->url.c_str()),
+                log_pipe_location_tag(&this->super->super.super.super.super));
+      return false;
+    }
+
+  return true;
+}
+
+bool
 DestinationDriver::init()
 {
   if (this->schema_fields.empty())
@@ -71,6 +88,9 @@ DestinationDriver::init()
                 log_pipe_location_tag(&this->super->super.super.super.super));
       return false;
     }
+
+  if (!this->init_tls())
+    return false;
 
   std::vector<std::shared_ptr<arrow::Field>> fields;
   for (const auto &f : this->schema_fields)
