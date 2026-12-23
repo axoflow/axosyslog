@@ -47,11 +47,11 @@ class ArrowFlightDestination(DestinationDriver):
         self._io = None
         super(ArrowFlightDestination, self).__init__(stats_handler, prometheus_stats_handler, None, options)
 
-    def start_listener(self, tls_certificates: typing.Optional[TLSCertificates] = None) -> None:
+    def start_listener(self, tls_certificates: typing.Optional[TLSCertificates] = None, verify_client: bool = False) -> None:
         if self.__port is None:
             raise RuntimeError("Cannot start listener without a port")
         if self._io is None:
-            self._io = ArrowFlightIO(self.__port, tls_certificates=tls_certificates)
+            self._io = ArrowFlightIO(self.__port, tls_certificates=tls_certificates, verify_client=verify_client)
         self._io.start_listener()
 
     def stop_listener(self) -> None:

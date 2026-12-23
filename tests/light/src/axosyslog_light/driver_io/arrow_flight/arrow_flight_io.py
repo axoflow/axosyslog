@@ -107,10 +107,12 @@ class ArrowFlightIO():
         port: int,
         host: str = "0.0.0.0",
         tls_certificates: typing.Optional[TLSCertificates] = None,
+        verify_client: bool = False,
     ) -> None:
         self.__port = port
         self.__host = host
         self.__tls_certificates = tls_certificates
+        self.__verify_client = verify_client
         self.__server = None
         self.__thread = None
 
@@ -130,6 +132,8 @@ class ArrowFlightIO():
         if certs is None:
             return {}
         options = {"tls_certificates": [(certs.server_cert.read_bytes(), certs.server_key.read_bytes())]}
+        if self.__verify_client:
+            options.update({"verify_client": True, "root_certificates": certs.ca_cert.read_bytes()})
         return options
 
     def __client_tls_options(self) -> dict:
@@ -138,6 +142,8 @@ class ArrowFlightIO():
             return {}
         return {
             "tls_root_certs": certs.ca_cert.read_bytes(),
+            "cert_chain": certs.client_cert.read_bytes(),
+            "private_key": certs.client_key.read_bytes(),
         }
 
     def stop_listener(self) -> None:
