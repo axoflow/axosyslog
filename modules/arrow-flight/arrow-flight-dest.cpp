@@ -32,6 +32,7 @@
 
 using syslog_ng::arrow_flight::DestinationDriver;
 using syslog_ng::arrow_flight::SchemaField;
+using syslog_ng::arrow_flight::TLSFile;
 
 struct _ArrowFlightDestDriver
 {
@@ -63,6 +64,70 @@ DestinationDriver::~DestinationDriver()
 }
 
 bool
+DestinationDriver::load_tls_file(TLSFile &file)
+{
+  if (file.path.empty())
+    return true;
+
+  /* a failed reload calls init() on the old config again, which must not depend on the changed files */
+  if (!file.content.empty())
+    return true;
+
+  gchar *content;
+  gsize length;
+  GError *error = NULL;
+  if (!g_file_get_contents(file.path.c_str(), &content, &length, &error))
+    {
+      msg_error("Error initializing arrow-flight destination, failed to read TLS file",
+                evt_tag_str("path", file.path.c_str()),
+                evt_tag_str("error", error->message),
+                log_pipe_location_tag(&this->super->super.super.super.super));
+      g_error_free(error);
+      return false;
+    }
+
+  file.content.assign(content, length);
+  g_free(content);
+
+  /* gRPC handles an empty CA as unset, and trusts its default root certificates instead */
+  if (file.content.empty())
+    {
+      msg_error("Error initializing arrow-flight destination, TLS file is empty",
+                evt_tag_str("path", file.path.c_str()),
+                log_pipe_location_tag(&this->super->super.super.super.super));
+      return false;
+    }
+
+  return true;
+}
+
+bool
+DestinationDriver::init_tls()
+{
+  if (!this->tls.enabled)
+    return true;
+
+  if (this->get_url().rfind("grpc+tls://", 0) != 0)
+    {
+      msg_error("Error initializing arrow-flight destination, auth(tls()) requires a grpc+tls:// url()",
+                evt_tag_str("url", this->url.c_str()),
+                log_pipe_location_tag(&this->super->super.super.super.super));
+      return false;
+    }
+
+  if (this->tls.cert.path.empty() != this->tls.key.path.empty())
+    {
+      msg_error("Error initializing arrow-flight destination, cert-file() and key-file() must be set together",
+                log_pipe_location_tag(&this->super->super.super.super.super));
+      return false;
+    }
+
+  return this->load_tls_file(this->tls.ca)
+         && this->load_tls_file(this->tls.cert)
+         && this->load_tls_file(this->tls.key);
+}
+
+bool
 DestinationDriver::init()
 {
   if (this->schema_fields.empty())
@@ -71,6 +136,9 @@ DestinationDriver::init()
                 log_pipe_location_tag(&this->super->super.super.super.super));
       return false;
     }
+
+  if (!this->init_tls())
+    return false;
 
   std::vector<std::shared_ptr<arrow::Field>> fields;
   for (const auto &f : this->schema_fields)
@@ -123,6 +191,15 @@ DestinationDriver::format_persist_name()
                this->url.c_str(), this->path_template ? this->path_template->template_str : "");
 
   return persist_name;
+}
+
+const gchar *
+DestinationDriver::format_stats_key(StatsClusterKeyBuilder *kb)
+{
+  stats_cluster_key_builder_add_legacy_label(kb, stats_cluster_label("driver", "arrow-flight"));
+  stats_cluster_key_builder_add_legacy_label(kb, stats_cluster_label("url", this->url.c_str()));
+
+  return NULL;
 }
 
 bool
@@ -208,11 +285,7 @@ static const gchar *
 _format_stats_key(LogThreadedDestDriver *s, StatsClusterKeyBuilder *kb)
 {
   ArrowFlightDestDriver *self = (ArrowFlightDestDriver *) s;
-
-  stats_cluster_key_builder_add_legacy_label(kb, stats_cluster_label("driver", "arrow-flight"));
-  stats_cluster_key_builder_add_legacy_label(kb, stats_cluster_label("url", self->cpp->get_url().c_str()));
-
-  return NULL;
+  return self->cpp->format_stats_key(kb);
 }
 
 void
@@ -262,6 +335,34 @@ arrow_flight_dd_set_idle_reconnect_timeout(LogDriver *d, gint t)
 {
   ArrowFlightDestDriver *self = (ArrowFlightDestDriver *) d;
   self->cpp->set_idle_reconnect_timeout(t);
+}
+
+void
+arrow_flight_dd_enable_tls(LogDriver *d)
+{
+  ArrowFlightDestDriver *self = (ArrowFlightDestDriver *) d;
+  self->cpp->enable_tls();
+}
+
+void
+arrow_flight_dd_set_tls_ca_file(LogDriver *d, const gchar *path)
+{
+  ArrowFlightDestDriver *self = (ArrowFlightDestDriver *) d;
+  self->cpp->set_tls_ca_file(path);
+}
+
+void
+arrow_flight_dd_set_tls_cert_file(LogDriver *d, const gchar *path)
+{
+  ArrowFlightDestDriver *self = (ArrowFlightDestDriver *) d;
+  self->cpp->set_tls_cert_file(path);
+}
+
+void
+arrow_flight_dd_set_tls_key_file(LogDriver *d, const gchar *path)
+{
+  ArrowFlightDestDriver *self = (ArrowFlightDestDriver *) d;
+  self->cpp->set_tls_key_file(path);
 }
 
 void

@@ -39,6 +39,7 @@
 
 using syslog_ng::arrow_flight::DestinationDriver;
 using syslog_ng::arrow_flight::DestinationWorker;
+using syslog_ng::arrow_flight::TLSOptions;
 
 struct _ArrowFlightDestWorker
 {
@@ -92,8 +93,7 @@ DestinationWorker::init()
 {
   DestinationDriver *owner = this->get_owner();
 
-  const std::string &raw_url = owner->get_url();
-  std::string url = (raw_url.find("://") == std::string::npos) ? "grpc://" + raw_url : raw_url;
+  const std::string url = owner->get_url();
 
   auto location_result = arrow::flight::Location::Parse(url);
   if (!location_result.ok())
@@ -129,6 +129,11 @@ DestinationWorker::connect()
     client_options.generic_options.emplace_back("grpc.http2.max_pings_without_data",
                                                 owner->get_keepalive_max_pings());
   client_options.generic_options.emplace_back("grpc.keepalive_permit_without_calls", 1);
+
+  const TLSOptions &tls = owner->get_tls();
+  client_options.tls_root_certs = tls.ca.content;
+  client_options.cert_chain = tls.cert.content;
+  client_options.private_key = tls.key.content;
 
   auto client_result = arrow::flight::FlightClient::Connect(this->location, client_options);
   if (!client_result.ok())
