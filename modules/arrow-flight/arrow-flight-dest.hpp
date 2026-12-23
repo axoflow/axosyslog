@@ -86,9 +86,12 @@ public:
     this->url = u;
   }
 
-  const std::string &get_url() const
+  std::string get_url() const
   {
-    return this->url;
+    if (this->url.find("://") != std::string::npos)
+      return this->url;
+
+    return "grpc://" + this->url;
   }
 
   void set_path_template(LogTemplate *t)

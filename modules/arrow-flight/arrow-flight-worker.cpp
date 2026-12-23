@@ -92,8 +92,7 @@ DestinationWorker::init()
 {
   DestinationDriver *owner = this->get_owner();
 
-  const std::string &raw_url = owner->get_url();
-  std::string url = (raw_url.find("://") == std::string::npos) ? "grpc://" + raw_url : raw_url;
+  const std::string url = owner->get_url();
 
   auto location_result = arrow::flight::Location::Parse(url);
   if (!location_result.ok())
