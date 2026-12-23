@@ -622,7 +622,7 @@ def test_dedup_metrics_labels_keeps_distinct_labels(config, syslog_ng):
             labels = metrics_labels();
             labels["c"] = "1";
             labels["a"] = "2";
-            labels["b"] = "3";
+            labels["ab"] = "3";
             labels["a"] = "4";
             $MSG.dupes = string(labels);
             dedup_metrics_labels(labels);
@@ -633,8 +633,8 @@ def test_dedup_metrics_labels_keeps_distinct_labels(config, syslog_ng):
 
     assert file_final.get_stats()["processed"] == 1
     assert json.loads(file_final.read_log()) == {
-        "dupes": """metrics_labels('{c="1",a="2",b="3",a="4"}')""",
-        "deduped": """metrics_labels('{a="4",b="3",c="1"}')""",
+        "dupes": """metrics_labels('{c="1",a="2",ab="3",a="4"}')""",
+        "deduped": """metrics_labels('{a="4",ab="3",c="1"}')""",
     }
 
 
