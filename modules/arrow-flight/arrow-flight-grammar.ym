@@ -83,6 +83,8 @@
 %token KW_AUTH
 %token KW_TLS
 %token KW_CA_FILE
+%token KW_CERT_FILE
+%token KW_KEY_FILE
 
 %type <ptr> arrow_flight_dest
 %type <num> arrow_flight_dest_response
@@ -149,6 +151,8 @@ arrow_flight_tls_options
 
 arrow_flight_tls_option
   : KW_CA_FILE '(' path_check ')' { arrow_flight_dd_set_tls_ca_file(last_driver, $3); free($3); }
+  | KW_CERT_FILE '(' path_check ')' { arrow_flight_dd_set_tls_cert_file(last_driver, $3); free($3); }
+  | KW_KEY_FILE '(' path_secret ')' { arrow_flight_dd_set_tls_key_file(last_driver, $3); free($3); }
   ;
 
 arrow_flight_dest_response_action_items

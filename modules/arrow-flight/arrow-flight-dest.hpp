@@ -80,6 +80,8 @@ struct TLSOptions
 {
   bool enabled = false;
   TLSFile ca;
+  TLSFile cert;
+  TLSFile key;
 };
 
 class DestinationDriver final
@@ -180,6 +182,16 @@ public:
   void set_tls_ca_file(std::string path)
   {
     this->tls.ca.path = path;
+  }
+
+  void set_tls_cert_file(std::string path)
+  {
+    this->tls.cert.path = path;
+  }
+
+  void set_tls_key_file(std::string path)
+  {
+    this->tls.key.path = path;
   }
 
   const TLSOptions &get_tls() const

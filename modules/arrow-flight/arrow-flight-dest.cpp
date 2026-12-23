@@ -115,7 +115,16 @@ DestinationDriver::init_tls()
       return false;
     }
 
-  return this->load_tls_file(this->tls.ca);
+  if (this->tls.cert.path.empty() != this->tls.key.path.empty())
+    {
+      msg_error("Error initializing arrow-flight destination, cert-file() and key-file() must be set together",
+                log_pipe_location_tag(&this->super->super.super.super.super));
+      return false;
+    }
+
+  return this->load_tls_file(this->tls.ca)
+         && this->load_tls_file(this->tls.cert)
+         && this->load_tls_file(this->tls.key);
 }
 
 bool
@@ -340,6 +349,20 @@ arrow_flight_dd_set_tls_ca_file(LogDriver *d, const gchar *path)
 {
   ArrowFlightDestDriver *self = (ArrowFlightDestDriver *) d;
   self->cpp->set_tls_ca_file(path);
+}
+
+void
+arrow_flight_dd_set_tls_cert_file(LogDriver *d, const gchar *path)
+{
+  ArrowFlightDestDriver *self = (ArrowFlightDestDriver *) d;
+  self->cpp->set_tls_cert_file(path);
+}
+
+void
+arrow_flight_dd_set_tls_key_file(LogDriver *d, const gchar *path)
+{
+  ArrowFlightDestDriver *self = (ArrowFlightDestDriver *) d;
+  self->cpp->set_tls_key_file(path);
 }
 
 void

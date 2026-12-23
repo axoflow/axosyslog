@@ -132,6 +132,8 @@ DestinationWorker::connect()
 
   const TLSOptions &tls = owner->get_tls();
   client_options.tls_root_certs = tls.ca.content;
+  client_options.cert_chain = tls.cert.content;
+  client_options.private_key = tls.key.content;
 
   auto client_result = arrow::flight::FlightClient::Connect(this->location, client_options);
   if (!client_result.ok())
