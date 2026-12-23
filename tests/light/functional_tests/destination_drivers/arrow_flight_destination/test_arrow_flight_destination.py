@@ -646,3 +646,27 @@ def test_arrow_flight_destination_tls_untrusted_server(config, syslog_ng, port_a
     assert arrow_flight_destination.get_stats()["written"] == 0
     assert arrow_flight_destination.get_stats()["queued"] == 1
     assert arrow_flight_destination.get_row_count(ARROW_FLIGHT_PATH) == 0
+
+
+def test_arrow_flight_destination_tls_failed_reload(config, syslog_ng, syslog_ng_ctl, port_allocator):
+    certs = generate_tls_certificates(Path.cwd())
+    file_source = config.create_file_source(file_name="input.log", flags="no-parse")
+
+    port = port_allocator()
+    options = {
+        **ARROW_FLIGHT_OPTIONS,
+        "url": stringify(f"localhost:{port}"),
+        "auth": tls_file_options(ca_file=certs.ca_cert),
+    }
+    arrow_flight_destination = config.create_arrow_flight_destination(port=port, **options)
+    config.create_logpath(statements=[file_source, arrow_flight_destination])
+
+    arrow_flight_destination.start_listener(tls_certificates=certs)
+    syslog_ng.start(config)
+
+    certs.ca_cert.write_text("")
+    syslog_ng_ctl.reload()
+    syslog_ng.wait_for_message_in_console_log("Error initializing new configuration, reverting to old config")
+
+    file_source.write_log("after the failed reload")
+    assert wait_until_true(lambda: arrow_flight_destination.get_stats().get("written", 0) == 1)
