@@ -648,6 +648,35 @@ def test_arrow_flight_destination_tls_untrusted_server(config, syslog_ng, port_a
     assert arrow_flight_destination.get_row_count(ARROW_FLIGHT_PATH) == 0
 
 
+def test_arrow_flight_destination_tls_reload_replaced_file(config, syslog_ng, port_allocator):
+    certs = generate_tls_certificates(Path.cwd())
+    other_ca_dir = Path.cwd() / "other_ca"
+    other_ca_dir.mkdir()
+    ca_file = generate_tls_certificates(other_ca_dir).ca_cert
+    file_source = config.create_file_source(file_name="input.log", flags="no-parse")
+
+    port = port_allocator()
+    options = {
+        **ARROW_FLIGHT_OPTIONS,
+        "url": stringify(f"localhost:{port}"),
+        "auth": tls_file_options(ca_file=ca_file),
+    }
+    arrow_flight_destination = config.create_arrow_flight_destination(port=port, **options)
+    config.create_logpath(statements=[file_source, arrow_flight_destination])
+
+    arrow_flight_destination.start_listener(tls_certificates=certs)
+    syslog_ng.start(config)
+
+    file_source.write_log("test message")
+    assert wait_until_true(lambda: syslog_ng.is_message_in_console_log("Ssl handshake failed"))
+    assert arrow_flight_destination.get_stats()["written"] == 0
+
+    ca_file.write_bytes(certs.ca_cert.read_bytes())
+    syslog_ng.reload(config)
+
+    assert wait_until_true(lambda: arrow_flight_destination.get_row_count(ARROW_FLIGHT_PATH) == 1)
+
+
 def test_arrow_flight_destination_tls_failed_reload(config, syslog_ng, syslog_ng_ctl, port_allocator):
     certs = generate_tls_certificates(Path.cwd())
     file_source = config.create_file_source(file_name="input.log", flags="no-parse")
