@@ -84,6 +84,16 @@ DestinationDriver::load_tls_file(TLSFile &file)
 
   file.content.assign(content, length);
   g_free(content);
+
+  /* gRPC handles an empty CA as unset, and trusts its default root certificates instead */
+  if (file.content.empty())
+    {
+      msg_error("Error initializing arrow-flight destination, TLS file is empty",
+                evt_tag_str("path", file.path.c_str()),
+                log_pipe_location_tag(&this->super->super.super.super.super));
+      return false;
+    }
+
   return true;
 }
 
