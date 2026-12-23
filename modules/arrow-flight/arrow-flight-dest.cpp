@@ -125,6 +125,15 @@ DestinationDriver::format_persist_name()
   return persist_name;
 }
 
+const gchar *
+DestinationDriver::format_stats_key(StatsClusterKeyBuilder *kb)
+{
+  stats_cluster_key_builder_add_legacy_label(kb, stats_cluster_label("driver", "arrow-flight"));
+  stats_cluster_key_builder_add_legacy_label(kb, stats_cluster_label("url", this->url.c_str()));
+
+  return NULL;
+}
+
 bool
 DestinationDriver::handle_response(const arrow::Status &status, LogThreadedResult *ltr)
 {
@@ -208,11 +217,7 @@ static const gchar *
 _format_stats_key(LogThreadedDestDriver *s, StatsClusterKeyBuilder *kb)
 {
   ArrowFlightDestDriver *self = (ArrowFlightDestDriver *) s;
-
-  stats_cluster_key_builder_add_legacy_label(kb, stats_cluster_label("driver", "arrow-flight"));
-  stats_cluster_key_builder_add_legacy_label(kb, stats_cluster_label("url", self->cpp->get_url().c_str()));
-
-  return NULL;
+  return self->cpp->format_stats_key(kb);
 }
 
 void

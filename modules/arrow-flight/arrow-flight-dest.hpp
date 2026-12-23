@@ -78,6 +78,7 @@ public:
   bool init();
   bool deinit();
   const gchar *format_persist_name();
+  const gchar *format_stats_key(StatsClusterKeyBuilder *kb);
   bool handle_response(const arrow::Status &status, LogThreadedResult *ltr);
 
   void set_url(std::string u)
