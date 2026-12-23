@@ -270,6 +270,13 @@ arrow_flight_dd_set_idle_reconnect_timeout(LogDriver *d, gint t)
 }
 
 void
+arrow_flight_dd_enable_tls(LogDriver *d)
+{
+  ArrowFlightDestDriver *self = (ArrowFlightDestDriver *) d;
+  self->cpp->enable_tls();
+}
+
+void
 arrow_flight_dd_set_response_action(LogDriver *d, ArrowFlightDestResponse response,
                                     ArrowFlightDestResponseAction action)
 {

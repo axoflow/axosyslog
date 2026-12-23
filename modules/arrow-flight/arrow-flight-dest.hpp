@@ -70,6 +70,11 @@ struct SchemaField
   }
 };
 
+struct TLSOptions
+{
+  bool enabled = false;
+};
+
 class DestinationDriver final
 {
 public:
@@ -91,7 +96,7 @@ public:
     if (this->url.find("://") != std::string::npos)
       return this->url;
 
-    return "grpc://" + this->url;
+    return (this->tls.enabled ? "grpc+tls://" : "grpc://") + this->url;
   }
 
   void set_path_template(LogTemplate *t)
@@ -160,6 +165,11 @@ public:
     this->response_actions[status_code] = action;
   }
 
+  void enable_tls()
+  {
+    this->tls.enabled = true;
+  }
+
   LogTemplateOptions &get_template_options()
   {
     return this->template_options;
@@ -220,6 +230,7 @@ private:
   gint keepalive_timeout = -1;
   gint keepalive_max_pings_without_data = -1;
   gint idle_reconnect_timeout = 0;
+  TLSOptions tls;
   std::map<arrow::StatusCode, ArrowFlightDestResponseAction> response_actions;
 };
 
