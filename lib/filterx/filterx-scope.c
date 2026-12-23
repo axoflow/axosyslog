@@ -25,6 +25,47 @@
 #include "filterx/object-null.h"
 #include "scratch-buffers.h"
 #include "logpipe.h"
+#include "filterx/filterx-scope-stats.h"
+
+#include <stdio.h>
+
+FilterXScopeStats filterx_scope_stats;
+
+static void
+_filterx_scope_stats_dump(void)
+{
+  FilterXScopeStats *s = &filterx_scope_stats;
+  fprintf(stderr, "FXSS lookups=%" G_GUINT64_FORMAT " lookups_for_overwrite=%" G_GUINT64_FORMAT "\n", s->lookups, s->lookups_for_overwrite);
+  fprintf(stderr, "FXSS pulls=%" G_GUINT64_FORMAT " not_found=%" G_GUINT64_FORMAT " not_found_levels=%" G_GUINT64_FORMAT " stale=%" G_GUINT64_FORMAT "\n",
+          s->pulls, s->pulls_not_found, s->pulls_not_found_levels, s->pulls_stale);
+  fprintf(stderr, "FXSS pull_mode move=%" G_GUINT64_FORMAT " copy=%" G_GUINT64_FORMAT " copy_with_value=%" G_GUINT64_FORMAT " without_value=%" G_GUINT64_FORMAT "\n",
+          s->pulls_move, s->pulls_copy, s->pulls_copy_with_value, s->pulls_without_value);
+  fprintf(stderr, "FXSS pull_borrow=%" G_GUINT64_FORMAT "\n", s->pulls_borrow);
+  fprintf(stderr, "FXSS pulls_found_by_depth");
+  for (gint i = 1; i < FXSS_DEPTH_BUCKETS; i++)
+    fprintf(stderr, " %d%s=%" G_GUINT64_FORMAT, i, i == FXSS_DEPTH_BUCKETS - 1 ? "+" : "", s->pulls_found[i]);
+  fprintf(stderr, "\n");
+  fprintf(stderr, "FXSS scopes=%" G_GUINT64_FORMAT " layout_slots=%" G_GUINT64_FORMAT " used_slots=%" G_GUINT64_FORMAT "\n",
+          s->scopes, s->scope_layout_slots, s->scope_used_slots);
+  static const gchar *buckets[] = {"0", "1-2", "3-4", "5-8", "9-16", "17-32", "33-64", "65+"};
+  fprintf(stderr, "FXSS layout_size_hist");
+  for (gint i = 0; i < 8; i++)
+    fprintf(stderr, " %s=%" G_GUINT64_FORMAT, buckets[i], s->scope_layout_hist[i]);
+  fprintf(stderr, "\n");
+  fprintf(stderr, "FXSS pipes_queued=%" G_GUINT64_FORMAT " next_is_filterx=%" G_GUINT64_FORMAT " with_parent_context=%" G_GUINT64_FORMAT " forks_begun=%" G_GUINT64_FORMAT "\n",
+          s->pipes_queued, s->pipes_next_is_filterx, s->pipes_with_parent_context, s->forks_begun);
+}
+
+void
+filterx_scope_stats_register_dump(void)
+{
+  static gsize registered;
+  if (g_once_init_enter(&registered))
+    {
+      atexit(_filterx_scope_stats_dump);
+      g_once_init_leave(&registered, 1);
+    }
+}
 
 typedef enum _FilterXVariablePullMode
 {
@@ -32,15 +73,28 @@ typedef enum _FilterXVariablePullMode
   FX_VAR_PULL_MOVE,
   /* take the variable but not its value: the caller is about to overwrite it */
   FX_VAR_PULL_WITHOUT_VALUE,
+  /* share the variable of the parent without a reference of our own: the
+   * scope of a read-only block, which never changes it, and the parent
+   * outlives the evaluation of the block */
+  FX_VAR_PULL_BORROW,
 } FilterXVariablePullMode;
 
 /* the variable of @handle in @self, NULL unless its slot is in use */
 static inline FilterXVariable *
 _get_variable_in_use(FilterXScope *self, FilterXVariableHandle handle)
 {
-  gint idx = filterx_scope_variable_layout_get_index(self->layout, handle);
+  /* cheap rejects before the binary search: most ancestors on a long path
+   * hold nothing, or nothing in the handle range of their layout */
+  if (!self->variables_used)
+    return NULL;
+  FilterXScopeVariableLayout *layout = self->layout;
+  if (handle < layout->handles[0] || handle > layout->handles[layout->num_variables - 1])
+    return NULL;
 
-  if (idx < 0 || !self->variables[idx].variable_type)
+  gint idx = filterx_scope_variable_layout_get_index(layout, handle);
+
+  /* a borrowed variable is owned by a parent scope, it is found there */
+  if (idx < 0 || !self->variables[idx].variable_type || self->variables[idx].borrowed)
     return NULL;
   return &self->variables[idx];
 }
@@ -51,6 +105,22 @@ _pull_variable_from_parent_scope(FilterXScope *self, FilterXVariablePullMode pul
 {
   *output = *parent_variable;
   self->variables_used++;
+  if (pull_mode == FX_VAR_PULL_BORROW)
+    {
+      output->borrowed = TRUE;
+      FXSS_INC(pulls_borrow);
+      return output;
+    }
+  if (pull_mode == FX_VAR_PULL_MOVE)
+    FXSS_INC(pulls_move);
+  else if (pull_mode == FX_VAR_PULL_COPY)
+    {
+      FXSS_INC(pulls_copy);
+      if (output->value)
+        FXSS_INC(pulls_copy_with_value);
+    }
+  else
+    FXSS_INC(pulls_without_value);
   switch (pull_mode)
     {
     case FX_VAR_PULL_COPY:
@@ -83,11 +153,19 @@ filterx_scope_pull_variable_from_parents(FilterXScope *self, FilterXVariableHand
                                          gboolean for_overwrite)
 {
   gboolean crossed_fork_point = FALSE;
+  G_GNUC_UNUSED gint depth = 0;
+  G_GNUC_UNUSED gpointer fork_owner = NULL;
 
+  FXSS_INC(pulls);
   for (FilterXScope *scope = self->parent_scope; scope; scope = scope->parent_scope)
     {
+      depth++;
       if (filterx_scope_is_fork_point(scope))
-        crossed_fork_point = TRUE;
+        {
+          if (!crossed_fork_point)
+            fork_owner = scope->fork_owner;
+          crossed_fork_point = TRUE;
+        }
 
       FilterXVariable *v = _get_variable_in_use(scope, handle);
       if (v)
@@ -95,18 +173,30 @@ filterx_scope_pull_variable_from_parents(FilterXScope *self, FilterXVariableHand
           /* NOTE: we validate against @self */
           if (filterx_scope_validate_variable(self, v))
             {
+              FXSS_INC(pulls_found[MIN(depth, FXSS_DEPTH_BUCKETS - 1)]);
               FilterXVariablePullMode fork_pull_mode = for_overwrite ? FX_VAR_PULL_WITHOUT_VALUE : FX_VAR_PULL_COPY;
               FilterXVariablePullMode pull_mode = crossed_fork_point ? fork_pull_mode : FX_VAR_PULL_MOVE;
+              if (self->layout && self->layout->read_only)
+                pull_mode = FX_VAR_PULL_BORROW;
+#if FILTERX_SCOPE_STATS
+              if (pull_mode == FX_VAR_PULL_COPY && v->value)
+                filterx_scope_stats_fork_copy(fork_owner);
+#endif
               return _pull_variable_from_parent_scope(self, pull_mode, v, output);
             }
           else
-            msg_trace("Filterx scope, not pulling stale scope variable",
-                      evt_tag_str("variable", log_msg_get_value_name((filterx_variable_get_nv_handle(v)), NULL)));
+            {
+              FXSS_INC(pulls_stale);
+              msg_trace("Filterx scope, not pulling stale scope variable",
+                        evt_tag_str("variable", log_msg_get_value_name((filterx_variable_get_nv_handle(v)), NULL)));
+            }
 
           return NULL;
         }
     }
 
+  FXSS_INC(pulls_not_found);
+  FXSS_ADD(pulls_not_found_levels, depth);
   return NULL;
 }
 
@@ -156,7 +246,7 @@ filterx_scope_foreach_variable_readonly(FilterXScope *self, FilterXScopeForeachF
         {
           FilterXVariable *variable = &scope->variables[i];
 
-          if (!variable->variable_type || !variable->value)
+          if (!variable->variable_type || !variable->value || variable->borrowed)
             continue;
 
           /* NOTE: we validate against @self */
@@ -203,7 +293,7 @@ _filterx_scope_make_nvtable_backed_variables_direct(FilterXScope *self)
       for (guint32 i = 0; i < scope->variables_size; i++)
         {
           FilterXVariable *v = &scope->variables[i];
-          if (!v->variable_type)
+          if (!v->variable_type || v->borrowed)
             continue;
 
           if (filterx_variable_is_message_tied(v) || filterx_variable_is_declared(v))
@@ -252,7 +342,7 @@ filterx_scope_sync(FilterXScope *self, LogMessage **pmsg, const LogPathOptions *
       for (guint32 i = 0; i < scope->variables_size; i++)
         {
           FilterXVariable *v = &scope->variables[i];
-          if (!v->variable_type)
+          if (!v->variable_type || v->borrowed)
             continue;
 
           /* we don't need to sync the value if:
@@ -339,6 +429,13 @@ filterx_scope_init_instance(FilterXScope *storage, gsize storage_size, FilterXSc
   g_assert(storage_size >= alloc_size);
 
   FilterXScope *self = storage;
+  FXSS_REGISTER_DUMP();
+  FXSS_INC(scopes);
+#if FILTERX_SCOPE_STATS
+  guint32 n = layout ? layout->num_variables : 0;
+  FXSS_ADD(scope_layout_slots, n);
+  FXSS_INC(scope_layout_hist[n == 0 ? 0 : n <= 2 ? 1 : n <= 4 ? 2 : n <= 8 ? 3 : n <= 16 ? 4 : n <= 32 ? 5 : n <= 64 ? 6 : 7]);
+#endif
   memset(self, 0, alloc_size);
   self->layout = layout;
   self->variables_size = layout ? layout->num_variables : 0;
@@ -349,14 +446,15 @@ filterx_scope_init_instance(FilterXScope *storage, gsize storage_size, FilterXSc
       self->generation = parent_scope->generation + 1;
       self->dirty = parent_scope->dirty;
       self->syncable = parent_scope->syncable;
-      self->msg = log_msg_ref(parent_scope->msg);
+      self->msg = parent_scope->msg;
     }
 }
 
 void
 filterx_scope_clear(FilterXScope *self)
 {
-  if (self->msg)
+  FXSS_ADD(scope_used_slots, self->variables_used);
+  if (self->msg && self->owns_msg)
     log_msg_unref(self->msg);
 
   for (guint32 i = 0; i < self->variables_size; i++)
@@ -449,7 +547,15 @@ _new_dup_scope(FilterXScope *parent, FilterXScopeVariableLayout *layout, LogMess
 
   new_scope->owns_parent_and_layout = TRUE;
   if (msg)
-    filterx_scope_set_message(new_scope, msg);
+    {
+      filterx_scope_set_message(new_scope, msg);
+      /* the same message as the parent's: borrowed so far, but a dup lives on its own */
+      if (!new_scope->owns_msg)
+        {
+          log_msg_ref(msg);
+          new_scope->owns_msg = TRUE;
+        }
+    }
   return new_scope;
 }
 
@@ -466,7 +572,7 @@ _dup_ancestors(FilterXScope *self, LogMessage *msg, FilterXScopeValueSnapshotFun
         {
           FilterXVariable *variable = &scope->variables[i];
 
-          if (variable->variable_type &&
+          if (variable->variable_type && !variable->borrowed &&
               !_is_hidden_by_a_nearer_scope(self, scope, variable->handle) &&
               _variable_needs_dup(self, variable) &&
               filterx_variable_is_declared(variable))
