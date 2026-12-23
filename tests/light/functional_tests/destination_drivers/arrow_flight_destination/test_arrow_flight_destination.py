@@ -621,3 +621,28 @@ def test_arrow_flight_destination_tls(config, syslog_ng, port_allocator, url_sch
     assert wait_until_true(lambda: arrow_flight_destination.get_stats().get("written", 0) == 1)
     assert arrow_flight_destination.get_stats()["dropped"] == 0
     assert arrow_flight_destination.read_logs(ARROW_FLIGHT_PATH) == [{"message": custom_msg}]
+
+
+def test_arrow_flight_destination_tls_untrusted_server(config, syslog_ng, port_allocator):
+    certs = generate_tls_certificates(Path.cwd())
+    other_ca_dir = Path.cwd() / "other_ca"
+    other_ca_dir.mkdir()
+    other_certs = generate_tls_certificates(other_ca_dir)
+    generator_source = config.create_example_msg_generator_source(num=1)
+
+    port = port_allocator()
+    options = {
+        **ARROW_FLIGHT_OPTIONS,
+        "url": stringify(f"localhost:{port}"),
+        "auth": tls_file_options(ca_file=other_certs.ca_cert),
+    }
+    arrow_flight_destination = config.create_arrow_flight_destination(port=port, **options)
+    config.create_logpath(statements=[generator_source, arrow_flight_destination])
+
+    arrow_flight_destination.start_listener(tls_certificates=certs)
+    syslog_ng.start(config)
+
+    assert wait_until_true(lambda: syslog_ng.is_message_in_console_log("Ssl handshake failed"))
+    assert arrow_flight_destination.get_stats()["written"] == 0
+    assert arrow_flight_destination.get_stats()["queued"] == 1
+    assert arrow_flight_destination.get_row_count(ARROW_FLIGHT_PATH) == 0
