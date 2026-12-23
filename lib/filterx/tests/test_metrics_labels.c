@@ -48,7 +48,9 @@ Test(filterx_metrics_labels, null_labels)
 
   StatsClusterLabel *sc_labels;
   gsize len;
-  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len));
+  FilterXObject *owner;
+  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len, NULL, &owner));
+  cr_assert_null(owner);
   cr_assert(eq(sz, len, 0));
 
   filterx_metrics_labels_deinit(metrics_labels, configuration);
@@ -71,7 +73,9 @@ Test(filterx_metrics_labels, const_literal_generator_empty_labels)
 
   StatsClusterLabel *sc_labels;
   gsize len;
-  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len));
+  FilterXObject *owner;
+  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len, NULL, &owner));
+  cr_assert_null(owner);
   cr_assert(eq(sz, len, 0));
 
   filterx_metrics_labels_deinit(metrics_labels, configuration);
@@ -94,7 +98,9 @@ Test(filterx_metrics_labels, non_literal_empty_labels)
 
   StatsClusterLabel *sc_labels;
   gsize len;
-  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len));
+  FilterXObject *owner;
+  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len, NULL, &owner));
+  cr_assert_null(owner);
   cr_assert(eq(sz, len, 0));
 
   filterx_metrics_labels_deinit(metrics_labels, configuration);
@@ -121,7 +127,9 @@ Test(filterx_metrics_labels, const_literal_generator_labels)
 
   StatsClusterLabel *sc_labels;
   gsize len;
-  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len));
+  FilterXObject *owner;
+  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len, NULL, &owner));
+  cr_assert_null(owner);
   cr_assert(eq(sz, len, 2));
 
   cr_assert(eq(str, sc_labels[0].name, "bar"));
@@ -153,7 +161,9 @@ Test(filterx_metrics_labels, non_const_literal_generator_labels)
 
   StatsClusterLabel *sc_labels;
   gsize len;
-  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len));
+  FilterXObject *owner;
+  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len, NULL, &owner));
+  cr_assert_null(owner);
   cr_assert(eq(sz, len, 2));
 
   cr_assert(eq(str, sc_labels[0].name, "bar"));
