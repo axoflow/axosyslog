@@ -163,7 +163,6 @@ _register_counter(gint stats_level, const StatsClusterKey *sc_key, gint type,
       if (ctr && ctr->external)
         return sc;
       (*counter)->external = FALSE;
-      (*counter)->type = type;
       _update_counter_name_if_needed(*counter, sc, type);
     }
   else
@@ -201,7 +200,6 @@ _register_external_counter(gint stats_level, const StatsClusterKey *sc_key, gint
       StatsCounterItem *ctr = stats_cluster_track_counter(sc, type);
       ctr->external = TRUE;
       ctr->value_ref = external_counter;
-      ctr->type = type;
       _update_counter_name_if_needed(ctr, sc, type);
     }
 
@@ -303,20 +301,36 @@ stats_register_associated_counter(StatsCluster *sc, gint type, StatsCounterItem 
   _update_counter_name_if_needed(*counter, sc, type);
 }
 
+/**
+ * stats_unregister_counter_item:
+ * @counter: the counter returned by the registration, set to NULL
+ *
+ * Unregisters a counter registered by stats_register_counter(),
+ * stats_register_dynamic_counter() or stats_register_associated_counter().
+ * The counter is stored in its cluster, so unlike the key based
+ * unregistration this needs no lookup, and works even if the labels the key
+ * was built from changed since the registration.
+ **/
 void
-stats_unregister_counter(const StatsClusterKey *sc_key, gint type,
-                         StatsCounterItem **counter)
+stats_unregister_counter_item(StatsCounterItem **counter)
 {
-  StatsCluster *sc;
-
   g_assert(stats_locked);
 
   if (*counter == NULL)
     return;
 
-  sc = g_hash_table_lookup(stats_cluster_container.static_clusters, sc_key);
+  StatsCluster *sc = stats_counter_get_cluster(*counter);
+  stats_cluster_untrack_counter(sc, (*counter)->type, counter);
+}
 
-  stats_cluster_untrack_counter(sc, type, counter);
+/* The key is not used any more, see stats_unregister_counter_item(). */
+void
+stats_unregister_counter(const StatsClusterKey *sc_key, gint type,
+                         StatsCounterItem **counter)
+{
+  g_assert(*counter == NULL || (*counter)->type == type);
+
+  stats_unregister_counter_item(counter);
 }
 
 void

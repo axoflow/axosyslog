@@ -47,6 +47,7 @@ StatsCluster *stats_register_dynamic_counter(gint stats_level, const StatsCluste
                                              StatsCounterItem **counter);
 void stats_register_and_increment_dynamic_counter(gint stats_level, const StatsClusterKey *sc_key, time_t timestamp);
 void stats_register_associated_counter(StatsCluster *handle, gint type, StatsCounterItem **counter);
+void stats_unregister_counter_item(StatsCounterItem **counter);
 void stats_unregister_counter(const StatsClusterKey *sc_key, gint type, StatsCounterItem **counter);
 void stats_unregister_external_counter(const StatsClusterKey *sc_key, gint type,
                                        atomic_gssize *external_counter);

@@ -27,6 +27,7 @@
 #include "stats/stats-registry.h"
 #include "stats/stats-cluster.h"
 #include "stats/stats-cluster-single.h"
+#include "stats/stats-cluster-hist.h"
 #include "apphook.h"
 
 guint SCS_FILE;
@@ -386,6 +387,57 @@ Test(stats_cluster, test_register_type)
 
   guint same = stats_register_type("HAL");
   cr_assert(eq(uint, first, same));
+}
+
+static void
+_assert_every_counter_finds_its_cluster(const StatsClusterKey *sc_key, gint capacity)
+{
+  StatsCluster *sc = stats_cluster_new(sc_key);
+
+  cr_assert(eq(int, sc->counter_group.capacity, capacity));
+  for (gint type = 0; type < capacity; type++)
+    {
+      StatsCounterItem *counter = _track_counter_locked(sc, type);
+
+      cr_assert(eq(int, counter->type, type));
+      cr_assert(eq(ptr, stats_counter_get_cluster(counter), sc));
+      _untrack_counter_locked(sc, type, &counter);
+    }
+  stats_cluster_free(sc);
+}
+
+Test(stats_cluster, test_counter_finds_its_cluster_in_every_counter_group)
+{
+  StatsClusterKey sc_key;
+
+  stats_cluster_logpipe_key_legacy_set(&sc_key, SCS_SOURCE | SCS_FILE, "id", "instance");
+  _assert_every_counter_finds_its_cluster(&sc_key, SC_TYPE_MAX);
+
+  stats_cluster_single_key_legacy_set(&sc_key, SCS_SOURCE | SCS_FILE, "id", "instance");
+  _assert_every_counter_finds_its_cluster(&sc_key, SC_TYPE_SINGLE_MAX);
+
+  stats_cluster_single_key_legacy_set_with_name(&sc_key, SCS_SOURCE | SCS_FILE, "id", "instance", "name");
+  _assert_every_counter_finds_its_cluster(&sc_key, SC_TYPE_SINGLE_MAX);
+
+  stats_cluster_single_key_set(&sc_key, "name", NULL, 0);
+  _assert_every_counter_finds_its_cluster(&sc_key, SC_TYPE_SINGLE_MAX);
+
+  stats_cluster_hist_key_set(&sc_key, "name", NULL, 0);
+  _assert_every_counter_finds_its_cluster(&sc_key, SC_TYPE_HIST_MAX);
+}
+
+Test(stats_cluster, test_counter_clear_keeps_the_type)
+{
+  StatsClusterKey sc_key;
+  stats_cluster_logpipe_key_legacy_set(&sc_key, SCS_SOURCE | SCS_FILE, "id", "instance");
+  StatsCluster *sc = stats_cluster_new(&sc_key);
+  StatsCounterItem *counter = &sc->counters[SC_TYPE_PROCESSED];
+
+  counter->name = g_strdup("name");
+  stats_counter_clear(counter);
+  cr_assert(eq(int, counter->type, SC_TYPE_PROCESSED));
+  cr_assert(eq(ptr, stats_counter_get_cluster(counter), sc));
+  stats_cluster_free(sc);
 }
 
 TestSuite(stats_cluster, .init=setup, .fini = app_shutdown);

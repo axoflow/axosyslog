@@ -139,8 +139,12 @@ stats_counter_get_name(StatsCounterItem *counter)
 static inline void
 stats_counter_clear(StatsCounterItem *counter)
 {
+  gint type = counter->type;
+
   g_free(counter->name);
   memset(counter, 0, sizeof(*counter));
+  /* the type is the index of the counter in its cluster, it never changes */
+  counter->type = type;
 }
 
 #endif
