@@ -864,6 +864,66 @@ _assert_fork_points(ForkProbePipe *probe, const gboolean *expected, guint n)
     _assert_fork_points(probe, __expected, G_N_ELEMENTS(__expected)); \
   } while (0)
 
+Test(logmpx, filterx_fork_ends_where_a_final_branch_reaches_the_end_of_the_junction)
+{
+  /* if { branch } else { other }; after */
+  ForkTestGraph graph;
+  _fork_test_graph_init(&graph);
+
+  ForkProbePipe *after = _add_probe(&graph, 0, FALSE, NULL);
+  LogPipe *junction_end = _add_junction_end(&graph, &after->super);
+  ForkProbePipe *branch = _add_probe(&graph, PIF_BRANCH_FINAL, FALSE, junction_end);
+  ForkProbePipe *other = _add_probe(&graph, PIF_BRANCH_FINAL, FALSE, junction_end);
+  LogMultiplexer *mpx = _add_mpx(&graph, &branch->super, &other->super);
+
+  _fork_test_graph_run(&graph, &mpx->super);
+
+  assert_fork_points(branch, TRUE);
+  assert_fork_points(other);
+  assert_fork_points(after, FALSE);
+  cr_assert_not(filterx_scope_is_fork_point(graph.scope));
+  _fork_test_graph_free(&graph);
+}
+
+Test(logmpx, filterx_fork_stays_for_the_next_branch_if_a_final_branch_fails_before_the_end_of_the_junction)
+{
+  ForkTestGraph graph;
+  _fork_test_graph_init(&graph);
+
+  ForkProbePipe *after = _add_probe(&graph, 0, FALSE, NULL);
+  LogPipe *junction_end = _add_junction_end(&graph, &after->super);
+  ForkProbePipe *failing = _add_probe(&graph, PIF_BRANCH_FINAL, TRUE, junction_end);
+  ForkProbePipe *other = _add_probe(&graph, PIF_BRANCH_FINAL, FALSE, junction_end);
+  LogMultiplexer *mpx = _add_mpx(&graph, &failing->super, &other->super);
+
+  _fork_test_graph_run(&graph, &mpx->super);
+
+  assert_fork_points(failing, TRUE);
+  assert_fork_points(other, TRUE);
+  assert_fork_points(after, FALSE);
+  cr_assert_not(filterx_scope_is_fork_point(graph.scope));
+  _fork_test_graph_free(&graph);
+}
+
+Test(logmpx, filterx_fork_ends_at_the_conditional_midpoint_of_a_final_branch)
+{
+  /* if (filter) { body } */
+  ForkTestGraph graph;
+  _fork_test_graph_init(&graph);
+
+  ForkProbePipe *body = _add_probe(&graph, 0, FALSE, NULL);
+  LogPipe *midpoint = _add_pipe(&graph, log_pipe_new(NULL), PIF_CONDITIONAL_MIDPOINT, &body->super);
+  ForkProbePipe *filter = _add_probe(&graph, PIF_BRANCH_FINAL, FALSE, midpoint);
+  ForkProbePipe *other = _add_probe(&graph, PIF_BRANCH_FINAL, FALSE, NULL);
+  LogMultiplexer *mpx = _add_mpx(&graph, &filter->super, &other->super);
+
+  _fork_test_graph_run(&graph, &mpx->super);
+
+  assert_fork_points(filter, TRUE);
+  assert_fork_points(body, FALSE);
+  _fork_test_graph_free(&graph);
+}
+
 Test(logmpx, filterx_fork_of_branches_that_are_not_final_lasts_until_every_branch_was_run)
 {
   ForkTestGraph graph;
@@ -880,6 +940,62 @@ Test(logmpx, filterx_fork_of_branches_that_are_not_final_lasts_until_every_branc
   assert_fork_points(first, TRUE);
   assert_fork_points(second, TRUE);
   assert_fork_points(after, TRUE, TRUE);
+  cr_assert_not(filterx_scope_is_fork_point(graph.scope));
+  _fork_test_graph_free(&graph);
+}
+
+Test(logmpx, filterx_fork_of_an_inner_junction_on_the_same_scope_outlives_the_end_of_the_outer_junction)
+{
+  /* if { junction { first; second; }; } else { other }; after
+   *
+   * The first inner branch reaches the end of the outer junction, ending
+   * the outer fork, but the inner fork still has to keep the state for the
+   * second inner branch. */
+  ForkTestGraph graph;
+  _fork_test_graph_init(&graph);
+
+  ForkProbePipe *after = _add_probe(&graph, 0, FALSE, NULL);
+  LogPipe *outer_end = _add_junction_end(&graph, &after->super);
+  LogPipe *inner_end = _add_junction_end(&graph, outer_end);
+  ForkProbePipe *first = _add_probe(&graph, 0, FALSE, inner_end);
+  ForkProbePipe *second = _add_probe(&graph, 0, FALSE, inner_end);
+  LogMultiplexer *inner = _add_mpx(&graph, &first->super, &second->super);
+  inner->super.flags |= PIF_BRANCH_FINAL;
+  ForkProbePipe *other = _add_probe(&graph, PIF_BRANCH_FINAL, FALSE, outer_end);
+  LogMultiplexer *outer = _add_mpx(&graph, &inner->super, &other->super);
+
+  _fork_test_graph_run(&graph, &outer->super);
+
+  assert_fork_points(first, TRUE);
+  assert_fork_points(second, TRUE);
+  assert_fork_points(after, TRUE, TRUE);
+  assert_fork_points(other);
+  cr_assert_not(filterx_scope_is_fork_point(graph.scope));
+  _fork_test_graph_free(&graph);
+}
+
+Test(logmpx, filterx_fork_of_an_outer_junction_on_the_same_scope_outlives_the_end_of_the_inner_junction)
+{
+  /* junction { if { branch } else { other }; after; } ...
+   *
+   * The scope is forked already when the inner junction forks it again,
+   * only the inner fork ends at the end of the inner junction. */
+  ForkTestGraph graph;
+  _fork_test_graph_init(&graph);
+
+  ForkProbePipe *after = _add_probe(&graph, 0, FALSE, NULL);
+  LogPipe *junction_end = _add_junction_end(&graph, &after->super);
+  ForkProbePipe *branch = _add_probe(&graph, PIF_BRANCH_FINAL, FALSE, junction_end);
+  ForkProbePipe *other = _add_probe(&graph, PIF_BRANCH_FINAL, FALSE, junction_end);
+  LogMultiplexer *mpx = _add_mpx(&graph, &branch->super, &other->super);
+
+  filterx_scope_mark_fork_point(graph.scope);
+  _fork_test_graph_run(&graph, &mpx->super);
+
+  assert_fork_points(branch, TRUE);
+  assert_fork_points(after, TRUE);
+  cr_assert(filterx_scope_is_fork_point(graph.scope));
+  filterx_scope_unmark_fork_point(graph.scope);
   cr_assert_not(filterx_scope_is_fork_point(graph.scope));
   _fork_test_graph_free(&graph);
 }

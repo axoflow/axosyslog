@@ -150,6 +150,9 @@ log_multiplexer_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_op
                 }
             }
 
+          /* a final branch reaching the end of the junction ends the fork */
+          local_path_options.filterx_fork = (next_hop->flags & PIF_BRANCH_FINAL) ? &fork : NULL;
+
           matched = TRUE;
           log_msg_add_ack(msg, &local_path_options);
           log_pipe_queue(next_hop, log_msg_ref(msg), &local_path_options);
