@@ -157,11 +157,22 @@ def test_first_failure_is_kept(syslog_ng, config, failing_statement):
     "suppressed_error", [
         "nonexisting.foo =?? null;",
         'c = format_csv({"a": "1"}, columns=["a", null]);',
+        "d = {}; isset(d.a.b);",
+        "d = {}; isset(d[nonexisting]);",
+        "d = {}; isset(d[[1]]);",
     ], ids=[
         "setattr_null",
         "format_csv_invalid_column",
+        "isset_missing_parent",
+        "isset_missing_key_variable",
+        "isset_invalid_key",
     ],
 )
 def test_suppressed_errors_are_not_in_failure_info(syslog_ng, config, suppressed_error):
     errors = _get_errors_of_failing_block(syslog_ng, config, suppressed_error + " false;")
     assert errors == ["bailing out due to a falsy expr: false"]
+
+
+def test_isset_keeps_the_errors_of_earlier_arguments(syslog_ng, config):
+    errors = _get_errors_of_failing_block(syslog_ng, config, 'd = {}; m = glob_match(nonexisting, isset(d.p) ? d.p : "*");')
+    assert errors[0] == 'No such variable: "nonexisting"'
