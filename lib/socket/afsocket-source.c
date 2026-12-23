@@ -1362,10 +1362,12 @@ afsocket_sd_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_option
   const gchar *transport_name;
   gsize len;
 
-  transport_name = transport_mapper_get_transport_name(self->transport_mapper, &len);
-  if (transport_name)
+  /* already set if the protocol knows better than our configuration */
+  if (!log_msg_is_value_set(msg, LM_V_TRANSPORT))
     {
-      log_msg_set_value(msg, LM_V_TRANSPORT, transport_name, len);
+      transport_name = transport_mapper_get_transport_name(self->transport_mapper, &len);
+      if (transport_name)
+        log_msg_set_value(msg, LM_V_TRANSPORT, transport_name, len);
     }
   log_src_driver_queue_method(s, msg, path_options);
 }
