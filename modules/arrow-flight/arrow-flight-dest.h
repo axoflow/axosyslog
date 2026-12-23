@@ -68,6 +68,7 @@ void arrow_flight_dd_set_keepalive_max_pings(LogDriver *d, gint p);
 void arrow_flight_dd_set_idle_reconnect_timeout(LogDriver *d, gint t);
 void arrow_flight_dd_set_response_action(LogDriver *d, ArrowFlightDestResponse response,
                                          ArrowFlightDestResponseAction action);
+void arrow_flight_dd_enable_tls(LogDriver *d);
 
 LogTemplateOptions *arrow_flight_dd_get_template_options(LogDriver *d);
 
