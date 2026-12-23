@@ -670,3 +670,40 @@ def test_arrow_flight_destination_tls_failed_reload(config, syslog_ng, syslog_ng
 
     file_source.write_log("after the failed reload")
     assert wait_until_true(lambda: arrow_flight_destination.get_stats().get("written", 0) == 1)
+
+
+@pytest.mark.parametrize(
+    "url, tls_files, expected_error", [
+        ("grpc://localhost:1234", [], "auth(tls()) requires a grpc+tls:// url()"),
+        ("localhost:1234", ["cert_file"], "cert-file() and key-file() must be set together"),
+        ("localhost:1234", ["key_file"], "cert-file() and key-file() must be set together"),
+        ("localhost:1234", ["ca_file"], "TLS file is empty"),
+    ], ids=["plaintext_scheme", "cert_without_key", "key_without_cert", "empty_file"],
+)
+def test_arrow_flight_destination_tls_invalid_config(config, syslog_ng, url, tls_files, expected_error):
+    for name in tls_files:
+        Path(name).touch()
+
+    generator_source = config.create_example_msg_generator_source(num=1)
+    options = {
+        **ARROW_FLIGHT_OPTIONS,
+        "url": stringify(url),
+        "auth": tls_file_options(**{name: name for name in tls_files}),
+    }
+    arrow_flight_destination = config.create_arrow_flight_destination(**options)
+    config.create_logpath(statements=[generator_source, arrow_flight_destination])
+
+    with pytest.raises(Exception, match="syslog-ng is not running"):
+        syslog_ng.start(config)
+    assert syslog_ng.wait_for_message_in_console_log(expected_error) != []
+
+
+@pytest.mark.parametrize("ca_file", ["nonexistent.crt", ""], ids=["missing_file", "empty_path"])
+def test_arrow_flight_destination_tls_missing_file(config, syslog_ng, ca_file):
+    generator_source = config.create_example_msg_generator_source(num=1)
+    options = {**ARROW_FLIGHT_OPTIONS, "url": stringify("localhost:1234"), "auth": tls_file_options(ca_file=ca_file)}
+    arrow_flight_destination = config.create_arrow_flight_destination(**options)
+    config.create_logpath(statements=[generator_source, arrow_flight_destination])
+
+    with pytest.raises(Exception, match="syslog-ng config syntax error"):
+        syslog_ng.start(config)
