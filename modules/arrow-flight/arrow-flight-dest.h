@@ -70,6 +70,8 @@ void arrow_flight_dd_set_response_action(LogDriver *d, ArrowFlightDestResponse r
                                          ArrowFlightDestResponseAction action);
 void arrow_flight_dd_enable_tls(LogDriver *d);
 void arrow_flight_dd_set_tls_ca_file(LogDriver *d, const gchar *path);
+void arrow_flight_dd_set_tls_cert_file(LogDriver *d, const gchar *path);
+void arrow_flight_dd_set_tls_key_file(LogDriver *d, const gchar *path);
 
 LogTemplateOptions *arrow_flight_dd_get_template_options(LogDriver *d);
 
