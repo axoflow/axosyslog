@@ -16,3 +16,4 @@ add_unit_test(LIBTEST CRITERION
 add_unit_test(CRITERION LIBTEST TARGET test_findeom)
 add_unit_test(CRITERION LIBTEST TARGET test_text_client)
 add_unit_test(CRITERION LIBTEST TARGET test_framed_client)
+add_unit_test(CRITERION TARGET test_relay_header)
