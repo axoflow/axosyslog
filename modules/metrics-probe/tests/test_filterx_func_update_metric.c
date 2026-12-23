@@ -28,6 +28,7 @@
 #include "libtest/grab-logging.h"
 
 #include "filterx/func-update-metric.h"
+#include "filterx/filterx-eval.h"
 #include "filterx/expr-literal.h"
 #include "filterx/object-string.h"
 #include "filterx/object-primitive.h"
@@ -167,6 +168,24 @@ Test(filterx_func_update_metric, increment)
 
   filterx_expr_deinit(func, configuration);
   filterx_expr_unref(func);
+}
+
+static void
+_assert_update_is_skipped(FilterXExpr *key)
+{
+  FilterXExpr *func = filterx_expr_optimize(_create_increment_func(key, NULL, NULL, NULL));
+
+  cr_assert(_eval(func));
+  cr_assert(eq(int, filterx_eval_get_error_count(), 0));
+  cr_assert(not(metrics_probe_test_stats_cluster_exists("", NULL, 0)));
+
+  filterx_expr_unref(func);
+}
+
+Test(filterx_func_update_metric, empty_key_skips_the_update)
+{
+  _assert_update_is_skipped(filterx_object_expr_new(filterx_string_new("", -1)));
+  _assert_update_is_skipped(filterx_literal_new(filterx_string_new("", -1)));
 }
 
 Test(filterx_func_update_metric, level)

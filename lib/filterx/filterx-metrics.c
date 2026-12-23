@@ -69,6 +69,7 @@ _format_sck_name(FilterXMetrics *self)
   if (!filterx_object_extract_string_ref(key_obj, &name, &len) || len == 0)
     {
       filterx_eval_push_error("Failed to format metrics key: Key must be a non-empty string", key_obj);
+      name = NULL;
       goto exit;
     }
 
@@ -114,7 +115,8 @@ _optimize_key(FilterXMetrics *self)
     return;
 
   FilterXObject *key_obj = filterx_literal_get_value(self->key.expr);
-  if (!filterx_object_is_type(key_obj, &FILTERX_TYPE_NAME(string)))
+  gsize len;
+  if (!filterx_string_get_value_ref(key_obj, &len) || len == 0)
     {
       filterx_object_unref(key_obj);
       return;

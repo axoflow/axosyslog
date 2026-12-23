@@ -167,6 +167,7 @@ def test_first_failure_is_kept(syslog_ng, config, failing_statement):
         "switch (5) { case nonexisting..7: a = 1; default: a = 2; };",
         "switch (5) { case 3..nonexisting: a = 1; default: a = 2; };",
         "r = otel_resource(); set_fields(r, overrides={\"dropped_attributes_count\": [\"invalid\", 5]});",
+        "key = \"\"; update_metric(key);",
     ], ids=[
         "setattr_null",
         "format_csv_invalid_column",
@@ -180,6 +181,7 @@ def test_first_failure_is_kept(syslog_ng, config, failing_statement):
         "switch_range_lower",
         "switch_range_upper",
         "set_fields",
+        "update_metric_empty_key",
     ],
 )
 def test_suppressed_errors_are_not_in_failure_info(syslog_ng, config, suppressed_error):
