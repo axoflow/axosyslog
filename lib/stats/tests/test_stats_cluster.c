@@ -431,11 +431,11 @@ Test(stats_cluster, test_counter_clear_keeps_the_type)
   StatsClusterKey sc_key;
   stats_cluster_logpipe_key_legacy_set(&sc_key, SCS_SOURCE | SCS_FILE, "id", "instance");
   StatsCluster *sc = stats_cluster_new(&sc_key);
-  StatsCounterItem *counter = &sc->counters[SC_TYPE_DROPPED];
+  StatsCounterItem *counter = &sc->counters[SC_TYPE_PROCESSED];
 
   counter->name = g_strdup("name");
   stats_counter_clear(counter);
-  cr_assert(eq(int, counter->type, SC_TYPE_DROPPED));
+  cr_assert(eq(int, counter->type, SC_TYPE_PROCESSED));
   cr_assert(eq(ptr, stats_counter_get_cluster(counter), sc));
   stats_cluster_free(sc);
 }

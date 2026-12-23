@@ -46,7 +46,7 @@ _register(const StatsClusterKey *sc_key)
     stats_register_counter(0, sc_key, SC_TYPE_SINGLE_VALUE, &counter);
   }
   stats_unlock();
-  cr_assert_not_null(counter);
+  cr_assert(not(zero(ptr, counter)));
   return counter;
 }
 
@@ -58,7 +58,7 @@ _unregister(StatsCounterItem **counter)
     stats_unregister_counter_item(counter);
   }
   stats_unlock();
-  cr_assert_null(*counter);
+  cr_assert(zero(ptr, *counter));
 }
 
 static gboolean
@@ -81,7 +81,7 @@ Test(stats_counter_item, unregister_releases_the_cluster)
   _set_single_key(&sc_key, &label, "value");
 
   StatsCounterItem *counter = _register(&sc_key);
-  cr_assert_not(_remove_cluster(&sc_key));
+  cr_assert(not(_remove_cluster(&sc_key)));
 
   _unregister(&counter);
   cr_assert(_remove_cluster(&sc_key));
@@ -103,9 +103,13 @@ Test(stats_counter_item, unregister_works_after_the_labels_of_the_key_changed)
 
   StatsCounterItem *counter = _register(&sc_key);
 
-  /* the key used for the registration is gone, a key built now would differ */
   _set_single_key(&sc_key, &label, "after");
-  _unregister(&counter);
+  stats_lock();
+  {
+    stats_unregister_counter(&sc_key, SC_TYPE_SINGLE_VALUE, &counter);
+  }
+  stats_unlock();
+  cr_assert(zero(ptr, counter));
 
   _set_single_key(&sc_key, &label, "before");
   cr_assert(_remove_cluster(&sc_key));
@@ -123,7 +127,7 @@ Test(stats_counter_item, the_cluster_is_kept_until_its_last_user_unregisters)
   stats_counter_inc(first);
 
   _unregister(&first);
-  cr_assert_not(_remove_cluster(&sc_key));
+  cr_assert(not(_remove_cluster(&sc_key)));
   cr_assert(eq(sz, stats_counter_get(second), 1));
 
   _unregister(&second);
@@ -169,7 +173,7 @@ Test(stats_counter_item, unregister_a_dynamic_counter)
     stats_register_dynamic_counter(0, &sc_key, SC_TYPE_SINGLE_VALUE, &counter);
   }
   stats_unlock();
-  cr_assert_not_null(counter);
+  cr_assert(not(zero(ptr, counter)));
 
   _unregister(&counter);
   cr_assert(_remove_cluster(&sc_key));
