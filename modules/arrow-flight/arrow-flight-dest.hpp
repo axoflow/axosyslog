@@ -71,6 +71,12 @@ struct SchemaField
   }
 };
 
+struct TLSFile
+{
+  std::string path;
+  std::string content;
+};
+
 struct TLSOptions
 {
   bool enabled = false;
@@ -225,6 +231,7 @@ public:
 
 private:
   bool init_tls();
+  bool load_tls_file(TLSFile &file);
 
   ArrowFlightDestDriver *super;
 

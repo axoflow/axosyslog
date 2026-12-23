@@ -32,6 +32,7 @@
 
 using syslog_ng::arrow_flight::DestinationDriver;
 using syslog_ng::arrow_flight::SchemaField;
+using syslog_ng::arrow_flight::TLSFile;
 
 struct _ArrowFlightDestDriver
 {
@@ -60,6 +61,30 @@ DestinationDriver::~DestinationDriver()
 {
   log_template_unref(this->path_template);
   log_template_options_destroy(&this->template_options);
+}
+
+bool
+DestinationDriver::load_tls_file(TLSFile &file)
+{
+  if (file.path.empty())
+    return true;
+
+  gchar *content;
+  gsize length;
+  GError *error = NULL;
+  if (!g_file_get_contents(file.path.c_str(), &content, &length, &error))
+    {
+      msg_error("Error initializing arrow-flight destination, failed to read TLS file",
+                evt_tag_str("path", file.path.c_str()),
+                evt_tag_str("error", error->message),
+                log_pipe_location_tag(&this->super->super.super.super.super));
+      g_error_free(error);
+      return false;
+    }
+
+  file.content.assign(content, length);
+  g_free(content);
+  return true;
 }
 
 bool
