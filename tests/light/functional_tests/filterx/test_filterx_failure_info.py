@@ -163,6 +163,9 @@ def test_first_failure_is_kept(syslog_ng, config, failing_statement):
         "m = regexp_search(nonexisting, /foo/);",
         "m = regexp_subst(5, /a/, 'b');",
         "s = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!'; m = s =~ /^(a+)+$/;",
+        "switch ($MSG) { case nonexisting: a = 1; default: a = 2; };",
+        "switch (5) { case nonexisting..7: a = 1; default: a = 2; };",
+        "switch (5) { case 3..nonexisting: a = 1; default: a = 2; };",
     ], ids=[
         "setattr_null",
         "format_csv_invalid_column",
@@ -172,6 +175,9 @@ def test_first_failure_is_kept(syslog_ng, config, failing_statement):
         "regexp_search",
         "regexp_subst",
         "regexp_match_limit",
+        "switch_case",
+        "switch_range_lower",
+        "switch_range_upper",
     ],
 )
 def test_suppressed_errors_are_not_in_failure_info(syslog_ng, config, suppressed_error):
