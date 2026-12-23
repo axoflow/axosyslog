@@ -40,6 +40,15 @@ typedef enum
   LPPA_SUSPEND
 } LogProtoPrepareAction;
 
+/* $TRANSPORT values for protos that find out the actual transport on their own */
+typedef struct _LogProtoTransportNames
+{
+  const gchar *text_tcp;
+  const gchar *text_tls;
+  const gchar *framed_tcp;
+  const gchar *framed_tls;
+} LogProtoTransportNames;
+
 #define LOG_PROTO_SERVER_OPTIONS_SIZE 128
 
 struct _LogProtoServerOptions
@@ -54,6 +63,8 @@ struct _LogProtoServerOptions
   gint64 init_buffer_size;
   gint idle_timeout;
   AckTrackerFactory *ack_tracker_factory;
+  /* set by the driver, NULL if it has no such names */
+  const LogProtoTransportNames *transport_names;
 };
 
 typedef union LogProtoServerOptionsStorage

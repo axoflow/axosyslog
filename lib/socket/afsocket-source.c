@@ -945,6 +945,7 @@ afsocket_sd_setup_reader_options(AFSocketSourceDriver *self)
         }
       self->window_size_initialized = TRUE;
     }
+  self->reader_options.proto_options.super.transport_names = self->transport_mapper->detected_transport_names;
   log_reader_options_init(&self->reader_options, cfg, self->super.super.group);
   return TRUE;
 }
