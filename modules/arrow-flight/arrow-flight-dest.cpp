@@ -69,6 +69,10 @@ DestinationDriver::load_tls_file(TLSFile &file)
   if (file.path.empty())
     return true;
 
+  /* a failed reload calls init() on the old config again, which must not depend on the changed files */
+  if (!file.content.empty())
+    return true;
+
   gchar *content;
   gsize length;
   GError *error = NULL;
