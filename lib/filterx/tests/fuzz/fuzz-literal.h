@@ -29,6 +29,7 @@
 #include "filterx/expr-literal.h"
 #include "filterx/object-string.h"
 #include "filterx/json-repr.h"
+#include "str-utils.h"
 
 /*
  * A literal is frozen into an environment: in a configuration, into that of
@@ -67,6 +68,13 @@ fuzz_string_literal_new(const gchar *value, gssize value_len)
   filterx_eval_begin_restricted_context(&build_context, fuzz_literal_env);
   FilterXExpr *literal = filterx_literal_new(filterx_string_new(value, value_len));
   filterx_eval_end_restricted_context(&build_context);
+
+  /* deduplication may replace the string, but only with an identical one */
+  FilterXObject *object = filterx_literal_get_value(literal);
+  gsize object_len;
+  const gchar *object_value = filterx_string_get_value_ref(object, &object_len);
+  g_assert(strn_eq_strn(object_value, object_len, value, value_len < 0 ? strlen(value) : value_len));
+  filterx_object_unref(object);
   return literal;
 }
 
