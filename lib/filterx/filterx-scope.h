@@ -45,7 +45,7 @@ struct _FilterXScope
   /* owns_parent_and_layout: a filterx_scope_dup() result, which owns its
    * parent scope and its layout, freed along with it */
   guint16 dirty:1, syncable:1, owns_parent_and_layout:1;
-  /* the number of forks in progress on this scope, see filterx_scope_mark_fork_point() */
+  /* the number of forks in progress on this scope, see filterx_eval_begin_fork() */
   guint16 forks;
   FilterXGenCounter generation;
   LogMessage *msg;

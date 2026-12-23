@@ -628,7 +628,7 @@ filterx_eval_context_dup(FilterXEvalContext *context, FilterXEnvironment *config
   g_assert(config_env);
 
   /* A snapshot is a fork that runs later, so sync first, like
-   * filterx_eval_prepare_for_fork(). */
+   * filterx_eval_begin_fork(). */
   g_assert(context->path_options || !log_msg_is_write_protected(context->msg));
 
   /* The dirty flag gates filterx_scope_sync(), but an assignment does not set
