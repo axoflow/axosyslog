@@ -87,9 +87,12 @@ public:
     this->url = u;
   }
 
-  const std::string &get_url() const
+  std::string get_url() const
   {
-    return this->url;
+    if (this->url.find("://") != std::string::npos)
+      return this->url;
+
+    return "grpc://" + this->url;
   }
 
   const arrow::flight::Location &get_location() const

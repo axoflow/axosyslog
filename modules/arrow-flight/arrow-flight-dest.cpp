@@ -72,7 +72,7 @@ DestinationDriver::init()
       return false;
     }
 
-  std::string full_url = (this->url.find("://") == std::string::npos) ? "grpc://" + this->url : this->url;
+  const std::string full_url = this->get_url();
   auto location_result = arrow::flight::Location::Parse(full_url);
   if (!location_result.ok())
     {
