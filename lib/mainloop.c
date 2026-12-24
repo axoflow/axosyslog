@@ -856,7 +856,8 @@ void
 main_loop_start(MainLoop *self)
 {
   msg_notice("syslog-ng starting up",
-             evt_tag_str("version", SYSLOG_NG_VERSION));
+             evt_tag_str("version", SYSLOG_NG_VERSION),
+             evt_tag_printf("host_id", "%08x", host_id_get()));
 
   if (self->options->interactive_mode)
     {
