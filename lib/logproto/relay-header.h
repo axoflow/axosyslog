@@ -49,6 +49,9 @@
  * The header describes the message completely, there's no state associated
  * with the connection.  Anything that is missing from the header is unknown.
  *
+ * With transport(relay-udp) each datagram consists of a header and a single
+ * message.
+ *
  * The type of a TLV is one of these:
  *
  *     1  $TRANSPORT

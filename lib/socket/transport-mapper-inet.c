@@ -416,6 +416,13 @@ transport_mapper_network_apply_transport(TransportMapper *s, GlobalConfig *cfg)
       self->proxied = TRUE;
       self->super.transport_name = g_strdup("bsdsyslog+proxied-tcp");
     }
+  else if (strcasecmp(transport, "relay-udp") == 0)
+    {
+      self->super.logproto = "relay-udp";
+      self->super.sock_type = SOCK_DGRAM;
+      self->super.sock_proto = IPPROTO_UDP;
+      self->super.transport_name = g_strdup("bsdsyslog+relay-udp");
+    }
   else if (strcasecmp(transport, "proxied-udp") == 0)
     {
       /* plain haproxy -> plain syslog */
@@ -550,6 +557,14 @@ transport_mapper_syslog_apply_transport(TransportMapper *s, GlobalConfig *cfg)
       self->super.sock_proto = IPPROTO_TCP;
       self->proxied = TRUE;
       self->super.transport_name = g_strdup("rfc6587+proxied-tcp");
+    }
+  else if (strcasecmp(transport, "relay-udp") == 0)
+    {
+      self->server_port = SYSLOG_TRANSPORT_UDP_PORT;
+      self->super.logproto = "relay-udp";
+      self->super.sock_type = SOCK_DGRAM;
+      self->super.sock_proto = IPPROTO_UDP;
+      self->super.transport_name = g_strdup("rfc5424+relay-udp");
     }
   else if (strcasecmp(transport, "proxied-udp") == 0)
     {

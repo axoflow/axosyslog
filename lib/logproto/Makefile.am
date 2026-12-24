@@ -16,6 +16,7 @@ logprotoinclude_HEADERS = \
 	lib/logproto/logproto-record-server.h \
 	lib/logproto/logproto-builtins.h	\
 	lib/logproto/logproto-relay-client.h	\
+	lib/logproto/logproto-relay-dgram-server.h	\
 	lib/logproto/logproto-relay-server.h	\
 	lib/logproto/relay-header.h	\
 	lib/logproto/relay-stream.h	\
@@ -35,6 +36,7 @@ logproto_sources = \
 	lib/logproto/logproto-record-server.c \
 	lib/logproto/logproto-builtins.c	\
 	lib/logproto/logproto-relay-client.c	\
+	lib/logproto/logproto-relay-dgram-server.c	\
 	lib/logproto/logproto-relay-server.c	\
 	lib/logproto/relay-header.c	\
 	lib/logproto/relay-stream.c

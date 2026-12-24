@@ -229,6 +229,10 @@ struct _LogProtoClientFactory
   LogProtoClient *(*construct)(LogTransport *transport, const LogProtoClientOptions *options);
   gint default_inet_port;
   gboolean stateful;
+
+  /* the most that the proto puts in front of a message, the two have to fit
+   * into the same packet in case of datagrams */
+  gint max_header_len;
 };
 
 static inline LogProtoClient *

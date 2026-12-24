@@ -13,6 +13,7 @@ set(LOGPROTO_HEADERS
     logproto/logproto-text-server.h
     logproto/logproto-auto-server.h
     logproto/logproto-relay-client.h
+    logproto/logproto-relay-dgram-server.h
     logproto/logproto-relay-server.h
     logproto/relay-header.h
     logproto/relay-stream.h
@@ -32,6 +33,7 @@ set(LOGPROTO_SOURCES
     logproto/logproto-text-server.c
     logproto/logproto-auto-server.c
     logproto/logproto-relay-client.c
+    logproto/logproto-relay-dgram-server.c
     logproto/logproto-relay-server.c
     logproto/relay-header.c
     logproto/relay-stream.c

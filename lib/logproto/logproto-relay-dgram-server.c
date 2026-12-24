@@ -1,0 +1,371 @@
+/*
+ * Copyright (c) 2026 Axoflow
+ * Copyright (c) 2026 Balazs Scheidler <balazs.scheidler@axoflow.com>
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * As an additional exemption you are allowed to compile & link against the
+ * OpenSSL libraries as published by the OpenSSL project. See the file
+ * COPYING for details.
+ *
+ */
+#include "logproto-relay-dgram-server.h"
+#include "logproto-buffered-server.h"
+#include "relay-header.h"
+#include "relay-stream.h"
+#include "logmsg/logmsg.h"
+#include "messages.h"
+#include "str-format.h"
+#include "timeutils/cache.h"
+#include "stats/stats-registry.h"
+#include "stats/stats-cluster-single.h"
+
+#include <string.h>
+
+/* Where a stream may be stored in the cache: in one of a few consecutive slots,
+ * starting from the one selected by its hash.  This makes it unlikely that
+ * two active streams keep replacing each other, unless there are more than
+ * a hundred of them. */
+#define SENDER_CACHE_BITS 8
+#define SENDER_CACHE_SIZE (1 << SENDER_CACHE_BITS)
+#define SENDER_CACHE_PROBES 8
+
+/* what we know about the relay that sends a stream, so that it doesn't have to
+ * be looked up or formatted for each datagram */
+typedef struct _RelaySender
+{
+  /* 0 if the messages are not numbered, there's no stream in that case */
+  guint64 stream_id;
+  RelayDatagramStream *stream;
+  time_t last_used;
+
+  GSockAddr *addr;
+  gsize ip_len;
+  gsize port_len;
+  gchar ip[MAX_SOCKADDR_STRING];
+  gchar port[8];
+
+  StatsCounterItem *lost_events;
+} RelaySender;
+
+typedef struct _LogProtoRelayDGramServer
+{
+  LogProtoBufferedServer super;
+
+  /* parsed from the header of the current datagram */
+  LogTransportAuxData message_aux;
+  RelayAddressCache address_cache;
+
+  /* A socket receives the messages of all relays mixed together.  Unused slots
+   * are zeroed. */
+  RelaySender *senders;
+  time_t last_expiry;
+
+  gboolean invalid_datagram_reported;
+  StatsClusterKeyBuilder *kb;
+  struct
+  {
+    StatsCounterItem *invalid_frame_header;
+  } metrics;
+} LogProtoRelayDGramServer;
+
+static void
+_register_lost_events(LogProtoRelayDGramServer *self, RelaySender *sender)
+{
+  if (!self->kb)
+    return;
+
+  /* the driver only has this label for connections */
+  stats_cluster_key_builder_push(self->kb);
+  stats_cluster_key_builder_set_name(self->kb, METRIC(input_lost_events_total));
+  stats_cluster_key_builder_add_label(self->kb, stats_cluster_label("peer_address", sender->ip));
+  StatsClusterKey *key = stats_cluster_key_builder_build_single(self->kb);
+  stats_cluster_key_builder_pop(self->kb);
+
+  /* dynamic, as it depends on the incoming traffic how many there are */
+  stats_lock();
+  stats_unregister_counter(&sender->lost_events);
+  stats_register_dynamic_counter(STATS_LEVEL0, key, SC_TYPE_SINGLE_VALUE, &sender->lost_events);
+  stats_unlock();
+
+  stats_cluster_key_free(key);
+}
+
+static inline void
+_add_lost_events(RelaySender *sender, guint64 lost)
+{
+  if (G_UNLIKELY(lost > 0))
+    stats_counter_add(sender->lost_events, lost);
+}
+
+static void
+_clear_sender(RelaySender *sender)
+{
+  if (sender->stream)
+    relay_datagram_stream_release(sender->stream);
+  g_sockaddr_unref(sender->addr);
+
+  if (sender->lost_events)
+    {
+      stats_lock();
+      stats_unregister_counter(&sender->lost_events);
+      stats_unlock();
+    }
+  memset(sender, 0, sizeof(*sender));
+}
+
+static RelaySender *
+_get_sender(LogProtoRelayDGramServer *self, const RelaySequence *sequence, time_t now)
+{
+  guint first_slot = (sequence->stream_id * G_GUINT64_CONSTANT(0x9E3779B97F4A7C15)) >> (64 - SENDER_CACHE_BITS);
+  RelaySender *oldest = NULL;
+
+  for (guint i = 0; i < SENDER_CACHE_PROBES; i++)
+    {
+      RelaySender *sender = &self->senders[(first_slot + i) % SENDER_CACHE_SIZE];
+
+      if (G_LIKELY(sender->stream_id == sequence->stream_id))
+        {
+          sender->last_used = now;
+          return sender;
+        }
+      if (!oldest || sender->last_used < oldest->last_used)
+        oldest = sender;
+    }
+
+  _clear_sender(oldest);
+  oldest->stream_id = sequence->stream_id;
+  oldest->last_used = now;
+  if (sequence->stream_id != 0)
+    oldest->stream = relay_datagram_stream_acquire(sequence, now);
+  return oldest;
+}
+
+static inline gboolean
+_is_same_sockaddr(const GSockAddr *a, const GSockAddr *b)
+{
+  return a->super.salen == b->super.salen && memcmp(&a->sa, &b->sa, a->super.salen) == 0;
+}
+
+static void
+_update_sender_address(LogProtoRelayDGramServer *self, RelaySender *sender, GSockAddr *addr)
+{
+  gboolean is_ip_changed = !g_sockaddr_address_equal(sender->addr, addr);
+
+  g_sockaddr_unref(sender->addr);
+  sender->addr = g_sockaddr_ref(addr);
+
+  g_sockaddr_format(addr, sender->ip, sizeof(sender->ip), GSA_ADDRESS_ONLY);
+  sender->ip_len = strlen(sender->ip);
+  sender->port_len = format_uint64_into_padded_buffer(sender->port, sizeof(sender->port), 0, ' ', 10,
+                                                      g_sockaddr_get_port(addr));
+
+  if (is_ip_changed && sender->stream)
+    _register_lost_events(self, sender);
+}
+
+/* There's no connection that LogReader could take the address of the relay
+ * from, so it has to be added to each message. */
+static void
+_set_relay_address(LogProtoRelayDGramServer *self, RelaySender *sender, LogTransportAuxData *datagram_aux)
+{
+  LogTransportAuxData *aux = &self->message_aux;
+
+  if (!datagram_aux->peer_addr)
+    return;
+
+  if (G_UNLIKELY(!sender->addr || !_is_same_sockaddr(sender->addr, datagram_aux->peer_addr)))
+    _update_sender_address(self, sender, datagram_aux->peer_addr);
+
+  log_transport_aux_data_add_nv_pair(aux, LM_V_PEER_IP, sender->ip, sender->ip_len);
+  log_transport_aux_data_add_nv_pair(aux, LM_V_PEER_PORT, sender->port, sender->port_len);
+
+  /* not received over IP but originates from the host of the relay */
+  if (!aux->peer_addr)
+    {
+      log_transport_aux_data_set_peer_addr_ref(aux, g_sockaddr_ref(datagram_aux->peer_addr));
+      log_transport_aux_data_set_local_addr_ref(aux, g_sockaddr_ref(datagram_aux->local_addr));
+    }
+}
+
+static void
+_expire_missing_messages(LogProtoRelayDGramServer *self, time_t now)
+{
+  for (gint i = 0; i < SENDER_CACHE_SIZE; i++)
+    {
+      RelaySender *sender = &self->senders[i];
+
+      if (sender->stream)
+        _add_lost_events(sender, relay_datagram_stream_expire(sender->stream, now));
+    }
+  self->last_expiry = now;
+}
+
+static void
+_handle_invalid_datagram(LogProtoRelayDGramServer *self, const guchar *datagram, gsize datagram_len)
+{
+  GSockAddr *peer_addr = self->super.buffer_aux.peer_addr;
+  gchar peer[MAX_SOCKADDR_STRING] = "unknown";
+
+  stats_counter_inc(self->metrics.invalid_frame_header);
+
+  /* anyone can send us such datagrams, don't let them fill the logs */
+  if (self->invalid_datagram_reported)
+    return;
+  self->invalid_datagram_reported = TRUE;
+
+  if (peer_addr)
+    g_sockaddr_format(peer_addr, peer, sizeof(peer), GSA_FULL);
+  msg_error("Dropping a datagram without a valid header, transport(relay-udp) only accepts messages from "
+            "the same transport of another syslog-ng. This is only reported once, "
+            "see the input_transport_errors_total metric for the number of such datagrams",
+            evt_tag_mem("header", datagram, MIN(datagram_len, 16)),
+            evt_tag_str("peer_addr", peer),
+            evt_tag_int(EVT_TAG_FD, self->super.super.transport_stack.fd));
+}
+
+static gboolean
+log_proto_relay_dgram_server_fetch_from_buffer(LogProtoBufferedServer *s, const guchar *buffer_start,
+                                               gsize buffer_bytes, const guchar **msg, gsize *msg_len)
+{
+  LogProtoRelayDGramServer *self = (LogProtoRelayDGramServer *) s;
+  LogProtoBufferedServerState *state = log_proto_buffered_server_get_state(s);
+  RelaySequence sequence;
+  gsize header_len;
+  guint32 message_len;
+
+  /* the buffer contains a single datagram */
+  state->pending_buffer_pos = state->pending_buffer_end;
+  log_proto_buffered_server_put_state(s);
+
+  if (relay_header_parse(buffer_start, buffer_bytes, &self->address_cache, &self->message_aux, &sequence,
+                         &header_len, &message_len) != RHPR_SUCCESS ||
+      message_len < buffer_bytes - header_len)
+    {
+      _handle_invalid_datagram(self, buffer_start, buffer_bytes);
+
+      /* success without a message: return to the main loop before the next one */
+      *msg = NULL;
+      *msg_len = 0;
+      return TRUE;
+    }
+
+  *msg = buffer_start + header_len;
+  /* it was truncated if longer than the buffer, just like with transport(udp) */
+  *msg_len = MIN(message_len, buffer_bytes - header_len);
+
+  time_t now = get_cached_realtime_sec();
+  RelaySender *sender = _get_sender(self, &sequence, now);
+
+  _set_relay_address(self, sender, &s->buffer_aux);
+  if (sender->stream)
+    _add_lost_events(sender, relay_datagram_stream_receive(sender->stream, sequence.number));
+  if (G_UNLIKELY(now != self->last_expiry))
+    _expire_missing_messages(self, now);
+
+  log_transport_aux_data_move(&s->buffer_aux, &self->message_aux);
+  return TRUE;
+}
+
+static gboolean
+log_proto_relay_dgram_server_validate_options(LogProtoServer *s)
+{
+  if (s->options->encoding)
+    {
+      /* would be applied to the header too */
+      msg_error("encoding() is not supported by transport(relay-udp), use it on the relay instead",
+                evt_tag_str("encoding", s->options->encoding));
+      return FALSE;
+    }
+  return log_proto_buffered_server_validate_options_method(s);
+}
+
+static void
+_register_stats(LogProtoRelayDGramServer *self, StatsClusterKeyBuilder *kb)
+{
+  if (!kb)
+    return;
+
+  self->kb = stats_cluster_key_builder_clone(kb);
+
+  stats_cluster_key_builder_push(kb);
+  stats_cluster_key_builder_set_name(kb, METRIC(input_transport_errors_total));
+  stats_cluster_key_builder_add_label(kb, stats_cluster_label("reason", "invalid-frame-header"));
+  StatsClusterKey *key = stats_cluster_key_builder_build_single(kb);
+  stats_cluster_key_builder_pop(kb);
+
+  stats_lock();
+  stats_register_counter(STATS_LEVEL1, key, SC_TYPE_SINGLE_VALUE, &self->metrics.invalid_frame_header);
+  stats_unlock();
+
+  stats_cluster_key_free(key);
+}
+
+static void
+_unregister_stats(LogProtoRelayDGramServer *self)
+{
+  if (!self->kb)
+    return;
+
+  stats_lock();
+  stats_unregister_counter(&self->metrics.invalid_frame_header);
+  stats_unlock();
+
+  stats_cluster_key_builder_free(self->kb);
+}
+
+static void
+log_proto_relay_dgram_server_free(LogProtoServer *s)
+{
+  LogProtoRelayDGramServer *self = (LogProtoRelayDGramServer *) s;
+
+  for (gint i = 0; i < SENDER_CACHE_SIZE; i++)
+    _clear_sender(&self->senders[i]);
+  g_free(self->senders);
+
+  _unregister_stats(self);
+  log_transport_aux_data_destroy(&self->message_aux);
+  relay_address_cache_clear(&self->address_cache);
+  log_proto_buffered_server_free_method(s);
+}
+
+/* log-msg-size() applies to the message, so leave room for the header too */
+static void
+_allocate_buffer(LogProtoBufferedServer *s)
+{
+  LogProtoBufferedServerState *state = log_proto_buffered_server_get_state(s);
+
+  state->buffer_size = s->super.options->init_buffer_size + RELAY_HEADER_MAX_LEN;
+  s->buffer = g_malloc(state->buffer_size);
+  log_proto_buffered_server_put_state(s);
+}
+
+LogProtoServer *
+log_proto_relay_dgram_server_new(LogTransport *transport, const LogProtoServerOptions *options,
+                                 StatsClusterKeyBuilder *kb)
+{
+  LogProtoRelayDGramServer *self = g_new0(LogProtoRelayDGramServer, 1);
+
+  log_proto_buffered_server_init(&self->super, transport, options);
+  self->super.fetch_from_buffer = log_proto_relay_dgram_server_fetch_from_buffer;
+  self->super.stream_based = FALSE;
+  self->super.super.validate_options = log_proto_relay_dgram_server_validate_options;
+  self->super.super.free_fn = log_proto_relay_dgram_server_free;
+
+  self->senders = g_new0(RelaySender, SENDER_CACHE_SIZE);
+  _allocate_buffer(&self->super);
+  _register_stats(self, kb);
+
+  return &self->super.super;
+}

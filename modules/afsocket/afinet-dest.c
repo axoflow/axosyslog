@@ -400,7 +400,16 @@ afinet_dd_init(LogPipe *s)
 
 #if SYSLOG_NG_ENABLE_SPOOF_SOURCE
   if (self->spoof_source)
-    self->super.connections_kept_alive_across_reloads = TRUE;
+    {
+      /* the header already contains the address of the client */
+      if (strcasecmp(self->super.transport_mapper->transport, "relay-udp") == 0)
+        {
+          msg_error("spoof-source() can't be used with transport(relay-udp)",
+                    log_pipe_location_tag(s));
+          return FALSE;
+        }
+      self->super.connections_kept_alive_across_reloads = TRUE;
+    }
 #endif
 
   if (!afsocket_dd_init(s))
@@ -410,7 +419,7 @@ afinet_dd_init(LogPipe *s)
     {
       if (self->super.writer_options.truncate_size == -1)
         {
-          self->super.writer_options.truncate_size = MAX_UDP_PAYLOAD_SIZE;
+          self->super.writer_options.truncate_size = MAX_UDP_PAYLOAD_SIZE - self->super.proto_factory->max_header_len;
         }
     }
 
