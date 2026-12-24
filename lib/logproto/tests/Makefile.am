@@ -3,7 +3,8 @@ lib_logproto_tests_TESTS		 = \
 	lib/logproto/tests/test_findeom    \
 	lib/logproto/tests/test_text_client \
 	lib/logproto/tests/test_framed_client \
-	lib/logproto/tests/test_relay_header
+	lib/logproto/tests/test_relay_header \
+	lib/logproto/tests/test_relay_stream
 
 EXTRA_DIST += lib/logproto/tests/CMakeLists.txt
 
@@ -58,3 +59,8 @@ lib_logproto_tests_test_relay_header_CFLAGS	= $(TEST_CFLAGS)
 lib_logproto_tests_test_relay_header_LDADD	= $(TEST_LDADD)
 lib_logproto_tests_test_relay_header_SOURCES = \
 	lib/logproto/tests/test_relay_header.c
+
+lib_logproto_tests_test_relay_stream_CFLAGS	= $(TEST_CFLAGS)
+lib_logproto_tests_test_relay_stream_LDADD	= $(TEST_LDADD)
+lib_logproto_tests_test_relay_stream_SOURCES = \
+	lib/logproto/tests/test_relay_stream.c

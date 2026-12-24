@@ -13,6 +13,7 @@ set(LOGPROTO_HEADERS
     logproto/logproto-text-server.h
     logproto/logproto-auto-server.h
     logproto/relay-header.h
+    logproto/relay-stream.h
     PARENT_SCOPE)
 
 set(LOGPROTO_SOURCES
@@ -29,6 +30,7 @@ set(LOGPROTO_SOURCES
     logproto/logproto-text-server.c
     logproto/logproto-auto-server.c
     logproto/relay-header.c
+    logproto/relay-stream.c
     PARENT_SCOPE)
 
 add_test_subdirectory(tests)
