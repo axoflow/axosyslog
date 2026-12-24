@@ -21,6 +21,7 @@
 # COPYING for details.
 #
 #############################################################################
+import shutil
 import socket
 import struct
 import time
@@ -73,6 +74,9 @@ class Sender:
 
     def start(self):
         self.syslog_ng.start(self.config)
+
+    def restart(self):
+        self.syslog_ng.restart(self.config)
 
     def write_messages(self, messages):
         with socket.create_connection(("localhost", self.source_port)) as client:
@@ -245,6 +249,23 @@ def test_last_messages_are_lost_before_a_silent_period(receiver, diode):
     assert receiver.syslog_ng.wait_for_message_in_console_log("lost='20', first='11', last='30'") != []
 
 
+def test_sender_is_restarted(receiver, diode):
+    diode.deliver_messages(10)
+    diode.lose_messages(10)
+    diode.sender.restart()
+    diode.deliver_messages(10)
+    receiver.assert_lost_events(10)
+
+
+def test_sender_is_killed(receiver, diode):
+    diode.deliver_messages(10)
+    diode.lose_messages(10)
+    diode.sender.syslog_ng.kill()
+    diode.sender.start()
+    diode.deliver_messages(10)
+    receiver.assert_lost_events(10)
+
+
 def test_receiver_is_killed(receiver, diode):
     diode.deliver_messages(10)
     receiver.syslog_ng.kill()
@@ -264,6 +285,15 @@ def test_lots_of_messages_are_sent_while_the_receiver_is_down(receiver, diode):
     receiver.assert_lost_events(40000)
 
 
+def test_lots_of_messages_are_lost_while_the_sender_is_restarted(receiver, diode):
+    diode.deliver_messages(10)
+    diode.lose_messages(20000)
+    diode.sender.restart()
+    diode.lose_messages(20000)
+    diode.deliver_messages(10)
+    receiver.assert_lost_events(40000)
+
+
 @pytest.mark.parametrize("stream_id, number", [(None, 2 ** 40), (0x123456789ABCDEF, 10000)], ids=["same_stream", "new_stream"])
 def test_loss_is_noticed_after_a_forged_number(receiver, diode, stream_id, number):
     datagrams = diode.deliver_messages(10)
@@ -279,6 +309,26 @@ def test_first_messages_are_lost(receiver, diode):
     diode.deliver_messages(10)
     receiver.assert_lost_events(10)
     assert receiver.syslog_ng.wait_for_message_in_console_log("lost='10', first='1', last='10'") != []
+
+
+# the numbers of the lost messages were already received once, before the persist file was restored
+def test_old_persist_file_is_restored_on_the_sender(receiver, diode):
+    sender = diode.sender
+    persist_path = sender.syslog_ng.instance_paths.get_persist_path()
+
+    diode.deliver_messages(10)
+    sender.syslog_ng.stop()
+    shutil.copy(persist_path, "backup.persist")
+    sender.start()
+    diode.deliver_messages(20)
+    sender.syslog_ng.stop()
+    shutil.copy("backup.persist", persist_path)
+    sender.start()
+
+    diode.lose_messages(20)
+    diode.deliver_messages(10)
+    receiver.assert_lost_events(20)
+    assert receiver.syslog_ng.wait_for_message_in_console_log("The numbering of messages received from another syslog-ng") != []
 
 
 def test_receiver_is_restarted_while_the_network_is_down(receiver, diode):

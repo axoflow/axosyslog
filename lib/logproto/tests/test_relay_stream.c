@@ -22,6 +22,7 @@
  */
 #include <criterion/criterion.h>
 #include "libtest/persist_lib.h"
+#include "libtest/grab-logging.h"
 
 #include "logproto/relay-stream.h"
 #include "apphook.h"
@@ -568,6 +569,19 @@ Test(relay_stream, datagram_streams_unused_for_the_longest_time_are_forgotten)
   relay_datagram_stream_release(active);
 }
 
+/* the numbering was started by the stream @original_id */
+static RelayDatagramStream *
+_acquire_next_stream(guint64 stream_id, guint64 previous_id, guint64 original_id, guint64 first_number)
+{
+  RelaySequence first =
+  {
+    .stream_id = stream_id, .number = first_number,
+    .previous_connection_id = previous_id, .original_connection_id = original_id, .first_number = first_number,
+  };
+
+  return relay_datagram_stream_acquire(&first, NOW);
+}
+
 static void
 _receive_and_release(RelayDatagramStream *stream, guint64 first, guint64 last, guint64 expected_lost)
 {
@@ -627,6 +641,129 @@ Test(relay_stream, single_datagram_of_a_new_stream_is_not_trusted)
 
   /* the first one was wrong */
   _receive_and_release(stream, 100000, 100003, 99999);
+}
+
+Test(relay_stream, datagrams_lost_from_the_end_of_the_previous_stream)
+{
+  RelayDatagramStream *first = _acquire_datagram_stream(1, 1);
+  RelayLoss loss = {0};
+
+  _receive_datagrams(first, 1, 10);
+  _expire_datagrams(first, NOW + 10);
+  _expire_datagrams(first, NOW + 20);
+
+  /* 11-20 are from the first one, 21 and 22 are from the second one */
+  RelayDatagramStream *second = _acquire_next_stream(2, 1, 1, 21);
+  _receive_datagrams(second, 23, 30);
+  relay_datagram_stream_expire(second, MUCH_LATER, &loss);
+  relay_datagram_stream_expire(second, MUCH_LATER + RELAY_DATAGRAM_MAX_DELAY, &loss);
+  _assert_loss(&loss, 12, 11, 22, 10, 30);
+  relay_datagram_stream_release(second);
+
+  /* not reported twice */
+  cr_assert_not(relay_datagram_stream_expire(first, MUCH_LATER, &loss));
+  _assert_missing_datagrams(first, 0);
+  relay_datagram_stream_release(first);
+
+  /* longer than the window */
+  _receive_and_release(_acquire_next_stream(3, 2, 1, 40031), 40031, 40040, 40000);
+}
+
+Test(relay_stream, previous_stream_was_lost_entirely)
+{
+  _receive_and_release(_acquire_datagram_stream(1, 1), 1, 10, 0);
+  _receive_and_release(_acquire_datagram_stream(100, 1), 1, 15, 0);
+
+  /* 11-20 are from the stream 2, 21-30 are from the stream 3 */
+  _receive_and_release(_acquire_next_stream(4, 3, 1, 31), 31, 40, 20);
+  _receive_and_release(_acquire_next_stream(5, 4, 1, 41), 41, 50, 0);
+}
+
+Test(relay_stream, late_datagrams_of_the_previous_stream)
+{
+  RelayDatagramStream *first = _acquire_datagram_stream(1, 1);
+  _receive_datagrams(first, 1, 7);
+
+  RelayDatagramStream *second = _acquire_next_stream(2, 1, 1, 11);
+  _receive_datagrams(second, 11, 12);
+  _receive_datagrams(first, 9, 10);
+  _receive_heartbeat(first, 11);
+  _assert_missing_datagrams(second, 1);
+  relay_datagram_stream_release(second);
+
+  /* nobody uses the second one at this point */
+  _receive_datagram(first, 14);
+  relay_datagram_stream_release(first);
+  second = _acquire_next_stream(2, 1, 1, 11);
+  _assert_missing_datagrams(second, 1);
+  relay_datagram_stream_release(second);
+}
+
+/* there was nothing that would have confirmed the last one until the next stream */
+Test(relay_stream, single_datagram_of_the_previous_stream_is_not_lost)
+{
+  _receive_and_release(_acquire_datagram_stream(1, 1), 1, 1, 0);
+  _receive_and_release(_acquire_next_stream(2, 1, 1, 2), 2, 3, 0);
+
+  RelayDatagramStream *stream = _acquire_next_stream(2, 1, 1, 2);
+  _receive_datagram(stream, 50000);
+  relay_datagram_stream_release(stream);
+  _receive_and_release(_acquire_next_stream(3, 2, 1, 50001), 50001, 50002, 50000 - 4);
+
+  /* that was a wrong one */
+  stream = _acquire_next_stream(3, 2, 1, 50001);
+  _receive_datagram(stream, 1000000);
+  relay_datagram_stream_release(stream);
+  _receive_and_release(_acquire_next_stream(4, 3, 1, 50004), 50004, 50005, 1);
+}
+
+static void
+_assert_numbering_went_back(RelayDatagramStream *stream, guint64 first, guint64 last, guint64 expected_lost,
+                            gboolean expected)
+{
+  start_grabbing_messages();
+  _receive_and_release(stream, first, last, expected_lost);
+  stop_grabbing_messages();
+  cr_assert_eq(find_grabbed_message("The numbering of messages received from another syslog-ng"), expected);
+  reset_grabbed_messages();
+}
+
+/* the sender uses the numbers again that were not sent yet at the time of the backup */
+Test(relay_stream, old_persist_file_is_restored_on_the_sender)
+{
+  _receive_and_release(_acquire_datagram_stream(1, 1), 1, 40, 0);
+
+  /* backup made while the first stream was sent, the lost ones are exactly those already used */
+  _assert_numbering_went_back(_acquire_next_stream(2, 1, 1, 21), 41, 50, 20, TRUE);
+  _assert_numbering_went_back(_acquire_next_stream(3, 2, 1, 51), 52, 60, 1, FALSE);
+
+  /* backup made between the second and the third one */
+  _assert_numbering_went_back(_acquire_next_stream(4, 2, 1, 51), 61, 70, 10, TRUE);
+  _assert_numbering_went_back(_acquire_next_stream(5, 4, 1, 71), 71, 80, 0, FALSE);
+
+  /* everything was lost from the first one after the backup */
+  _receive_and_release(_acquire_datagram_stream(100, 1), 1, 40, 0);
+  _assert_numbering_went_back(_acquire_next_stream(102, 101, 100, 21), 41, 50, 20, TRUE);
+}
+
+Test(relay_stream, cloned_senders_have_streams_of_their_own)
+{
+  _receive_and_release(_acquire_datagram_stream(1, 1), 1, 10, 0);
+
+  RelayDatagramStream *original = _acquire_next_stream(2, 1, 1, 11);
+  RelayDatagramStream *clone = _acquire_next_stream(3, 1, 1, 11);
+  for (guint64 number = 11; number < 100; number++)
+    {
+      if (number != 50)
+        _receive_datagram(original, number);
+      _receive_datagram(clone, number);
+    }
+  _assert_missing_datagrams(original, 1);
+  _assert_missing_datagrams(clone, 0);
+  relay_datagram_stream_release(original);
+  relay_datagram_stream_release(clone);
+  _receive_and_release(_acquire_next_stream(4, 2, 1, 100), 101, 110, 1);
+  _receive_and_release(_acquire_next_stream(5, 3, 1, 100), 100, 110, 0);
 }
 
 /* tests run at the same time, so each of them needs its own persist file */
@@ -788,6 +925,35 @@ Test(relay_stream, number_of_saved_datagram_streams_is_limited)
   relay_stream_global_init();
 }
 
+Test(relay_stream, senders_are_restarted_any_number_of_times)
+{
+  PersistState *state = clean_and_create_persist_state_for_test("test_relay_stream_7.persist");
+
+  cr_assert(relay_datagram_streams_restart_with_state(state));
+  _receive_and_release(_acquire_datagram_stream(100000, 1), 1, 10, 0);
+  _receive_and_release(_acquire_datagram_stream(1, 1), 1, 2, 0);
+  guint64 id = 1;
+  for (gint i = 0; i < 2 * RELAY_DATAGRAM_MAX_SAVED_STREAMS; i++, id++)
+    _receive_and_release(_acquire_next_stream(id + 1, id, 1, 2 * id + 1), 2 * id + 1, 2 * id + 2, 0);
+
+  /* these don't take up more space, so the other stream is still there */
+  state = _restart(state);
+  _receive_and_release(_acquire_datagram_stream(100000, 12), 12, 12, 1);
+
+  /* both sides were restarted */
+  _receive_and_release(_acquire_next_stream(id + 1, id, 1, 2 * id + 11), 2 * id + 11, 2 * id + 12, 10);
+  state = _restart(state);
+  id++;
+
+  /* the numbering went back, that needs an entry of its own */
+  _assert_numbering_went_back(_acquire_next_stream(id + 1, id, 1, 2 * id + 3), 2 * id + 4, 2 * id + 6, 1, TRUE);
+  state = _restart(state);
+  _assert_numbering_went_back(_acquire_next_stream(id + 1, id, 1, 2 * id + 3), 2 * id + 8, 2 * id + 8, 1, FALSE);
+  relay_stream_global_deinit();
+  commit_and_destroy_persist_state(state);
+  relay_stream_global_init();
+}
+
 static void
 _receive_from_peer(guint64 stream_id, const gchar *receiver, const gchar *address, time_t last_received)
 {
@@ -823,6 +989,13 @@ Test(relay_stream, peers_are_known_after_a_restart)
   state = _restart(state);
   _assert_only_peer("s_first", 1, "10.0.0.1", NOW - 3600);
   _assert_only_peer("s_second", 2, "10.0.0.2", NOW - RELAY_DATAGRAM_MAX_SILENCE);
+
+  /* replaced by the next stream */
+  RelayDatagramStream *stream = _acquire_next_stream(4, 1, 1, 3);
+  relay_datagram_stream_set_peer(stream, "s_first", "10.0.0.4");
+  relay_datagram_stream_set_last_received(stream, NOW);
+  _receive_and_release(stream, 3, 4, 0);
+  _assert_only_peer("s_first", 4, "10.0.0.4", NOW);
   relay_stream_global_deinit();
   commit_and_destroy_persist_state(state);
   relay_stream_global_init();

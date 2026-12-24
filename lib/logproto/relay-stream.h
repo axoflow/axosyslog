@@ -51,9 +51,10 @@
  *     more if something in between accepts the connections (e.g. the proxy of
  *     a data diode), as then the sender doesn't notice that the receiver is gone.
  *
- * Datagrams are checked across the restart of the receiver too, as that keeps
- * its state in the persist file:
- *   - the sender does the same as above
+ * Datagrams are checked across restarts too, as both sides keep their state in
+ * the persist file:
+ *   - the sender starts a new stream after a restart, but it continues the
+ *     numbering of the previous one
  *   - the receiver continues where it left off.  If it knows nothing about a
  *     numbering, then it takes everything since its start (1) as lost, even if
  *     that is because its own persist file is gone.
@@ -65,6 +66,25 @@
  * the one that was released by the previous connection or start a new stream. */
 void relay_stream_acquire(const gchar *name, RelaySequence *next);
 void relay_stream_release(const gchar *name, const RelaySequence *next);
+
+/*** sender, datagrams ***/
+
+/* Keep the stream @name in the persist file too, so that its numbering is
+ * continued after a restart.  To be called from the main thread, before the
+ * stream is acquired.  Returns the entry that the stream has to be saved to, 0
+ * if that failed.
+ *
+ * The entry may be out of date after a power failure or if an old persist file
+ * is restored.  Then some of the numbers are used again, but by another
+ * stream, so the receiver notices if messages are lost from that.  Only the
+ * loss of the last messages sent before that remains unnoticed. */
+PersistEntryHandle relay_stream_load(PersistState *persist_state, const gchar *name);
+
+/* To be called whenever @next changes, but before the message with the previous
+ * number is sent.  If we are killed in between, then the receiver takes that as
+ * lost, even if it is sent again from a disk buffer.  The other way around the
+ * next stream would use the same number, which hides the loss of the message. */
+void relay_stream_save(PersistState *persist_state, PersistEntryHandle handle, const RelaySequence *next);
 
 /*** receiver ***/
 

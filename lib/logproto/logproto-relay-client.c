@@ -40,18 +40,47 @@ typedef struct _LogProtoRelayClient
 
   RelaySequence next;
 
-  /* relay-udp only */
+  /* relay-udp only, handle is the entry that the stream is saved to, 0 if none */
+  PersistState *persist_state;
+  PersistEntryHandle handle;
+  guint64 next_to_write;
+  LogProtoStatus (*flush_without_saving)(LogProtoClient *s);
   gboolean (*poll_prepare_without_heartbeat)(LogProtoClient *s, GIOCondition *cond, GIOCondition *idle_cond,
                                              gint *timeout);
 } LogProtoRelayClient;
+
+/* the messages that were not written completely will be sent again */
+static RelaySequence
+_get_next_to_write(LogProtoRelayClient *self)
+{
+  RelaySequence next = self->next;
+
+  next.number -= self->super.batch.count - self->super.batch.acked;
+  return next;
+}
+
+static void
+_save_stream(LogProtoRelayClient *self, guint64 next_number)
+{
+  if (!self->handle)
+    return;
+
+  RelaySequence next = self->next;
+  next.number = next_number;
+  relay_stream_save(self->persist_state, self->handle, &next);
+}
 
 /* Not done before the first message, when the previous connection has already
  * released the stream for sure. */
 static void
 _acquire_stream(LogProtoRelayClient *self)
 {
-  if (self->next.stream_id == 0 && self->stream_name)
-    relay_stream_acquire(self->stream_name, &self->next);
+  if (self->next.stream_id != 0 || !self->stream_name)
+    return;
+
+  relay_stream_acquire(self->stream_name, &self->next);
+  self->next_to_write = self->next.number;
+  _save_stream(self, self->next_to_write);
 }
 
 static void
@@ -60,9 +89,8 @@ _release_stream(LogProtoRelayClient *self)
   if (self->next.stream_id == 0)
     return;
 
-  /* the messages that were not written completely will be sent again */
-  self->next.number -= self->super.batch.count - self->super.batch.acked;
-  relay_stream_release(self->stream_name, &self->next);
+  RelaySequence next = _get_next_to_write(self);
+  relay_stream_release(self->stream_name, &next);
 }
 
 static LogProtoStatus
@@ -130,6 +158,28 @@ log_proto_relay_client_new(LogTransport *transport, const LogProtoClientOptions 
   return &self->super.super;
 }
 
+/* Saved before the messages are written: if we are killed right after that,
+ * then their numbers must not be used again, as that would hide their loss.
+ *
+ * NOTE: next may not contain the message being posted yet */
+static LogProtoStatus
+log_proto_relay_dgram_client_flush(LogProtoClient *s)
+{
+  LogProtoRelayClient *self = (LogProtoRelayClient *) s;
+  gint pending = self->super.batch.count - self->super.batch.acked;
+
+  if (pending > 0)
+    _save_stream(self, self->next_to_write + pending);
+
+  LogProtoStatus status = self->flush_without_saving(s);
+  gint remaining = self->super.batch.count - self->super.batch.acked;
+
+  self->next_to_write += pending - remaining;
+  if (remaining > 0)
+    _save_stream(self, self->next_to_write);
+  return status;
+}
+
 /* There's no other way to tell the receiver about the loss of the last
  * messages or that the network still works.
  *
@@ -144,24 +194,55 @@ log_proto_relay_dgram_client_poll_prepare(LogProtoClient *s, GIOCondition *cond,
   return self->poll_prepare_without_heartbeat(s, cond, idle_cond, timeout);
 }
 
+static void
+_send_heartbeat(LogProtoRelayClient *self)
+{
+  LogTransportStack *transport_stack = &self->super.super.transport_stack;
+  RelaySequence next = _get_next_to_write(self);
+  guchar heartbeat[RELAY_HEADER_MAX_LEN];
+
+  if (next.stream_id == 0)
+    return;
+
+  /* just like a message, it may be lost: the next one will do */
+  gsize len = relay_header_format_heartbeat(&next, heartbeat);
+  if (log_transport_stack_write(transport_stack, heartbeat, len) < 0)
+    msg_debug("Error sending a heartbeat on transport(relay-udp)",
+              evt_tag_int(EVT_TAG_FD, transport_stack->fd),
+              evt_tag_error(EVT_TAG_OSERROR));
+}
+
 static gboolean
 log_proto_relay_dgram_client_handle_timeout(LogProtoClient *s)
 {
   LogProtoRelayClient *self = (LogProtoRelayClient *) s;
-  guchar heartbeat[RELAY_HEADER_MAX_LEN];
 
   _acquire_stream(self);
-  if (self->next.stream_id != 0)
-    {
-      gsize len = relay_header_format_heartbeat(&self->next, heartbeat);
-
-      /* just like a message, it may be lost: the next one will do */
-      if (log_transport_stack_write(&s->transport_stack, heartbeat, len) < 0)
-        msg_debug("Error sending a heartbeat on transport(relay-udp)",
-                  evt_tag_int(EVT_TAG_FD, s->transport_stack.fd),
-                  evt_tag_error(EVT_TAG_OSERROR));
-    }
+  _send_heartbeat(self);
   return TRUE;
+}
+
+static gboolean
+log_proto_relay_dgram_client_restart_with_state(LogProtoClient *s, PersistState *state, const gchar *persist_name)
+{
+  LogProtoRelayClient *self = (LogProtoRelayClient *) s;
+
+  if (!log_proto_relay_client_restart_with_state(s, state, persist_name))
+    return FALSE;
+
+  self->persist_state = state;
+  self->handle = relay_stream_load(state, self->stream_name);
+  return self->handle != 0;
+}
+
+static void
+log_proto_relay_dgram_client_free(LogProtoClient *s)
+{
+  LogProtoRelayClient *self = (LogProtoRelayClient *) s;
+
+  /* it may take a long time until we are started again */
+  _send_heartbeat(self);
+  log_proto_relay_client_free(s);
 }
 
 LogProtoClient *
@@ -173,5 +254,9 @@ log_proto_relay_dgram_client_new(LogTransport *transport, const LogProtoClientOp
   self->poll_prepare_without_heartbeat = s->poll_prepare;
   s->poll_prepare = log_proto_relay_dgram_client_poll_prepare;
   s->handle_timeout = log_proto_relay_dgram_client_handle_timeout;
+  self->flush_without_saving = s->flush;
+  s->flush = log_proto_relay_dgram_client_flush;
+  s->restart_with_state = log_proto_relay_dgram_client_restart_with_state;
+  s->free_fn = log_proto_relay_dgram_client_free;
   return s;
 }

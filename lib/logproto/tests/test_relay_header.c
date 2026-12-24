@@ -330,6 +330,44 @@ Test(relay_header, rcptid_is_retained)
   cr_assert_eq(aux.rcptid, 0);
 }
 
+Test(relay_header, continuation_is_retained)
+{
+  static const guchar expected_tlv[] =
+  {
+    0, 7, 0, 16,                                          /* continuation */
+    0x12, 0x34, 0x56, 0x78,                               /* the previous connection ID */
+    0xFE, 0xDC, 0xBA, 0x98,                               /* the original connection ID */
+    0, 0, 0, 1, 0, 0, 0, 2,                               /* first number */
+  };
+
+  sequence = (RelaySequence)
+  {
+    .stream_id = 1,
+    .number = G_GUINT64_CONSTANT(0x100000003),
+    .previous_connection_id = 0x12345678,
+    .original_connection_id = 0xFEDCBA98,
+    .first_number = G_GUINT64_CONSTANT(0x100000002),
+  };
+  gsize header_len = relay_header_format_heartbeat(&sequence, header);
+  cr_assert_eq(header_len, 24 + 20 + sizeof(expected_tlv));
+  cr_assert_arr_eq(header + header_len - sizeof(expected_tlv), expected_tlv, sizeof(expected_tlv));
+
+  memset(&sequence, 0, sizeof(sequence));
+  _parse(header_len, RHPR_HEARTBEAT);
+  cr_assert_eq(sequence.number, G_GUINT64_CONSTANT(0x100000003));
+  cr_assert_eq(sequence.previous_connection_id, 0x12345678);
+  cr_assert_eq(sequence.original_connection_id, 0xFEDCBA98);
+  cr_assert_eq(sequence.first_number, G_GUINT64_CONSTANT(0x100000002));
+
+  /* not sent by the stream that starts the numbering */
+  RelaySequence first_stream = { .stream_id = 1, .number = 3 };
+  _parse(relay_header_format_heartbeat(&first_stream, header), RHPR_HEARTBEAT);
+  cr_assert_eq(sequence.number, 3);
+  cr_assert_eq(sequence.previous_connection_id, 0);
+  cr_assert_eq(sequence.original_connection_id, 0);
+  cr_assert_eq(sequence.first_number, 0);
+}
+
 Test(relay_header, sequence_is_optional)
 {
   gsize header_len = relay_header_format(msg, 1234, &sequence, header);

@@ -28,7 +28,8 @@
 /* sends the metadata of each message along with it, see relay-header.h */
 LogProtoClient *log_proto_relay_client_new(LogTransport *transport, const LogProtoClientOptions *options);
 
-/* for transport(relay-udp), also sends heartbeats */
+/* for transport(relay-udp), also sends heartbeats and continues the numbering
+ * of the messages after a restart */
 LogProtoClient *log_proto_relay_dgram_client_new(LogTransport *transport, const LogProtoClientOptions *options);
 
 #endif

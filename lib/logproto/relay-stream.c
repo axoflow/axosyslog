@@ -63,11 +63,31 @@ struct _RelayStreamRun
   gboolean ended;
 };
 
+/* The last stream we have sent to a server, stored in the persist file. */
+typedef struct _SentStreamState
+{
+  PersistableStateHeader header;
+  guint8 __padding[2];
+
+  /* 0 if the entry is unused */
+  guint32 connection_id;
+
+  /* that of the stream which has started the numbering */
+  guint32 original_connection_id;
+  guint32 __padding2;
+  guint64 next_number;
+} SentStreamState;
+
 /* what we know about a stream apart from its messages */
 typedef struct _DatagramStreamInfo
 {
   /* 0 if the entry is unused */
   guint64 id;
+
+  /* the one that this stream continues and the one that has started the
+   * numbering, may be the stream itself */
+  guint64 previous_id;
+  guint64 original_id;
 
   /* seconds since the UNIX epoch, 0 if unknown */
   guint64 last_received;
@@ -118,15 +138,24 @@ struct _RelayDatagramStream
 {
   ReceivedStream super;
 
+  /* the same as in the state, these never change */
+  guint64 previous_id;
+  guint64 original_id;
+  guint64 first_number;
+
   /* protected by streams_lock, everything else is by lock */
   gint users;
 
   /* These only change with both locks held, except if there are no users, so
    * it takes one of them to read them.  Whoever needs both must start with
-   * the lock of the stream. */
+   * the lock of the stream if that is not checked yet, and with streams_lock
+   * otherwise. */
 
   /* we know which was the first message to be sent to us */
   gboolean is_checked;
+
+  /* the stream that has taken over the state of this one, 0 if none */
+  guint64 successor_id;
 
   /* 0 if the stream is not checked yet or there was no room for it in the
    * persist file */
@@ -135,7 +164,8 @@ struct _RelayDatagramStream
   GMutex lock;
 
   /* On the heap without a handle.  Otherwise only valid with the lock held, as
-   * the file may be mapped to another address when it grows. */
+   * the file may be mapped to another address when it grows.  NULL if a
+   * successor has taken it over. */
   DatagramStreamState *state;
 
   /* the value of end at the time of the checkpoint: everything before this is
@@ -145,7 +175,8 @@ struct _RelayDatagramStream
   time_t checkpoint_time;
 
   /* The number of the last message or heartbeat that was too far ahead, 0 if
-   * none.  If the stream is not checked yet, then it is the very first one. */
+   * none.  If the stream is not checked yet, then it is the very first one
+   * and also needs streams_lock to be changed. */
   guint64 jump;
   guint64 jump_usec;
   RelayUniqid jump_uniqid;
@@ -164,11 +195,14 @@ static struct
  * socket gets to know a new sender */
 static GMutex streams_lock;
 static GHashTable *sent_streams;
+
+/* the entries of the streams loaded from the persist file since we were started */
+static GHashTable *saved_streams;
 static ReceivedStreamTable received_streams;
 static ReceivedStreamTable received_datagram_streams;
 
-/* Starts from a random value, so that the numbering is not mistaken for that
- * of a previous run or of a cloned host with the same host ID. */
+/* Starts from a random value, so that the stream is not mistaken for that of a
+ * previous run or of a cloned host with the same host ID. */
 static guint32 last_connection_id;
 
 static guint64
@@ -195,6 +229,7 @@ relay_stream_acquire(const gchar *name, RelaySequence *next)
     }
   else
     {
+      memset(next, 0, sizeof(*next));
       next->stream_id = _generate_stream_id();
       next->number = 1;
     }
@@ -207,6 +242,100 @@ relay_stream_release(const gchar *name, const RelaySequence *next)
   g_mutex_lock(&streams_lock);
   g_hash_table_replace(sent_streams, g_strdup(name), g_memdup2(next, sizeof(*next)));
   g_mutex_unlock(&streams_lock);
+}
+
+/* Returns the entry @name, a zeroed one if it didn't exist, 0 on failure.  Must
+ * not be called with a lock held: allocation may have to wait until all other
+ * threads unmap their entries. */
+static PersistEntryHandle
+_get_entry(PersistState *persist_state, const gchar *name, gsize expected_size)
+{
+  gsize size;
+  guint8 version;
+  PersistEntryHandle handle = persist_state_lookup_entry(persist_state, name, &size, &version);
+
+  if (handle && size == expected_size)
+    return handle;
+
+  handle = persist_state_alloc_entry(persist_state, name, expected_size);
+  if (handle)
+    {
+      memset(persist_state_map_entry(persist_state, handle), 0, expected_size);
+      persist_state_unmap_entry(persist_state, handle);
+    }
+  return handle;
+}
+
+static gboolean
+_is_header_valid(const PersistableStateHeader *header)
+{
+  return header->version == 0 && header->big_endian == (G_BYTE_ORDER == G_BIG_ENDIAN);
+}
+
+static gchar *
+_format_entry_name(const gchar *stream_name)
+{
+  return g_strdup_printf("relay-udp.destination(%s)", stream_name);
+}
+
+/* Whatever is in the persist file may be older than what was already sent,
+ * e.g. if it was restored from a backup.  With an ID of its own the numbers of
+ * this stream are not mistaken for the ones used earlier. */
+static void
+_continue_saved_stream(const SentStreamState *state, const gchar *name)
+{
+  if (state->connection_id == 0 || !_is_header_valid(&state->header))
+    return;
+
+  g_mutex_lock(&streams_lock);
+  RelaySequence next =
+  {
+    .stream_id = _generate_stream_id(),
+    .number = state->next_number,
+    .previous_connection_id = state->connection_id,
+    .original_connection_id = state->original_connection_id,
+    .first_number = state->next_number,
+  };
+  g_mutex_unlock(&streams_lock);
+
+  /* as if it was released by the previous connection */
+  relay_stream_release(name, &next);
+}
+
+PersistEntryHandle
+relay_stream_load(PersistState *persist_state, const gchar *name)
+{
+  /* from now on what we have in memory is what counts */
+  PersistEntryHandle handle = GPOINTER_TO_UINT(g_hash_table_lookup(saved_streams, name));
+  if (handle)
+    return handle;
+
+  gchar *entry_name = _format_entry_name(name);
+  handle = _get_entry(persist_state, entry_name, sizeof(SentStreamState));
+  g_free(entry_name);
+  if (!handle)
+    {
+      msg_error("Unable to allocate space in the persist file for a stream of transport(relay-udp)",
+                evt_tag_str("name", name));
+      return 0;
+    }
+
+  _continue_saved_stream(persist_state_map_entry(persist_state, handle), name);
+  persist_state_unmap_entry(persist_state, handle);
+  g_hash_table_insert(saved_streams, g_strdup(name), GUINT_TO_POINTER(handle));
+  return handle;
+}
+
+void
+relay_stream_save(PersistState *persist_state, PersistEntryHandle handle, const RelaySequence *next)
+{
+  SentStreamState *state = persist_state_map_entry(persist_state, handle);
+
+  state->header.big_endian = G_BYTE_ORDER == G_BIG_ENDIAN;
+  state->connection_id = (guint32) next->stream_id;
+  state->original_connection_id = next->original_connection_id ? : state->connection_id;
+  state->next_number = next->number;
+  persist_state_unmap_entry(persist_state, handle);
 }
 
 static void
@@ -359,12 +488,14 @@ _free_datagram_stream(gpointer s)
 }
 
 static RelayDatagramStream *
-_create_datagram_stream(guint64 id)
+_create_datagram_stream(const DatagramStreamInfo *info)
 {
   RelayDatagramStream *self = g_new0(RelayDatagramStream, 1);
 
   g_mutex_init(&self->lock);
-  _table_insert(&received_datagram_streams, &self->super, id);
+  self->previous_id = info->previous_id;
+  self->original_id = info->original_id;
+  _table_insert(&received_datagram_streams, &self->super, info->id);
   return self;
 }
 
@@ -448,8 +579,7 @@ static gboolean
 _is_state_usable(const DatagramStreamState *state)
 {
   /* the last condition may not be met after a power failure */
-  return state->info.id != 0 && state->header.version == 0 &&
-         state->header.big_endian == (G_BYTE_ORDER == G_BIG_ENDIAN) &&
+  return state->info.id != 0 && _is_header_valid(&state->header) &&
          state->end >= state->settled_until && state->end - state->settled_until <= RELAY_DATAGRAM_WINDOW;
 }
 
@@ -461,7 +591,7 @@ _load_datagram_stream(gint index)
 
   if (_is_state_usable(state) && !g_hash_table_lookup(received_datagram_streams.streams, &state->info.id))
     {
-      RelayDatagramStream *self = _create_datagram_stream(state->info.id);
+      RelayDatagramStream *self = _create_datagram_stream(&state->info);
 
       /* checkpoint_time is zero, so the ones already missing when we stopped
        * are not waited for any longer */
@@ -479,21 +609,10 @@ static gboolean
 _prepare_entry(PersistState *persist_state, gint index)
 {
   gchar name[64];
-  gsize size;
-  guint8 version;
 
   g_snprintf(name, sizeof(name), "relay-udp.stream(%d)", index);
-  PersistEntryHandle handle = persist_state_lookup_entry(persist_state, name, &size, &version);
-  if (!handle || size != sizeof(DatagramStreamState))
-    {
-      handle = persist_state_alloc_entry(persist_state, name, sizeof(DatagramStreamState));
-      if (!handle)
-        return FALSE;
-      memset(persist_state_map_entry(persist_state, handle), 0, sizeof(DatagramStreamState));
-      persist_state_unmap_entry(persist_state, handle);
-    }
-  datagram_entries.handles[index] = handle;
-  return TRUE;
+  datagram_entries.handles[index] = _get_entry(persist_state, name, sizeof(DatagramStreamState));
+  return datagram_entries.handles[index] != 0;
 }
 
 gboolean
@@ -502,8 +621,6 @@ relay_datagram_streams_restart_with_state(PersistState *persist_state)
   if (datagram_entries.persist_state == persist_state)
     return TRUE;
 
-  /* can't be done with the lock held: allocation may have to wait until all
-   * other threads unmap their entries */
   for (gint i = 0; i < RELAY_DATAGRAM_MAX_SAVED_STREAMS; i++)
     {
       if (!_prepare_entry(persist_state, i))
@@ -521,6 +638,12 @@ relay_datagram_streams_restart_with_state(PersistState *persist_state)
   return TRUE;
 }
 
+static inline guint64
+_get_stream_id(guint64 id_on_same_host, guint32 connection_id)
+{
+  return (id_on_same_host >> 32 << 32) | connection_id;
+}
+
 /* until we know better, all messages are expected since the start of the numbering */
 static RelayDatagramStream *
 _create_new_datagram_stream(const RelaySequence *first, time_t now)
@@ -528,10 +651,16 @@ _create_new_datagram_stream(const RelaySequence *first, time_t now)
   DatagramStreamState *state = g_new0(DatagramStreamState, 1);
 
   state->header.big_endian = G_BYTE_ORDER == G_BIG_ENDIAN;
-  state->info.id = first->stream_id;
+  state->info.id = state->info.original_id = first->stream_id;
+  if (first->previous_connection_id)
+    {
+      state->info.previous_id = _get_stream_id(first->stream_id, first->previous_connection_id);
+      state->info.original_id = _get_stream_id(first->stream_id, first->original_connection_id);
+    }
   state->settled_until = state->end = 1;
 
-  RelayDatagramStream *self = _create_datagram_stream(first->stream_id);
+  RelayDatagramStream *self = _create_datagram_stream(&state->info);
+  self->first_number = MAX(first->first_number, 1);
   self->state = state;
   self->checkpoint = state->end;
   self->checkpoint_time = now;
@@ -559,7 +688,7 @@ relay_datagram_stream_acquire(const RelaySequence *first, time_t now)
   else
     {
       /* a single datagram is not enough to replace another one in the persist file */
-      if (self->users == 0 && !self->handle && self->is_checked)
+      if (self->users == 0 && !self->handle && self->is_checked && !self->successor_id)
         _save_datagram_stream(self);
       _use_datagram_stream(self);
     }
@@ -583,8 +712,11 @@ void
 relay_datagram_stream_set_peer(RelayDatagramStream *self, const gchar *receiver, const gchar *peer_address)
 {
   _lock_datagram_stream(self);
-  self->state->info.receiver = g_str_hash(receiver);
-  g_strlcpy(self->state->info.peer_address, peer_address, sizeof(self->state->info.peer_address));
+  if (self->state)
+    {
+      self->state->info.receiver = g_str_hash(receiver);
+      g_strlcpy(self->state->info.peer_address, peer_address, sizeof(self->state->info.peer_address));
+    }
   _unlock_datagram_stream(self);
 }
 
@@ -592,7 +724,8 @@ void
 relay_datagram_stream_set_last_received(RelayDatagramStream *self, time_t last_received)
 {
   _lock_datagram_stream(self);
-  self->state->info.last_received = last_received;
+  if (self->state)
+    self->state->info.last_received = last_received;
   _unlock_datagram_stream(self);
 }
 
@@ -777,6 +910,102 @@ _is_jump_confirmed(RelayDatagramStream *self, guint64 number, gboolean is_receiv
   return !_is_too_far_ahead(self->jump, number) && !_is_too_far_ahead(number, self->jump);
 }
 
+static guint64
+_get_end(RelayDatagramStream *self)
+{
+  _lock_datagram_stream(self);
+  guint64 end = self->state->end;
+  _unlock_datagram_stream(self);
+  return end;
+}
+
+/* Find the stream that @self continues, NULL if none.  @is_known is set if we
+ * have ever received something with this numbering. */
+static RelayDatagramStream *
+_find_previous_stream(RelayDatagramStream *self, gboolean *is_known)
+{
+  RelayDatagramStream *previous = g_hash_table_lookup(received_datagram_streams.streams, &self->previous_id);
+  RelayDatagramStream *stream;
+  GHashTableIter iter;
+  guint64 previous_end = 0;
+
+  *is_known = FALSE;
+  if (self->previous_id == 0)
+    return NULL;
+
+  if (previous && previous->is_checked)
+    {
+      *is_known = TRUE;
+      return !previous->successor_id && _get_end(previous) <= self->first_number ? previous : NULL;
+    }
+
+  /* everything was lost from the previous one, so continue an earlier one */
+  g_hash_table_iter_init(&iter, received_datagram_streams.streams);
+  while (g_hash_table_iter_next(&iter, NULL, (gpointer *) &stream))
+    {
+      if (stream == self || !stream->is_checked || stream->original_id != self->original_id)
+        continue;
+
+      *is_known = TRUE;
+      /* two streams that continue the same one don't continue each other */
+      if (stream->successor_id || stream->previous_id == self->previous_id)
+        continue;
+
+      guint64 end = _get_end(stream);
+      if (end <= self->first_number && end > previous_end)
+        {
+          previous = stream;
+          previous_end = end;
+        }
+    }
+  return previous_end ? previous : NULL;
+}
+
+/* The message that was received from the previous stream but nothing has
+ * confirmed it, 0 if none.  The new stream does that. */
+static guint64
+_get_unconfirmed_number(RelayDatagramStream *self, RelayUniqid *uniqid, guint64 *usec)
+{
+  RelayDatagramStream *previous = g_hash_table_lookup(received_datagram_streams.streams, &self->previous_id);
+  if (!previous)
+    return 0;
+
+  gboolean is_checked = previous->is_checked;
+  if (is_checked)
+    g_mutex_lock(&previous->lock);
+  guint64 number = previous->is_jump_received && previous->jump < self->first_number ? previous->jump : 0;
+  *uniqid = previous->jump_uniqid;
+  *usec = previous->jump_usec;
+  if (is_checked)
+    g_mutex_unlock(&previous->lock);
+  return number;
+}
+
+/* The messages missing from the end of the previous stream are reported as if
+ * they were missing from this one.  The entry of the previous stream is reused
+ * too, along with its mapping. */
+static void
+_take_over_stream(RelayDatagramStream *self, RelayDatagramStream *previous)
+{
+  _lock_datagram_stream(previous);
+  previous->state->info = self->state->info;
+  g_free(self->state);
+  self->state = previous->state;
+  self->handle = previous->handle;
+  self->checkpoint = previous->checkpoint;
+  self->checkpoint_usec = previous->checkpoint_usec;
+  self->checkpoint_time = previous->checkpoint_time;
+  for (gint i = 0; i < RELAY_DATAGRAM_MAX_SAVED_STREAMS && self->handle; i++)
+    {
+      if (datagram_entries.streams[i] == previous)
+        datagram_entries.streams[i] = self;
+    }
+  previous->state = NULL;
+  previous->handle = 0;
+  previous->successor_id = self->super.id;
+  _unlock_datagram_stream(previous);
+}
+
 static inline void
 _register_unless_late(RelayDatagramStream *self, guint64 number, const RelayUniqid *uniqid, guint64 usec,
                       RelayLoss *loss)
@@ -785,21 +1014,48 @@ _register_unless_late(RelayDatagramStream *self, guint64 number, const RelayUniq
     _register_datagram(self, number, uniqid, usec, loss);
 }
 
-/* We have received two datagrams from a new stream, @number and @usec belong to
- * the one with the lower number. */
 static void
-_start_checking(RelayDatagramStream *self, guint64 number, guint64 usec)
+_start_from(RelayDatagramStream *self, guint64 first_number)
 {
-  g_mutex_lock(&streams_lock);
+  self->state->settled_until = self->state->end = self->checkpoint = first_number;
   _save_datagram_stream(self);
   if (self->handle)
     self->state = persist_state_map_entry(datagram_entries.persist_state, self->handle);
+}
+
+/* We have received two datagrams from a new stream, @number and @usec belong to
+ * the one with the lower number.  Find out where to start checking from. */
+static void
+_start_checking(RelayDatagramStream *self, guint64 number, guint64 usec, RelayLoss *loss)
+{
+  gboolean is_known;
+  RelayUniqid unconfirmed_uniqid;
+  guint64 unconfirmed_usec;
+
+  g_mutex_lock(&streams_lock);
+  guint64 unconfirmed_number = _get_unconfirmed_number(self, &unconfirmed_uniqid, &unconfirmed_usec);
+  RelayDatagramStream *previous = _find_previous_stream(self, &is_known);
+  if (previous)
+    _take_over_stream(self, previous);
+  else
+    _start_from(self, is_known ? self->first_number : 1);
   self->is_checked = TRUE;
   g_mutex_unlock(&streams_lock);
 
   /* nothing is missing before this one, so it has arrived after the beginning */
-  if (number == self->state->end)
+  if (self->state->end_usec == 0 && number == self->state->end)
     self->checkpoint_usec = self->state->settled_usec = usec;
+  if (unconfirmed_number)
+    _register_unless_late(self, unconfirmed_number, &unconfirmed_uniqid, unconfirmed_usec, loss);
+
+  if (is_known && !previous)
+    msg_notice("The numbering of messages received from another syslog-ng on transport(relay-udp) went back, "
+               "an old persist file may have been restored or copied there. Lost messages are detected from here, "
+               "but the ones lost right before this remain unnoticed",
+               evt_tag_str("peer_address", self->state->info.peer_address),
+               evt_tag_printf("host_id", "%08x", (guint32) (self->super.id >> 32)),
+               evt_tag_printf("connection_id", "%08x", (guint32) self->super.id),
+               evt_tag_printf("first", "%" G_GUINT64_FORMAT, self->first_number));
 }
 
 /* A number that is not trusted on its own: a wrong one would make us take a lot
@@ -809,16 +1065,22 @@ _handle_jump(RelayDatagramStream *self, guint64 number, const RelayUniqid *uniqi
 {
   if (!_is_jump_confirmed(self, number, uniqid != NULL))
     {
+      gboolean is_checked = self->is_checked;
+
+      if (!is_checked)
+        g_mutex_lock(&streams_lock);
       self->jump = number;
       self->jump_usec = usec;
       self->is_jump_received = uniqid != NULL;
       if (uniqid)
         self->jump_uniqid = *uniqid;
+      if (!is_checked)
+        g_mutex_unlock(&streams_lock);
       return;
     }
 
   if (!self->is_checked)
-    _start_checking(self, MIN(number, self->jump), number < self->jump ? usec : self->jump_usec);
+    _start_checking(self, MIN(number, self->jump), number < self->jump ? usec : self->jump_usec, loss);
 
   /* the lower one comes first, as everything too far behind it gets settled */
   if (number < self->jump)
@@ -829,18 +1091,44 @@ _handle_jump(RelayDatagramStream *self, guint64 number, const RelayUniqid *uniqi
   self->jump = 0;
 }
 
+static void _receive_datagram(RelayDatagramStream *self, guint64 number, const RelayUniqid *uniqid, guint64 usec,
+                              RelayLoss *loss);
+
+/* the last ones of the previous stream may arrive after the first ones of the
+ * next one, e.g. on another socket */
+static void
+_forward_to_successor(guint64 successor_id, guint64 number, const RelayUniqid *uniqid, guint64 usec, RelayLoss *loss)
+{
+  g_mutex_lock(&streams_lock);
+  RelayDatagramStream *successor = g_hash_table_lookup(received_datagram_streams.streams, &successor_id);
+  if (successor)
+    _use_datagram_stream(successor);
+  g_mutex_unlock(&streams_lock);
+
+  if (!successor)
+    return;
+  _receive_datagram(successor, number, uniqid, usec, loss);
+  relay_datagram_stream_release(successor);
+}
+
 /* @uniqid is NULL for a heartbeat */
 static void
 _receive_datagram(RelayDatagramStream *self, guint64 number, const RelayUniqid *uniqid, guint64 usec, RelayLoss *loss)
 {
   _lock_datagram_stream(self);
+  guint64 successor_id = self->successor_id;
 
-  if (G_UNLIKELY(!self->is_checked || _is_too_far_ahead(self->state->end, number)))
-    _handle_jump(self, number, uniqid, usec, loss);
-  else
-    _register_unless_late(self, number, uniqid, usec, loss);
-
+  if (G_LIKELY(successor_id == 0))
+    {
+      if (G_UNLIKELY(!self->is_checked || _is_too_far_ahead(self->state->end, number)))
+        _handle_jump(self, number, uniqid, usec, loss);
+      else
+        _register_unless_late(self, number, uniqid, usec, loss);
+    }
   _unlock_datagram_stream(self);
+
+  if (G_UNLIKELY(successor_id != 0))
+    _forward_to_successor(successor_id, number, uniqid, usec, loss);
 }
 
 void
@@ -860,17 +1148,21 @@ relay_datagram_stream_receive_heartbeat(RelayDatagramStream *self, guint64 next_
 gboolean
 relay_datagram_stream_expire(RelayDatagramStream *self, time_t now, RelayLoss *loss)
 {
-  _lock_datagram_stream(self);
+  gboolean is_unsettled = FALSE;
 
-  /* the clock may have been set back too */
-  if (now < self->checkpoint_time || now - self->checkpoint_time >= RELAY_DATAGRAM_MAX_DELAY)
+  _lock_datagram_stream(self);
+  if (self->state)
     {
-      _settle_datagrams(self, self->checkpoint, self->checkpoint_usec, loss);
-      self->checkpoint = self->state->end;
-      self->checkpoint_usec = self->state->end_usec;
-      self->checkpoint_time = now;
+      /* the clock may have been set back too */
+      if (now < self->checkpoint_time || now - self->checkpoint_time >= RELAY_DATAGRAM_MAX_DELAY)
+        {
+          _settle_datagrams(self, self->checkpoint, self->checkpoint_usec, loss);
+          self->checkpoint = self->state->end;
+          self->checkpoint_usec = self->state->end_usec;
+          self->checkpoint_time = now;
+        }
+      is_unsettled = self->state->settled_until < self->state->end;
     }
-  gboolean is_unsettled = self->state->settled_until < self->state->end;
   _unlock_datagram_stream(self);
 
   return is_unsettled;
@@ -880,6 +1172,7 @@ void
 relay_stream_global_init(void)
 {
   sent_streams = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+  saved_streams = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   _table_init(&received_streams, _free_stream);
   _table_init(&received_datagram_streams, _free_datagram_stream);
   last_connection_id = g_random_int();
@@ -889,6 +1182,7 @@ void
 relay_stream_global_deinit(void)
 {
   g_clear_pointer(&sent_streams, g_hash_table_unref);
+  g_clear_pointer(&saved_streams, g_hash_table_unref);
   _table_deinit(&received_streams);
   _table_deinit(&received_datagram_streams);
   datagram_entries.persist_state = NULL;

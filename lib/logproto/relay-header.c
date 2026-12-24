@@ -76,12 +76,20 @@ typedef struct _RelayHeaderRcptid
   guint32 rcptid_low;
 } RelayHeaderRcptid;
 
+typedef struct _RelayHeaderContinuation
+{
+  guint32 previous_connection_id;
+  guint32 original_connection_id;
+  guint64 first_number;
+} RelayHeaderContinuation;
+
 /* these are copied to/from the wire as is */
 G_STATIC_ASSERT(sizeof(RelayHeaderFixedPart) == 24);
 G_STATIC_ASSERT(sizeof(RelayHeaderIPv4Addresses) == 12);
 G_STATIC_ASSERT(sizeof(RelayHeaderIPv6Addresses) == 36);
 G_STATIC_ASSERT(sizeof(RelayHeaderTLV) == 4);
 G_STATIC_ASSERT(sizeof(RelayHeaderSequence) == 16);
+G_STATIC_ASSERT(sizeof(RelayHeaderContinuation) == 16);
 G_STATIC_ASSERT(sizeof(RelayHeaderRcptid) == 12);
 G_STATIC_ASSERT(RELAY_HEADER_MAX_LEN <= G_MAXUINT16);
 
@@ -107,6 +115,7 @@ enum
   RHT_TLS_X509_OU = 4,
   RHT_TLS_X509_FP = 5,
   RHT_SEQUENCE = 6,
+  RHT_CONTINUATION = 7,
   RHT_RCPTID = 8,
 };
 
@@ -200,6 +209,24 @@ _format_addresses(const LogMessage *msg, guint8 *address_family, guchar *pos)
 }
 
 static guchar *
+_format_continuation(const RelaySequence *sequence, guchar *pos)
+{
+  RelayHeaderContinuation value =
+  {
+    .previous_connection_id = GUINT32_TO_BE(sequence->previous_connection_id),
+    .original_connection_id = GUINT32_TO_BE(sequence->original_connection_id),
+    .first_number = GUINT64_TO_BE(sequence->first_number),
+  };
+  RelayHeaderTLV tlv =
+  {
+    .type = GUINT16_TO_BE(RHT_CONTINUATION),
+    .len = GUINT16_TO_BE(sizeof(value)),
+  };
+  pos = _append(pos, &tlv, sizeof(tlv));
+  return _append(pos, &value, sizeof(value));
+}
+
+static guchar *
 _format_sequence(const RelaySequence *sequence, guchar *pos)
 {
   if (sequence->stream_id == 0)
@@ -216,7 +243,8 @@ _format_sequence(const RelaySequence *sequence, guchar *pos)
     .len = GUINT16_TO_BE(sizeof(value)),
   };
   pos = _append(pos, &tlv, sizeof(tlv));
-  return _append(pos, &value, sizeof(value));
+  pos = _append(pos, &value, sizeof(value));
+  return sequence->previous_connection_id ? _format_continuation(sequence, pos) : pos;
 }
 
 static guchar *
@@ -475,6 +503,20 @@ _parse_sequence(const guchar *value, gsize value_len, LogTransportAuxData *aux, 
 }
 
 static void
+_parse_continuation(const guchar *value, gsize value_len, RelaySequence *sequence)
+{
+  RelayHeaderContinuation wire;
+
+  if (value_len != sizeof(wire))
+    return;
+
+  memcpy(&wire, value, sizeof(wire));
+  sequence->previous_connection_id = GUINT32_FROM_BE(wire.previous_connection_id);
+  sequence->original_connection_id = GUINT32_FROM_BE(wire.original_connection_id);
+  sequence->first_number = GUINT64_FROM_BE(wire.first_number);
+}
+
+static void
 _parse_rcptid(const guchar *value, gsize value_len, LogTransportAuxData *aux)
 {
   RelayHeaderRcptid wire;
@@ -506,6 +548,8 @@ _parse_values(const guchar *pos, const guchar *end, LogTransportAuxData *aux, Re
       guint16 type = GUINT16_FROM_BE(tlv.type);
       if (type == RHT_SEQUENCE)
         _parse_sequence(pos, value_len, aux, sequence);
+      else if (type == RHT_CONTINUATION)
+        _parse_continuation(pos, value_len, sequence);
       else if (type == RHT_RCPTID)
         _parse_rcptid(pos, value_len, aux);
       else
@@ -560,7 +604,7 @@ relay_header_parse(const guchar *buf, gsize buf_len, RelayAddressCache *address_
   const guchar *end = buf + len;
 
   log_transport_aux_data_reinit(aux);
-  sequence->stream_id = 0;
+  memset(sequence, 0, sizeof(*sequence));
   if (!_parse_addresses(fixed.address_family, &pos, end, address_cache, aux) ||
       !_parse_values(pos, end, aux, sequence))
     {

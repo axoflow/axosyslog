@@ -72,6 +72,11 @@
  *        The receiver stores these in ${.relay.stream_id} (<host ID>@<connection
  *        ID>) and ${.relay.seqnum}.  Together they identify a message, even if it
  *        arrives several times.
+ *     7  continuation, sent along with the sequence if the numbering was not
+ *        started by this stream but by an earlier one: u32 connection ID of
+ *        the stream that this one continues, u32 connection ID of the stream
+ *        that started the numbering, u64 number of the first message in this
+ *        stream.
  *     8  rcptid, only with use-uniqid(yes): u32 host ID, u64 $RCPTID.  The
  *        receiver takes these over, so $UNIQID remains the same on each
  *        syslog-ng that the message passes through.  As opposed to the sequence,
@@ -104,6 +109,13 @@ typedef struct _RelaySequence
   /* the host ID and the connection ID, 0 if the sender does not number its messages */
   guint64 stream_id;
   guint64 number;
+
+  /* The stream that this one continues, the one that started the numbering and
+   * the first number in this stream.  All of them are 0 if this stream has
+   * started the numbering itself, from 1. */
+  guint32 previous_connection_id;
+  guint32 original_connection_id;
+  guint64 first_number;
 } RelaySequence;
 
 typedef enum
