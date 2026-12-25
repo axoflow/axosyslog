@@ -26,6 +26,8 @@
 #include "apphook.h"
 #include "host-id.h"
 
+#include <string.h>
+
 #define STREAM 0x1234
 
 extern guint32 global_host_id;
@@ -187,17 +189,27 @@ _acquire_datagram_stream(guint64 stream_id, guint64 first_number)
   return relay_datagram_stream_acquire(&first, NOW);
 }
 
+/* the messages reach the sender one second after each other */
+#define RECVD_USEC(number) (((guint64) NOW + (number)) * G_USEC_PER_SEC)
+#define UNIQID(number) ((RelayUniqid) { .rcptid = 0x100 + (number), .host_id = 0xD4EB0F59 })
+
 /* these return the number of messages lost */
 static guint64
 _receive_datagram(RelayDatagramStream *stream, guint64 number)
 {
-  return relay_datagram_stream_receive(stream, number);
+  RelayLoss loss = {0};
+
+  relay_datagram_stream_receive(stream, number, &UNIQID(number), RECVD_USEC(number), &loss);
+  return loss.count;
 }
 
 static guint64
 _expire_datagrams(RelayDatagramStream *stream, time_t now)
 {
-  return relay_datagram_stream_expire(stream, now);
+  RelayLoss loss = {0};
+
+  relay_datagram_stream_expire(stream, now, &loss);
+  return loss.count;
 }
 
 static guint64
@@ -352,6 +364,81 @@ Test(relay_stream, missing_datagram_is_lost_after_a_while)
   _assert_lost_datagrams(_expire_datagrams(stream, NOW + 2 * RELAY_DATAGRAM_MAX_DELAY), 1);
   _assert_lost_datagrams(_expire_datagrams(stream, NOW + 3 * RELAY_DATAGRAM_MAX_DELAY), 1);
   _assert_lost_datagrams(_expire_datagrams(stream, NOW + 4 * RELAY_DATAGRAM_MAX_DELAY), 0);
+  relay_datagram_stream_release(stream);
+}
+
+static void
+_assert_neighbours(const RelayLoss *loss, guint64 previous, guint64 next)
+{
+  cr_assert_eq(loss->previous.number, previous, "unexpected previous: %d, expected: %d",
+               (gint) loss->previous.number, (gint) previous);
+  cr_assert_eq(loss->next.number, next, "unexpected next: %d, expected: %d", (gint) loss->next.number, (gint) next);
+  cr_assert_eq(loss->previous.uniqid.rcptid, previous ? UNIQID(previous).rcptid : 0);
+  cr_assert_eq(loss->next.uniqid.rcptid, next ? UNIQID(next).rcptid : 0);
+}
+
+static void
+_assert_loss(const RelayLoss *loss, guint64 count, guint64 first, guint64 last, guint64 after, guint64 before)
+{
+  _assert_lost_datagrams(loss->count, count);
+  cr_assert_eq(loss->first, first, "unexpected first: %d, expected: %d", (gint) loss->first, (gint) first);
+  cr_assert_eq(loss->last, last, "unexpected last: %d, expected: %d", (gint) loss->last, (gint) last);
+  cr_assert_eq(loss->after_usec, RECVD_USEC(after));
+  cr_assert_eq(loss->before_usec, RECVD_USEC(before));
+  _assert_neighbours(loss, first - 1, last + 1);
+}
+
+Test(relay_stream, loss_tells_which_messages_to_look_for)
+{
+  RelayDatagramStream *stream = _acquire_datagram_stream(STREAM, 1);
+  RelayLoss loss = {0};
+
+  _receive_datagrams(stream, 1, 100);
+  _expire_datagrams(stream, NOW + 10);
+  _expire_datagrams(stream, NOW + 20);
+
+  /* 101-109, 151 and 190-199 are missing */
+  _receive_datagrams(stream, 110, 150);
+  _receive_datagrams(stream, 152, 189);
+  _receive_datagrams(stream, 200, 210);
+  relay_datagram_stream_expire(stream, NOW + 30, &loss);
+  _assert_lost_datagrams(loss.count, 0);
+  relay_datagram_stream_expire(stream, NOW + 40, &loss);
+  _assert_loss(&loss, 20, 101, 199, 100, 210);
+
+  /* added to the previous ones */
+  _receive_datagram(stream, 212);
+  relay_datagram_stream_expire(stream, NOW + 50, &loss);
+  relay_datagram_stream_expire(stream, NOW + 60, &loss);
+  _assert_loss(&loss, 21, 101, 211, 100, 212);
+
+  memset(&loss, 0, sizeof(loss));
+  _receive_datagram(stream, 214);
+  relay_datagram_stream_expire(stream, NOW + 70, &loss);
+  relay_datagram_stream_expire(stream, NOW + 80, &loss);
+  _assert_loss(&loss, 1, 213, 213, 212, 214);
+  relay_datagram_stream_release(stream);
+}
+
+Test(relay_stream, neighbours_of_lost_datagrams_with_gaps_that_are_not_reported_yet)
+{
+  RelayDatagramStream *stream = _acquire_datagram_stream(STREAM, 1);
+  RelayLoss loss = {0};
+
+  _receive_datagrams(stream, 1, 3);
+  _receive_datagrams(stream, 5, 7);
+  _expire_datagrams(stream, NOW + 10);
+  _receive_datagram(stream, 9);
+
+  /* they are not the closest ones, but the lost one is between them */
+  relay_datagram_stream_expire(stream, NOW + 20, &loss);
+  cr_assert_eq(loss.first, 4);
+  _assert_neighbours(&loss, 3, 9);
+
+  memset(&loss, 0, sizeof(loss));
+  relay_datagram_stream_expire(stream, NOW + 30, &loss);
+  cr_assert_eq(loss.first, 8);
+  _assert_neighbours(&loss, 3, 9);
   relay_datagram_stream_release(stream);
 }
 

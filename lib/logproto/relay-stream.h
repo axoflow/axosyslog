@@ -94,15 +94,55 @@ guint64 relay_stream_end_run(RelayStreamRun *run, guint64 end);
 
 typedef struct _RelayDatagramStream RelayDatagramStream;
 
+/* the $UNIQID of a message at the sender, rcptid is 0 if it doesn't have one */
+typedef struct _RelayUniqid
+{
+  guint64 rcptid;
+  guint32 host_id;
+  guint8 __padding[4];
+} RelayUniqid;
+
+/* a message that was received, number is 0 if there's no such message */
+typedef struct _RelayMessage
+{
+  guint64 number;
+  RelayUniqid uniqid;
+} RelayMessage;
+
+/* The messages that turned out to be lost. */
+typedef struct _RelayLoss
+{
+  guint64 count;
+
+  /* the numbers of the first and the last one of them, others in between may
+   * have arrived */
+  guint64 first;
+  guint64 last;
+
+  /* All of them were received by the sender between these two, in microseconds
+   * since the UNIX epoch, 0 if unknown.  This is what they can be looked up by
+   * at the sender, as it doesn't store the numbers anywhere. */
+  guint64 after_usec;
+  guint64 before_usec;
+
+  /* The messages received before the first and after the last one of them.
+   * These are the closest ones, unless there were several gaps and only some
+   * of those are reported here. */
+  RelayMessage previous;
+  RelayMessage next;
+} RelayLoss;
+
 /* Get the stream that @first belongs to, shared by everyone who uses it.  This
  * takes a global lock, so hold on to the stream instead of getting it for each
  * message. */
 RelayDatagramStream *relay_datagram_stream_acquire(const RelaySequence *first, time_t now);
 void relay_datagram_stream_release(RelayDatagramStream *self);
 
-/* These return the number of messages that turned out to be lost. */
-guint64 relay_datagram_stream_receive(RelayDatagramStream *self, guint64 number);
-guint64 relay_datagram_stream_expire(RelayDatagramStream *self, time_t now);
+/* These add the messages that turned out to be lost to @loss.  @recvd_usec is
+ * the time when the sender received the message. */
+void relay_datagram_stream_receive(RelayDatagramStream *self, guint64 number, const RelayUniqid *uniqid,
+                                   guint64 recvd_usec, RelayLoss *loss);
+void relay_datagram_stream_expire(RelayDatagramStream *self, time_t now, RelayLoss *loss);
 
 void relay_stream_global_init(void);
 void relay_stream_global_deinit(void);

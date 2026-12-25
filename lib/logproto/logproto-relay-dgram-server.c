@@ -28,6 +28,7 @@
 #include "messages.h"
 #include "str-format.h"
 #include "timeutils/cache.h"
+#include "timeutils/format.h"
 #include "stats/stats-registry.h"
 #include "stats/stats-cluster-single.h"
 
@@ -40,6 +41,9 @@
 #define SENDER_CACHE_BITS 8
 #define SENDER_CACHE_SIZE (1 << SENDER_CACHE_BITS)
 #define SENDER_CACHE_PROBES 8
+
+/* how often to log the messages lost from the same relay, in seconds */
+#define LOSS_REPORT_INTERVAL 5
 
 /* what we know about the relay that sends a stream, so that it doesn't have to
  * be looked up or formatted for each datagram */
@@ -55,6 +59,11 @@ typedef struct _RelaySender
   gsize port_len;
   gchar ip[MAX_SOCKADDR_STRING];
   gchar port[8];
+
+  /* not reported yet */
+  RelayLoss loss;
+  guint64 counted_loss;
+  time_t last_report;
 
   StatsCounterItem *lost_events;
 } RelaySender;
@@ -102,18 +111,87 @@ _register_lost_events(LogProtoRelayDGramServer *self, RelaySender *sender)
   stats_cluster_key_free(key);
 }
 
-static inline void
-_add_lost_events(RelaySender *sender, guint64 lost)
+static const gchar *
+_format_usec(guint64 usec, GString *buf)
 {
-  if (G_UNLIKELY(lost > 0))
-    stats_counter_add(sender->lost_events, lost);
+  UnixTime stamp =
+  {
+    .ut_sec = usec / G_USEC_PER_SEC,
+    .ut_usec = usec % G_USEC_PER_SEC,
+    .ut_gmtoff = 0,
+  };
+
+  if (usec == 0)
+    return "unknown";
+  format_unix_time(&stamp, buf, TS_FMT_ISO, 0, 6);
+  return buf->str;
+}
+
+static const gchar *
+_format_uniqid(const RelayUniqid *uniqid, GString *buf)
+{
+  /* the sender doesn't have use-uniqid() enabled or there was no such message */
+  if (uniqid->rcptid == 0)
+    return "unknown";
+  g_string_printf(buf, "%08x@%016" G_GINT64_MODIFIER "x", uniqid->host_id, uniqid->rcptid);
+  return buf->str;
+}
+
+/* This is what it takes to send the messages again: which host has them and
+ * where to look for them. */
+static void
+_report_loss(RelaySender *sender)
+{
+  GString *after = g_string_new("");
+  GString *before = g_string_new("");
+  GString *previous = g_string_new("");
+  GString *next = g_string_new("");
+
+  msg_notice("Messages of another syslog-ng were lost on their way to transport(relay-udp)",
+             evt_tag_str("peer_address", sender->ip),
+             evt_tag_printf("host_id", "%08x", (guint32) (sender->stream_id >> 32)),
+             evt_tag_printf("connection_id", "%08x", (guint32) sender->stream_id),
+             evt_tag_printf("lost", "%" G_GUINT64_FORMAT, sender->loss.count),
+             evt_tag_printf("first", "%" G_GUINT64_FORMAT, sender->loss.first),
+             evt_tag_printf("last", "%" G_GUINT64_FORMAT, sender->loss.last),
+             evt_tag_str("received_after", _format_usec(sender->loss.after_usec, after)),
+             evt_tag_str("received_before", _format_usec(sender->loss.before_usec, before)),
+             evt_tag_str("previous_uniqid", _format_uniqid(&sender->loss.previous.uniqid, previous)),
+             evt_tag_str("next_uniqid", _format_uniqid(&sender->loss.next.uniqid, next)));
+
+  g_string_free(after, TRUE);
+  g_string_free(before, TRUE);
+  g_string_free(previous, TRUE);
+  g_string_free(next, TRUE);
+}
+
+static void
+_process_loss(RelaySender *sender, time_t now, gboolean force_report)
+{
+  if (sender->loss.count == 0)
+    return;
+
+  stats_counter_add(sender->lost_events, sender->loss.count - sender->counted_loss);
+  sender->counted_loss = sender->loss.count;
+
+  /* messages may be lost all the time, don't fill the logs with that */
+  if (!force_report && now >= sender->last_report && now - sender->last_report < LOSS_REPORT_INTERVAL)
+    return;
+
+  _report_loss(sender);
+  memset(&sender->loss, 0, sizeof(sender->loss));
+  sender->counted_loss = 0;
+  sender->last_report = now;
 }
 
 static void
 _clear_sender(RelaySender *sender)
 {
   if (sender->stream)
-    relay_datagram_stream_release(sender->stream);
+    {
+      _process_loss(sender, 0, TRUE);
+      relay_datagram_stream_release(sender->stream);
+    }
   g_sockaddr_unref(sender->addr);
 
   if (sender->lost_events)
@@ -206,8 +284,10 @@ _expire_missing_messages(LogProtoRelayDGramServer *self, time_t now)
     {
       RelaySender *sender = &self->senders[i];
 
-      if (sender->stream)
-        _add_lost_events(sender, relay_datagram_stream_expire(sender->stream, now));
+      if (!sender->stream)
+        continue;
+      relay_datagram_stream_expire(sender->stream, now, &sender->loss);
+      _process_loss(sender, now, FALSE);
     }
   self->last_expiry = now;
 }
@@ -233,6 +313,12 @@ _handle_invalid_datagram(LogProtoRelayDGramServer *self, const guchar *datagram,
             evt_tag_mem("header", datagram, MIN(datagram_len, 16)),
             evt_tag_str("peer_addr", peer),
             evt_tag_int(EVT_TAG_FD, self->super.super.transport_stack.fd));
+}
+
+static inline guint64
+_get_aux_usec(const LogTransportAuxData *aux)
+{
+  return (guint64) aux->timestamp.tv_sec * G_USEC_PER_SEC + aux->timestamp.tv_nsec / 1000;
 }
 
 static gboolean
@@ -270,7 +356,11 @@ log_proto_relay_dgram_server_fetch_from_buffer(LogProtoBufferedServer *s, const 
 
   _set_relay_address(self, sender, &s->buffer_aux);
   if (sender->stream)
-    _add_lost_events(sender, relay_datagram_stream_receive(sender->stream, sequence.number));
+    {
+      const RelayUniqid uniqid = { .rcptid = self->message_aux.rcptid, .host_id = self->message_aux.host_id };
+      relay_datagram_stream_receive(sender->stream, sequence.number, &uniqid, _get_aux_usec(&self->message_aux),
+                                    &sender->loss);
+    }
   if (G_UNLIKELY(now != self->last_expiry))
     _expire_missing_messages(self, now);
 

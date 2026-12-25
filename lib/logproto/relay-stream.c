@@ -81,6 +81,23 @@ struct _RelayDatagramStream
 
   /* the number of the last message that was too far ahead, 0 if none */
   guint64 jump;
+  RelayUniqid jump_uniqid;
+
+  /* when the sender received the last message before end, checkpoint and
+   * settled_until respectively, the latter may be an earlier one too */
+  guint64 end_usec;
+  guint64 checkpoint_usec;
+  guint64 settled_usec;
+
+  /* the one with the highest number so far */
+  RelayMessage last;
+
+  /* The messages around the gaps: the one before the first gap that is not
+   * settled yet, and the one after the last gap.  gap_start is the number of
+   * the first missing message. */
+  guint64 gap_start;
+  RelayMessage before_gap;
+  RelayMessage after_gap;
 };
 
 /* these are only used when a connection is opened, closed or broken, or when a
@@ -302,11 +319,76 @@ relay_datagram_stream_release(RelayDatagramStream *self)
   g_mutex_unlock(&streams_lock);
 }
 
-static guint64
-_settle_datagrams(RelayDatagramStream *self, guint64 until)
+static void
+_merge_loss(RelayLoss *self, const RelayLoss *other)
+{
+  if (self->count == 0)
+    {
+      *self = *other;
+      return;
+    }
+
+  self->count += other->count;
+  if (other->first < self->first)
+    {
+      self->first = other->first;
+      self->previous = other->previous;
+    }
+  if (other->last > self->last)
+    {
+      self->last = other->last;
+      self->next = other->next;
+    }
+  self->after_usec = MIN(self->after_usec, other->after_usec);
+  self->before_usec = MAX(self->before_usec, other->before_usec);
+}
+
+static void
+_add_missing(RelayLoss *self, guint64 first, guint64 last, guint64 count)
+{
+  if (self->count == 0)
+    self->first = first;
+  self->last = last;
+  self->count += count;
+}
+
+static void
+_add_neighbours(RelayLoss *self, const RelayDatagramStream *stream)
+{
+  if (stream->before_gap.number < self->first)
+    self->previous = stream->before_gap;
+
+  if (stream->after_gap.number > self->last)
+    self->next = stream->after_gap;
+}
+
+/* To be called before anything is settled because of this message, so that it
+ * can be reported as the one after the lost ones. */
+static inline void
+_track_gaps(RelayDatagramStream *self, guint64 number, const RelayUniqid *uniqid)
+{
+  if (number <= self->last.number)
+    return;
+
+  RelayMessage message = { .number = number, .uniqid = *uniqid };
+  if (number != self->last.number + 1)
+    {
+      if (self->gap_start < self->super.settled_until)
+        {
+          self->gap_start = self->last.number + 1;
+          self->before_gap = self->last;
+        }
+      self->after_gap = message;
+    }
+  self->last = message;
+}
+
+/* @before_usec belongs to a message that is not older than the ones before @until */
+static void
+_settle_datagrams(RelayDatagramStream *self, guint64 until, guint64 before_usec, RelayLoss *loss)
 {
   guint64 *settled_until = &self->super.settled_until;
-  guint64 lost = 0;
+  RelayLoss lost = { .after_usec = self->settled_usec, .before_usec = before_usec };
 
   while (*settled_until < MIN(until, self->end))
     {
@@ -314,8 +396,15 @@ _settle_datagrams(RelayDatagramStream *self, guint64 until)
       guint first_bit = *settled_until % 64;
       guint count = MIN(64 - first_bit, MIN(until, self->end) - *settled_until);
       guint64 mask = (G_MAXUINT64 >> (64 - count)) << first_bit;
+      guint64 missing = ~*word & mask;
 
-      lost += count - __builtin_popcountll(*word & mask);
+      if (missing)
+        {
+          guint64 word_start = *settled_until - first_bit;
+
+          _add_missing(&lost, word_start + __builtin_ctzll(missing), word_start + 63 - __builtin_clzll(missing),
+                       __builtin_popcountll(missing));
+        }
       *word &= ~mask;
       *settled_until += count;
     }
@@ -323,25 +412,35 @@ _settle_datagrams(RelayDatagramStream *self, guint64 until)
   if (*settled_until < until)
     {
       /* nothing was received from here */
-      lost += until - *settled_until;
+      _add_missing(&lost, *settled_until, until - 1, until - *settled_until);
       *settled_until = until;
     }
-  return lost;
+
+  if (lost.count > 0)
+    {
+      _add_neighbours(&lost, self);
+      _merge_loss(loss, &lost);
+    }
+  if (*settled_until >= self->checkpoint)
+    self->settled_usec = self->checkpoint_usec;
 }
 
 /* @number is not settled yet */
-static guint64
-_register_datagram(RelayDatagramStream *self, guint64 number)
+static void
+_register_datagram(RelayDatagramStream *self, guint64 number, const RelayUniqid *uniqid, guint64 usec, RelayLoss *loss)
 {
-  guint64 lost = 0;
+  _track_gaps(self, number, uniqid);
 
   /* make room for an entire word, so that this is not needed for each message */
   if (number - self->super.settled_until >= RELAY_DATAGRAM_WINDOW)
-    lost = _settle_datagrams(self, ((number - RELAY_DATAGRAM_WINDOW) / 64 + 1) * 64);
+    _settle_datagrams(self, ((number - RELAY_DATAGRAM_WINDOW) / 64 + 1) * 64, usec, loss);
 
   self->received[number / 64 % G_N_ELEMENTS(self->received)] |= G_GUINT64_CONSTANT(1) << (number % 64);
-  self->end = MAX(self->end, number + 1);
-  return lost;
+  if (number >= self->end)
+    {
+      self->end = number + 1;
+      self->end_usec = usec;
+    }
 }
 
 static inline gboolean
@@ -363,62 +462,57 @@ _is_jump_confirmed(RelayDatagramStream *self, guint64 number)
   return !_is_too_far_ahead(self->jump, number) && !_is_too_far_ahead(number, self->jump);
 }
 
-static guint64
-_handle_jump(RelayDatagramStream *self, guint64 number)
+static void
+_handle_jump(RelayDatagramStream *self, guint64 number, const RelayUniqid *uniqid, guint64 usec, RelayLoss *loss)
 {
-  guint64 lost = 0;
-
   if (!_is_jump_confirmed(self, number))
     {
       self->jump = number;
-      return 0;
+      self->jump_uniqid = *uniqid;
+      return;
     }
 
   /* the lower one comes first, as everything too far behind it gets settled */
   if (number < self->jump)
-    lost += _register_datagram(self, number);
-  lost += _register_datagram(self, self->jump);
+    _register_datagram(self, number, uniqid, usec, loss);
+  _register_datagram(self, self->jump, &self->jump_uniqid, usec, loss);
   if (number > self->jump)
-    lost += _register_datagram(self, number);
+    _register_datagram(self, number, uniqid, usec, loss);
   self->jump = 0;
-  return lost;
 }
 
-guint64
-relay_datagram_stream_receive(RelayDatagramStream *self, guint64 number)
+void
+relay_datagram_stream_receive(RelayDatagramStream *self, guint64 number, const RelayUniqid *uniqid,
+                              guint64 recvd_usec, RelayLoss *loss)
 {
-  guint64 lost = 0;
-
   g_mutex_lock(&self->lock);
 
+  if (G_UNLIKELY(self->end_usec == 0))
+    self->end_usec = self->checkpoint_usec = self->settled_usec = recvd_usec;
+
   if (G_UNLIKELY(_is_too_far_ahead(self->end, number)))
-    lost = _handle_jump(self, number);
+    _handle_jump(self, number, uniqid, recvd_usec, loss);
   else if (number >= self->super.settled_until)
-    lost = _register_datagram(self, number);
+    _register_datagram(self, number, uniqid, recvd_usec, loss);
   /* otherwise it is too late */
 
   g_mutex_unlock(&self->lock);
-
-  return lost;
 }
 
-guint64
-relay_datagram_stream_expire(RelayDatagramStream *self, time_t now)
+void
+relay_datagram_stream_expire(RelayDatagramStream *self, time_t now, RelayLoss *loss)
 {
-  guint64 lost = 0;
-
   g_mutex_lock(&self->lock);
 
   /* the clock may have been set back too */
   if (now < self->checkpoint_time || now - self->checkpoint_time >= RELAY_DATAGRAM_MAX_DELAY)
     {
-      lost = _settle_datagrams(self, self->checkpoint);
+      _settle_datagrams(self, self->checkpoint, self->checkpoint_usec, loss);
       self->checkpoint = self->end;
+      self->checkpoint_usec = self->end_usec;
       self->checkpoint_time = now;
     }
   g_mutex_unlock(&self->lock);
-
-  return lost;
 }
 
 void

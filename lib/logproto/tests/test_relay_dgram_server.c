@@ -115,6 +115,8 @@ _send_message(gint fd, const gchar *source_ip, guint64 stream_id, guint64 number
   RelaySequence sequence = { .stream_id = stream_id, .number = number };
   LogMessage *msg = log_msg_new_empty();
 
+  msg->host_id = 0xD4EB0F59;
+  msg->rcptid = 0x100 + number;
   if (source_ip)
     {
       log_msg_set_saddr_ref(msg, g_sockaddr_inet_new(source_ip, 5555));
@@ -366,6 +368,56 @@ Test(relay_dgram_server, lost_messages_are_counted)
   _let_time_pass();
   _assert_lost_events(3);
   close(other_relay);
+}
+
+static gint
+_count_grabbed(const gchar *pattern)
+{
+  GString *messages = g_string_new("");
+  gint count = 0;
+
+  format_grabbed_messages(messages);
+  for (const gchar *pos = messages->str; (pos = strstr(pos, pattern)); pos++)
+    count++;
+  g_string_free(messages, TRUE);
+  return count;
+}
+
+Test(relay_dgram_server, lost_messages_are_logged)
+{
+  start_grabbing_messages();
+  _send_numbered(relay, G_GUINT64_CONSTANT(0xD4EB0F5900000012), 1);
+  _send_numbered(relay, G_GUINT64_CONSTANT(0xD4EB0F5900000012), 5);
+  _fetch_messages(2);
+  _let_time_pass();
+  stop_grabbing_messages();
+
+  assert_grabbed_log_contains("Messages of another syslog-ng were lost on their way to transport(relay-udp); "
+                              "peer_address='127.0.0.1', host_id='d4eb0f59', connection_id='00000012', "
+                              "lost='3', first='2', last='4', "
+                              "received_after='2023-11-14T22:13:20.123000+00:00', "
+                              "received_before='2023-11-14T22:13:20.123000+00:00', "
+                              "previous_uniqid='d4eb0f59@0000000000000101', "
+                              "next_uniqid='d4eb0f59@0000000000000105'");
+}
+
+/* the number of log messages does not depend on the number of lost ones */
+Test(relay_dgram_server, loss_is_not_logged_all_the_time)
+{
+  const gint count = RELAY_DATAGRAM_WINDOW + 1000;
+
+  start_grabbing_messages();
+  for (guint64 number = 1; number < count; number += 2)
+    {
+      _send_numbered(relay, 1, number);
+      _fetch_messages(1);
+    }
+  _let_time_pass();
+  _let_time_pass();
+  stop_grabbing_messages();
+
+  _assert_lost_events(count / 2 - 1);
+  cr_assert(_count_grabbed("were lost on their way") <= 2);
 }
 
 /* streams have to be replaced in the cache all the time */
