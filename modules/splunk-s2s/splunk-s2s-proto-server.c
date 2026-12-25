@@ -23,6 +23,7 @@
 #include "splunk-s2s-proto-server.h"
 #include "splunk-s2s-protocol.h"
 
+#include "logmsg/logmsg.h"
 #include "messages.h"
 
 #include <errno.h>
@@ -129,6 +130,14 @@ typedef struct _LogProtoSplunkS2SServer
   gboolean ack_run_active;
   guint64 ack_lo;
   guint64 ack_hi;
+
+  struct
+  {
+    NVHandle index;
+    NVHandle source;
+    NVHandle sourcetype;
+    NVHandle host;
+  } handles;
 } LogProtoSplunkS2SServer;
 
 static void
@@ -998,7 +1007,7 @@ _start_tls_if_configured(LogProtoSplunkS2SServer *self)
 }
 
 static void
-_fill_aux(SplunkS2SServerMessage *message, LogTransportAuxData *aux)
+_fill_aux(LogProtoSplunkS2SServer *self, SplunkS2SServerMessage *message, LogTransportAuxData *aux)
 {
   if (message->timestamp)
     {
@@ -1007,15 +1016,15 @@ _fill_aux(SplunkS2SServerMessage *message, LogTransportAuxData *aux)
     }
 
   if (message->index)
-    log_transport_aux_data_add_nv_pair(aux, ".splunk.index", message->index);
+    log_transport_aux_data_add_nv_pair_by_handle(aux, self->handles.index, message->index, -1);
   if (message->source)
-    log_transport_aux_data_add_nv_pair(aux, ".splunk.source", message->source);
+    log_transport_aux_data_add_nv_pair_by_handle(aux, self->handles.source, message->source, -1);
   if (message->sourcetype)
-    log_transport_aux_data_add_nv_pair(aux, ".splunk.sourcetype", message->sourcetype);
+    log_transport_aux_data_add_nv_pair_by_handle(aux, self->handles.sourcetype, message->sourcetype, -1);
   if (message->host)
     {
-      log_transport_aux_data_add_nv_pair(aux, ".splunk.host", message->host);
-      log_transport_aux_data_add_nv_pair(aux, "HOST", message->host);
+      log_transport_aux_data_add_nv_pair_by_handle(aux, self->handles.host, message->host, -1);
+      log_transport_aux_data_add_nv_pair_by_handle(aux, LM_V_HOST, message->host, -1);
     }
 }
 
@@ -1071,7 +1080,7 @@ log_proto_splunk_s2s_server_fetch(LogProtoServer *s, const guchar **msg, gsize *
   if (message)
     {
       self->current_message = message;
-      _fill_aux(message, aux);
+      _fill_aux(self, message, aux);
       *msg = (const guchar *) message->raw->str;
       *msg_len = message->raw->len;
       return LPS_SUCCESS;
@@ -1146,6 +1155,11 @@ log_proto_splunk_s2s_server_new(LogTransport *transport, const LogProtoServerOpt
   self->out_buf = g_string_sized_new(256);
   self->channels = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, _channel_free);
   g_queue_init(&self->pending_messages);
+
+  self->handles.index = log_msg_get_value_handle(".splunk.index");
+  self->handles.source = log_msg_get_value_handle(".splunk.source");
+  self->handles.sourcetype = log_msg_get_value_handle(".splunk.sourcetype");
+  self->handles.host = log_msg_get_value_handle(".splunk.host");
 
   return &self->super;
 }

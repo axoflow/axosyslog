@@ -25,6 +25,7 @@
 #include "transport/transport-tls.h"
 #include "transport/transport-adapter.h"
 
+#include "logmsg/logmsg.h"
 #include "messages.h"
 #include "stats/stats-cluster-key-builder.h"
 #include "stats/stats-cluster-single.h"
@@ -49,6 +50,14 @@ typedef struct _LogTransportTLS
   gsize write_blocked_len;
 
   StatsClusterKeyBuilder *kb;
+
+  struct
+  {
+    NVHandle x509_cn;
+    NVHandle x509_o;
+    NVHandle x509_ou;
+    NVHandle x509_fp;
+  } handles;
 } LogTransportTLS;
 
 const gchar *TLS_TRANSPORT_NAME = "tls";
@@ -209,9 +218,9 @@ log_transport_tls_aux_data_add_peer_info(LogTransportTLS *self, LogTransportAuxD
   if (!self->tls_session->peer_info.found)
     return FALSE;
 
-  log_transport_aux_data_add_nv_pair(aux, ".tls.x509_cn", self->tls_session->peer_info.cn);
-  log_transport_aux_data_add_nv_pair(aux, ".tls.x509_o", self->tls_session->peer_info.o);
-  log_transport_aux_data_add_nv_pair(aux, ".tls.x509_ou", self->tls_session->peer_info.ou);
+  log_transport_aux_data_add_nv_pair_by_handle(aux, self->handles.x509_cn, self->tls_session->peer_info.cn, -1);
+  log_transport_aux_data_add_nv_pair_by_handle(aux, self->handles.x509_o, self->tls_session->peer_info.o, -1);
+  log_transport_aux_data_add_nv_pair_by_handle(aux, self->handles.x509_ou, self->tls_session->peer_info.ou, -1);
   return TRUE;
 }
 
@@ -307,7 +316,8 @@ log_transport_tls_read_method(LogTransport *s, gpointer buf, gsize buflen, LogTr
       log_transport_tls_aux_data_add_peer_info(self, aux);
 
       if (self->tls_session->peer_info.fingerprint[0])
-        log_transport_aux_data_add_nv_pair(aux, ".tls.x509_fp", self->tls_session->peer_info.fingerprint);
+        log_transport_aux_data_add_nv_pair_by_handle(aux, self->handles.x509_fp,
+                                                     self->tls_session->peer_info.fingerprint, -1);
 
       /* NOTE: we only support TLS on top of TCP for now.  We could reuse the
        * proto auto detection code from transport-socket to make this more
@@ -491,6 +501,11 @@ log_transport_tls_new(TLSSession *tls_session, LogTransportIndex base)
   self->super.super.free_fn = log_transport_tls_free_method;
   self->super.super.register_stats = log_transport_tls_register_stats;
   self->tls_session = tls_session;
+
+  self->handles.x509_cn = log_msg_get_value_handle(".tls.x509_cn");
+  self->handles.x509_o = log_msg_get_value_handle(".tls.x509_o");
+  self->handles.x509_ou = log_msg_get_value_handle(".tls.x509_ou");
+  self->handles.x509_fp = log_msg_get_value_handle(".tls.x509_fp");
 
   BIO *bio = BIO_transport_new(self);
   SSL_set_bio(self->tls_session->ssl, bio, bio);

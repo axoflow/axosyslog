@@ -23,6 +23,7 @@
  */
 #include "transport-unix-socket.h"
 #include "transport/transport-socket.h"
+#include "logmsg/logmsg.h"
 #include "scratch-buffers.h"
 #include "str-format.h"
 #include "compat-unix-creds.h"
@@ -36,15 +37,31 @@
 #include <string.h>
 #include <unistd.h>
 
+typedef struct _LogTransportUnixSocket
+{
+  LogTransportSocket super;
+
+  struct
+  {
+    NVHandle pid;
+    NVHandle uid;
+    NVHandle gid;
+    NVHandle cmdline;
+    NVHandle exe;
+    NVHandle auid;
+    NVHandle ses;
+  } handles;
+} LogTransportUnixSocket;
+
 static void G_GNUC_UNUSED
-_add_nv_pair_int(LogTransportAuxData *aux, const gchar *name, gint value)
+_add_nv_pair_int(LogTransportAuxData *aux, NVHandle handle, gint value)
 {
   ScratchBuffersMarker marker;
   GString *buf = scratch_buffers_alloc_and_mark(&marker);
 
   g_string_truncate(buf, 0);
   format_uint32_padded(buf, -1, 0, 10, value);
-  log_transport_aux_data_add_nv_pair(aux, name, buf->str);
+  log_transport_aux_data_add_nv_pair_by_handle(aux, handle, buf->str, buf->len);
   scratch_buffers_reclaim_marked(marker);
 }
 
@@ -103,7 +120,7 @@ _read_text_file_content_without_trailing_newline(const gchar *filename, gchar *b
 
 
 static void G_GNUC_UNUSED
-_add_nv_pair_proc_read_unless_unset(LogTransportAuxData *aux, const gchar *name, pid_t pid, const gchar *proc_file,
+_add_nv_pair_proc_read_unless_unset(LogTransportAuxData *aux, NVHandle handle, pid_t pid, const gchar *proc_file,
                                     const gchar *unset_value)
 {
   gchar filename[64];
@@ -113,11 +130,11 @@ _add_nv_pair_proc_read_unless_unset(LogTransportAuxData *aux, const gchar *name,
   _format_proc_file_name(filename, sizeof(filename), pid, proc_file);
   content_len = _read_text_file_content_without_trailing_newline(filename, content, sizeof(content));
   if (content_len > 0 && (!unset_value || strcmp(content, unset_value) != 0))
-    log_transport_aux_data_add_nv_pair(aux, name, content);
+    log_transport_aux_data_add_nv_pair_by_handle(aux, handle, content, content_len);
 }
 
 static void G_GNUC_UNUSED
-_add_nv_pair_proc_read_argv(LogTransportAuxData *aux, const gchar *name, pid_t pid, const gchar *proc_file)
+_add_nv_pair_proc_read_argv(LogTransportAuxData *aux, NVHandle handle, pid_t pid, const gchar *proc_file)
 {
   gchar filename[64];
   gchar content[4096];
@@ -133,11 +150,11 @@ _add_nv_pair_proc_read_argv(LogTransportAuxData *aux, const gchar *name, pid_t p
         content[i] = ' ';
     }
   if (content_len > 0)
-    log_transport_aux_data_add_nv_pair(aux, name, content);
+    log_transport_aux_data_add_nv_pair_by_handle(aux, handle, content, content_len);
 }
 
 static void G_GNUC_UNUSED
-_add_nv_pair_proc_readlink(LogTransportAuxData *aux, const gchar *name, pid_t pid, const gchar *proc_file)
+_add_nv_pair_proc_readlink(LogTransportAuxData *aux, NVHandle handle, pid_t pid, const gchar *proc_file)
 {
   gchar filename[64];
   gchar content[4096];
@@ -150,38 +167,38 @@ _add_nv_pair_proc_readlink(LogTransportAuxData *aux, const gchar *name, pid_t pi
       if (content_len == sizeof(content))
         content_len--;
       content[content_len] = 0;
-      log_transport_aux_data_add_nv_pair(aux, name, content);
+      log_transport_aux_data_add_nv_pair_by_handle(aux, handle, content, content_len);
     }
 }
 
 #if defined (CRED_PASS_SUPPORTED)
 static void
-_feed_aux_from_ucred(LogTransportAuxData *aux, cred_t *uc)
+_feed_aux_from_ucred(LogTransportUnixSocket *self, LogTransportAuxData *aux, cred_t *uc)
 {
-  _add_nv_pair_int(aux, ".unix.pid", cred_get(uc, pid));
-  _add_nv_pair_int(aux, ".unix.uid", cred_get(uc, uid));
-  _add_nv_pair_int(aux, ".unix.gid", cred_get(uc, gid));
+  _add_nv_pair_int(aux, self->handles.pid, cred_get(uc, pid));
+  _add_nv_pair_int(aux, self->handles.uid, cred_get(uc, uid));
+  _add_nv_pair_int(aux, self->handles.gid, cred_get(uc, gid));
 }
 #endif
 
 #if defined(__linux__) && defined(CRED_PASS_SUPPORTED)
 static void
-_feed_aux_from_procfs(LogTransportAuxData *aux, pid_t pid)
+_feed_aux_from_procfs(LogTransportUnixSocket *self, LogTransportAuxData *aux, pid_t pid)
 {
-  _add_nv_pair_proc_read_argv(aux, ".unix.cmdline", pid, "cmdline");
-  _add_nv_pair_proc_readlink(aux, ".unix.exe", pid, "exe");
+  _add_nv_pair_proc_read_argv(aux, self->handles.cmdline, pid, "cmdline");
+  _add_nv_pair_proc_readlink(aux, self->handles.exe, pid, "exe");
   /* NOTE: we use the names the audit subsystem does, so if in the future we'd be
    * processing audit records, the nvpair names would match up. */
-  _add_nv_pair_proc_read_unless_unset(aux, ".audit.auid", pid, "loginuid", "4294967295");
-  _add_nv_pair_proc_read_unless_unset(aux, ".audit.ses", pid, "sessionid", "4294967295");
+  _add_nv_pair_proc_read_unless_unset(aux, self->handles.auid, pid, "loginuid", "4294967295");
+  _add_nv_pair_proc_read_unless_unset(aux, self->handles.ses, pid, "sessionid", "4294967295");
 }
 
 #elif defined(__FreeBSD__) && defined(CRED_PASS_SUPPORTED)
 static void
-_feed_aux_from_procfs(LogTransportAuxData *aux, pid_t pid)
+_feed_aux_from_procfs(LogTransportUnixSocket *self, LogTransportAuxData *aux, pid_t pid)
 {
-  _add_nv_pair_proc_read_argv(aux, ".unix.cmdline", pid, "cmdline");
-  _add_nv_pair_proc_readlink(aux, ".unix.exe", pid, "file");
+  _add_nv_pair_proc_read_argv(aux, self->handles.cmdline, pid, "cmdline");
+  _add_nv_pair_proc_readlink(aux, self->handles.exe, pid, "file");
 }
 #endif
 
@@ -189,36 +206,49 @@ static void
 _parse_cmsg(LogTransportSocket *s, struct cmsghdr *cmsg, LogTransportAuxData *aux)
 {
 #if defined(CRED_PASS_SUPPORTED)
+  LogTransportUnixSocket *self = (LogTransportUnixSocket *) s;
   cred_t uc;
 
   if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_CREDENTIALS)
     {
       memcpy(&uc, CMSG_DATA(cmsg), sizeof(uc));
 
-      _feed_aux_from_procfs(aux, cred_get(&uc, pid));
-      _feed_aux_from_ucred(aux, &uc);
+      _feed_aux_from_procfs(self, aux, cred_get(&uc, pid));
+      _feed_aux_from_ucred(self, aux, &uc);
     }
 #endif
   log_transport_socket_parse_cmsg_method(s, cmsg, aux);
 }
 
+static LogTransport *
+_init_instance(LogTransportUnixSocket *self)
+{
+  self->super.parse_cmsg = _parse_cmsg;
+
+  self->handles.pid = log_msg_get_value_handle(".unix.pid");
+  self->handles.uid = log_msg_get_value_handle(".unix.uid");
+  self->handles.gid = log_msg_get_value_handle(".unix.gid");
+  self->handles.cmdline = log_msg_get_value_handle(".unix.cmdline");
+  self->handles.exe = log_msg_get_value_handle(".unix.exe");
+  self->handles.auid = log_msg_get_value_handle(".audit.auid");
+  self->handles.ses = log_msg_get_value_handle(".audit.ses");
+  return &self->super.super;
+}
+
 LogTransport *
 log_transport_unix_dgram_socket_new(gint fd)
 {
-  LogTransportSocket *self = g_new0(LogTransportSocket, 1);
+  LogTransportUnixSocket *self = g_new0(LogTransportUnixSocket, 1);
 
-  log_transport_dgram_socket_init_instance(self, fd);
-  self->parse_cmsg = _parse_cmsg;
-  return &self->super;
+  log_transport_dgram_socket_init_instance(&self->super, fd);
+  return _init_instance(self);
 }
 
 LogTransport *
 log_transport_unix_stream_socket_new(gint fd)
 {
-  LogTransportSocket *self = g_new0(LogTransportSocket, 1);
+  LogTransportUnixSocket *self = g_new0(LogTransportUnixSocket, 1);
 
-  log_transport_stream_socket_init_instance(self, fd);
-  self->parse_cmsg = _parse_cmsg;
-
-  return &self->super;
+  log_transport_stream_socket_init_instance(&self->super, fd);
+  return _init_instance(self);
 }
