@@ -670,6 +670,14 @@ cfg_format_id(GlobalConfig *self, GString *id)
     g_string_assign(id, _format_config_hash(self, buf, sizeof(buf)));
 }
 
+void
+cfg_format_hash(GlobalConfig *self, GString *hash)
+{
+  gchar buf[CONFIG_HASH_STR_LENGTH];
+
+  g_string_assign(hash, _format_config_hash(self, buf, sizeof(buf)));
+}
+
 static void
 cfg_hash_config(GlobalConfig *self)
 {

@@ -152,6 +152,7 @@ gboolean cfg_set_current_version(GlobalConfig *self);
 void cfg_set_user_config_id(GlobalConfig *self, const gchar *id);
 
 void cfg_format_id(GlobalConfig *self, GString *id);
+void cfg_format_hash(GlobalConfig *self, GString *hash);
 
 void cfg_set_global_paths(GlobalConfig *self);
 
