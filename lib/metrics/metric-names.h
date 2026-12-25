@@ -53,6 +53,7 @@
   M(events_allocated_bytes) \
   M(filtered_events_total) \
   M(fx_xxx_evals_total) \
+  M(info) \
   M(input_event_bytes_total) \
   M(input_events_total) \
   M(input_transport_errors_total) \
