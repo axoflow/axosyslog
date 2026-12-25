@@ -749,6 +749,74 @@ Test(logqueue_disk, test_non_reliable_queue_persistance)
   stop_grabbing_messages();
 }
 
+Test(logqueue_disk, test_reliable_queue_reads_a_peeked_message_only_once)
+{
+  const gchar *filename = "test_rq_peek.rqf";
+  gboolean persistent;
+
+  /* a previous run may have failed */
+  unlink(filename);
+
+  DiskQueueOptions options = {0};
+  disk_queue_options_set_default_options(&options);
+  disk_queue_options_reliable_set(&options, TRUE);
+  disk_queue_options_capacity_bytes_set(&options, MIN_CAPACITY_BYTES);
+  disk_queue_options_flow_control_window_bytes_set(&options, 0);
+  disk_queue_options_front_cache_size_set(&options, 1);
+
+  StatsClusterKeyBuilder *driver_sck_builder = stats_cluster_key_builder_new();
+  StatsClusterKeyBuilder *queue_sck_builder = stats_cluster_key_builder_new();
+  LogQueue *queue = log_queue_disk_reliable_new(&options, filename, "test_rq_peek", STATS_LEVEL0,
+                                                driver_sck_builder, queue_sck_builder);
+  LogQueueDiskReliable *rq = (LogQueueDiskReliable *) queue;
+  cr_assert(log_queue_disk_start(queue));
+
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT;
+  for (gint i = 1; i <= 4; i++)
+    {
+      LogMessage *msg = log_msg_new_empty();
+      msg->rcptid = i;
+      log_queue_push_tail(queue, msg, &path_options);
+    }
+
+  /* the 1st one is still in the front cache, the rest are only on the disk */
+  _pop_msg(queue);
+  cr_assert(eq(uint, g_queue_get_length(rq->front_cache), 0));
+
+  LogMessage *peeked = log_queue_peek_head(queue);
+  LogMessage *peeked_again = log_queue_peek_head(queue);
+  LogMessage *popped = log_queue_pop_head(queue, &path_options);
+  cr_assert(eq(u64, popped->rcptid, 2));
+  cr_assert(eq(ptr, peeked, popped));
+  cr_assert(eq(ptr, peeked, peeked_again));
+  cr_assert_not(path_options.ack_needed);
+  log_msg_unref(peeked);
+  log_msg_unref(peeked_again);
+  log_msg_unref(popped);
+
+  /* the order is kept if there are earlier messages again after peeking */
+  log_msg_unref(log_queue_peek_head(queue));
+  log_queue_rewind_backlog_all(queue);
+  for (gint i = 1; i <= 4; i++)
+    {
+      log_msg_unref(log_queue_peek_head(queue));
+      popped = log_queue_pop_head(queue, &path_options);
+      cr_assert(eq(u64, popped->rcptid, i));
+      log_msg_unref(popped);
+    }
+  cr_assert(zero(ptr, log_queue_peek_head(queue)));
+
+  log_queue_ack_backlog(queue, 4);
+  _assert_log_queue_disk_reliable_is_empty(queue);
+
+  stats_cluster_key_builder_free(queue_sck_builder);
+  stats_cluster_key_builder_free(driver_sck_builder);
+  log_queue_disk_stop(queue, &persistent);
+  log_queue_unref(queue);
+  disk_queue_options_destroy(&options);
+  unlink(filename);
+}
+
 static void
 setup(void)
 {
