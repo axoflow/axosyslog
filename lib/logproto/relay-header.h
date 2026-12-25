@@ -66,6 +66,11 @@
  *        The receiver stores these in ${.relay.stream_id} (<host ID>@<connection
  *        ID>) and ${.relay.seqnum}.  Together they identify a message, even if it
  *        arrives several times.
+ *     8  rcptid, only with use-uniqid(yes): u32 host ID, u64 $RCPTID.  The
+ *        receiver takes these over, so $UNIQID remains the same on each
+ *        syslog-ng that the message passes through.  As opposed to the sequence,
+ *        it doesn't change if the message is sent again after a restart or to
+ *        several receivers.
  *
  * To extend the format, add a new TLV: receivers skip the ones they don't
  * recognize.  The version only changes if older receivers must not process

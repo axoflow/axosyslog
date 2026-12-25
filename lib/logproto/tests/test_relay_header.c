@@ -266,6 +266,29 @@ Test(relay_header, sequence_is_retained)
   _assert_values(".relay.stream_id=00000000@00000012;.relay.seqnum=1;TRANSPORT=rfc5425;");
 }
 
+Test(relay_header, rcptid_is_retained)
+{
+  static const guchar expected_tlv[] =
+  {
+    0, 8, 0, 12,                                          /* rcptid */
+    0xD4, 0xEB, 0x0F, 0x59,                               /* host ID */
+    0, 0, 0, 1, 0, 0, 0, 2,                               /* rcptid */
+  };
+
+  msg->host_id = 0xD4EB0F59;
+  msg->rcptid = G_GUINT64_CONSTANT(0x100000002);
+  gsize header_len = _format_and_parse();
+  cr_assert_eq(header_len, 24 + sizeof(expected_tlv));
+  cr_assert_arr_eq(header + 24, expected_tlv, sizeof(expected_tlv));
+  cr_assert_eq(aux.host_id, 0xD4EB0F59);
+  cr_assert_eq(aux.rcptid, G_GUINT64_CONSTANT(0x100000002));
+
+  /* the one in the previous header must not be used */
+  msg->rcptid = 0;
+  cr_assert_eq(_format_and_parse(), 24);
+  cr_assert_eq(aux.rcptid, 0);
+}
+
 Test(relay_header, sequence_is_optional)
 {
   gsize header_len = relay_header_format(msg, 1234, &sequence, header);

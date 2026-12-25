@@ -90,6 +90,30 @@ def test_messages_are_numbered(config, syslog_ng, port_allocator):
     assert stream_ids[0].startswith(f"{host_ids[0]}@")
 
 
+def test_uniqid_is_the_same_on_each_receiver(config, syslog_ng, port_allocator):
+    ports = [port_allocator(), port_allocator()]
+    template = r'"${UNIQID} ${HOSTID}@${RCPTID}\n"'
+    config.update_global_options(use_uniqid="yes")
+    generator_source = config.create_example_msg_generator_source(num=3, freq=0.01, template=config.stringify("message"))
+    sent = config.create_file_destination(file_name="sent.log", template=template)
+    relay_destinations = [
+        config.create_network_destination(ip="localhost", port=port, transport="relay", time_reopen=1) for port in ports
+    ]
+    config.create_logpath(statements=[generator_source, sent, *relay_destinations])
+
+    received = []
+    for port in ports:
+        relay_source = config.create_network_source(ip="localhost", port=port, transport="relay")
+        received.append(config.create_file_destination(file_name=f"received-{port}.log", template=template))
+        config.create_logpath(statements=[relay_source, received[-1]])
+    syslog_ng.start(config)
+
+    ids = sent.read_logs(3)
+    assert len(set(ids)) == 3
+    for file_destination in received:
+        assert file_destination.read_logs(3) == ids
+
+
 # relay is never detected automatically, as its sender has to be trusted
 def test_relay_is_rejected_by_transport_auto(config, syslog_ng, port_allocator):
     port = port_allocator()

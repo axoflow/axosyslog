@@ -32,6 +32,11 @@ typedef struct _LogTransportAuxData
   GSockAddr *local_addr;
   struct timespec timestamp;
   gint proto;
+
+  /* the ID that another syslog-ng has assigned to the message, rcptid is 0 if none */
+  guint32 host_id;
+  guint64 rcptid;
+
   /* NOTE: data must be the last one, only the used part of it is copied */
   gsize end_ptr;
   gchar data[1536];
@@ -48,6 +53,8 @@ log_transport_aux_data_init(LogTransportAuxData *self)
       self->timestamp.tv_sec = 0;
       self->timestamp.tv_nsec = 0;
       self->proto = 0;
+      self->host_id = 0;
+      self->rcptid = 0;
     }
 }
 
@@ -129,6 +136,16 @@ log_transport_aux_data_set_timestamp(LogTransportAuxData *self, const struct tim
 {
   if (self)
     self->timestamp = *timestamp;
+}
+
+static inline void
+log_transport_aux_data_set_rcptid(LogTransportAuxData *self, guint32 host_id, guint64 rcptid)
+{
+  if (self)
+    {
+      self->host_id = host_id;
+      self->rcptid = rcptid;
+    }
 }
 
 /* value is always NUL terminated */

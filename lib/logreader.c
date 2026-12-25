@@ -541,6 +541,14 @@ log_reader_post_message(LogReader *self, LogMessage *msg, LogTransportAuxData *a
           msg->timestamps[LM_TS_RECVD].ut_sec = aux->timestamp.tv_sec;
           msg->timestamps[LM_TS_RECVD].ut_usec = aux->timestamp.tv_nsec / 1000;
         }
+
+      if (aux->rcptid)
+        {
+          /* Keep the $UNIQID of the message.  The two belong together, as the
+           * rcptid is only unique within a host. */
+          msg->host_id = aux->host_id;
+          msg->rcptid = aux->rcptid;
+        }
     }
   log_transport_aux_data_foreach(aux, _add_aux_nvpair, msg);
 
