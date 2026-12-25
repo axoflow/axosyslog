@@ -25,6 +25,8 @@
 #include <criterion/new/assert.h>
 #include "libtest/queue_utils_lib.h"
 #include "libtest/grab-logging.h"
+#include "libtest/fake-time.h"
+#include "libtest/parameterized.h"
 #include "test_diskq_tools.h"
 
 #include <unistd.h>
@@ -811,6 +813,66 @@ Test(logqueue_disk, test_reliable_queue_reads_a_peeked_message_only_once)
 
   stats_cluster_key_builder_free(queue_sck_builder);
   stats_cluster_key_builder_free(driver_sck_builder);
+  log_queue_disk_stop(queue, &persistent);
+  log_queue_unref(queue);
+  disk_queue_options_destroy(&options);
+  unlink(filename);
+}
+
+static LogQueue *
+_create_delayed_queue(gboolean reliable, DiskQueueOptions *options, const gchar *filename)
+{
+  disk_queue_options_set_default_options(options);
+  disk_queue_options_reliable_set(options, reliable);
+  disk_queue_options_capacity_bytes_set(options, MIN_CAPACITY_BYTES);
+  disk_queue_options_flow_control_window_bytes_set(options, 0);
+  disk_queue_options_front_cache_size_set(options, 0);
+
+  LogQueue *queue = reliable
+                    ? log_queue_disk_reliable_new(options, filename, "test_delay", STATS_LEVEL0, NULL, NULL)
+                    : log_queue_disk_non_reliable_new(options, filename, "test_delay", STATS_LEVEL0, NULL, NULL);
+  log_queue_set_delay(queue, 5000);
+  cr_assert(log_queue_disk_start(queue));
+  return queue;
+}
+
+static gboolean reliable_params[] = { FALSE, TRUE };
+
+StaticParameterizedTest(gboolean *reliable, reliable_params, logqueue_disk, test_delay_continues_after_a_restart)
+{
+  const gchar *filename = *reliable ? "test_delay.rqf" : "test_delay.qf";
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT_NOACK;
+  DiskQueueOptions options = {0};
+  gboolean persistent;
+  gint timeout = 0;
+
+  /* a previous run may have failed */
+  unlink(filename);
+
+  fake_time(1700000000);
+  LogQueue *queue = _create_delayed_queue(*reliable, &options, filename);
+  LogMessage *msg = log_msg_new_empty();
+  msg->timestamps[LM_TS_RECVD].ut_sec -= 3600;
+  log_queue_push_tail(queue, msg, &path_options);
+
+  fake_time_add(2);
+  log_queue_disk_stop(queue, &persistent);
+  log_queue_unref(queue);
+  disk_queue_options_destroy(&options);
+
+  queue = _create_delayed_queue(*reliable, &options, filename);
+  cr_assert_not(log_queue_check_items(queue, &timeout, NULL, NULL, NULL));
+  cr_assert(eq(int, timeout, 3000));
+  cr_assert(zero(ptr, log_queue_pop_head_ignore_throttle(queue, &path_options)));
+
+  fake_time_add(3);
+  cr_assert(log_queue_check_items(queue, &timeout, NULL, NULL, NULL));
+  msg = log_queue_pop_head(queue, &path_options);
+  cr_assert(not(zero(ptr, msg)));
+  log_msg_unref(msg);
+  log_queue_ack_backlog(queue, 1);
+  cr_assert(eq(i64, log_queue_get_length(queue), 0));
+
   log_queue_disk_stop(queue, &persistent);
   log_queue_unref(queue);
   disk_queue_options_destroy(&options);

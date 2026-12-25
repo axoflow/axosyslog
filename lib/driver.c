@@ -293,6 +293,7 @@ log_dest_driver_acquire_memory_queue(LogDestDriver *self, const gchar *persist_n
       queue = _create_memory_queue(self, persist_name, stats_level, driver_sck_builder, queue_sck_builder);
       log_queue_set_throttle(queue, self->throttle);
     }
+  log_queue_set_delay(queue, self->delay);
   return queue;
 }
 
@@ -470,6 +471,7 @@ log_dest_driver_init_instance(LogDestDriver *self, GlobalConfig *cfg)
   self->release_queue = log_dest_driver_release_queue_method;
   self->log_fifo_size = -1;
   self->throttle = 0;
+  self->delay = 0;
 }
 
 void

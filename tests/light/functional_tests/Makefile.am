@@ -20,6 +20,7 @@ EXTRA_DIST += \
 	tests/light/functional_tests/destination_drivers/google_destination/test_google_destination.py \
 	tests/light/functional_tests/destination_drivers/network_destination/disk_buffer/test_disk_buffer_capacity_change.py \
 	tests/light/functional_tests/destination_drivers/network_destination/disk_buffer/test_disk_buffer_crash_recovery.py \
+	tests/light/functional_tests/destination_drivers/network_destination/test_delay.py \
 	tests/light/functional_tests/destination_drivers/network_destination/disk_buffer/helper_functions.py \
 	tests/light/functional_tests/destination_drivers/network_destination/disk_buffer/test_abandoned_disk_buffer.py \
 	tests/light/functional_tests/destination_drivers/network_destination/disk_buffer/test_non_reliable_disk_buffer.py \
