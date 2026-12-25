@@ -174,6 +174,7 @@ _acquire_queue(LogDestDriver *dd, const gchar *persist_name, gint stats_level,
   if (queue)
     {
       log_queue_set_throttle(queue, dd->throttle);
+      log_queue_set_delay(queue, dd->delay);
 
       const gchar *qfile_name = log_queue_disk_get_filename(queue);
       diskq_global_metrics_file_acquired(qfile_name);
