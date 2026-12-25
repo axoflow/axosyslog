@@ -460,9 +460,17 @@ transport_mapper_network_apply_transport(TransportMapper *s, GlobalConfig *cfg)
 TransportMapper *
 transport_mapper_network_new(void)
 {
+  static const LogProtoTransportNames detected_transport_names =
+  {
+    .text_tcp = "bsdsyslog+tcp",
+    .text_tls = "bsdsyslog+tls",
+    .framed_tcp = "bsdsyslog+framed-tcp",
+    .framed_tls = "bsdsyslog+framed-tls",
+  };
   TransportMapperInet *self = transport_mapper_inet_new_instance("tcp");
 
   self->super.apply_transport = transport_mapper_network_apply_transport;
+  self->super.detected_transport_names = &detected_transport_names;
   self->super.stats_source = stats_register_type("network");
   return &self->super;
 }
@@ -586,9 +594,17 @@ transport_mapper_syslog_apply_transport(TransportMapper *s, GlobalConfig *cfg)
 TransportMapper *
 transport_mapper_syslog_new(void)
 {
+  static const LogProtoTransportNames detected_transport_names =
+  {
+    .text_tcp = "rfc5424+tcp",
+    .text_tls = "rfc5424+tls",
+    .framed_tcp = "rfc6587",
+    .framed_tls = "rfc5425",
+  };
   TransportMapperInet *self = transport_mapper_inet_new_instance("tcp");
 
   self->super.apply_transport = transport_mapper_syslog_apply_transport;
+  self->super.detected_transport_names = &detected_transport_names;
   self->super.stats_source = stats_register_type("syslog");
   return &self->super;
 }
