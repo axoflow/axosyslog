@@ -1347,6 +1347,12 @@ log_writer_idle_timeout(void *cookie)
   LogWriter *self = (LogWriter *) cookie;
 
   g_assert(!self->io_job.working);
+  if (log_proto_client_handle_timeout(self->proto))
+    {
+      log_writer_update_watches(self);
+      return;
+    }
+
   msg_verbose("Destination timeout has elapsed, closing connection",
               evt_tag_int("fd", log_proto_client_get_fd(self->proto)));
 

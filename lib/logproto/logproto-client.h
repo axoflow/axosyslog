@@ -68,6 +68,9 @@ struct _LogProtoClient
   const LogProtoClientOptions *options;
   LogTransportStack transport_stack;
   gboolean (*poll_prepare)(LogProtoClient *s, GIOCondition *cond, GIOCondition *idle_cond, gint *timeout);
+  /* nothing happened until the timeout set by poll_prepare(), the connection
+   * is closed unless this is implemented and returns TRUE */
+  gboolean (*handle_timeout)(LogProtoClient *s);
   LogProtoStatus (*post)(LogProtoClient *s, LogMessage *logmsg, const guchar *msg, gsize msg_len, gboolean *consumed);
   LogProtoStatus (*process_in)(LogProtoClient *s);
   LogProtoStatus (*flush)(LogProtoClient *s);
@@ -130,6 +133,12 @@ exit:
     *cond = transport_cond;
 
   return result;
+}
+
+static inline gboolean
+log_proto_client_handle_timeout(LogProtoClient *self)
+{
+  return self->handle_timeout && self->handle_timeout(self);
 }
 
 static inline LogProtoStatus log_proto_client_process_in(LogProtoClient *s);

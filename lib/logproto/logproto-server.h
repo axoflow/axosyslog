@@ -106,6 +106,9 @@ struct _LogProtoServer
    * broken promise trips the window assertion in log_source_post().
    */
   LogProtoPrepareAction (*poll_prepare)(LogProtoServer *s, GIOCondition *cond, gint *timeout);
+  /* nothing happened until the timeout set by poll_prepare(), the connection
+   * is closed unless this is implemented and returns TRUE */
+  gboolean (*handle_timeout)(LogProtoServer *s);
   gboolean (*restart_with_state)(LogProtoServer *s, PersistState *state, const gchar *persist_name);
   LogProtoStatus (*fetch)(LogProtoServer *s, const guchar **msg, gsize *msg_len, gboolean *may_read,
                           LogTransportAuxData *aux, Bookmark *bookmark);
@@ -134,6 +137,12 @@ log_proto_server_poll_prepare(LogProtoServer *s, GIOCondition *cond, gint *timeo
   if (result == LPPA_POLL_IO && *timeout < 0)
     *timeout = s->options->idle_timeout;
   return result;
+}
+
+static inline gboolean
+log_proto_server_handle_timeout(LogProtoServer *s)
+{
+  return s->handle_timeout && s->handle_timeout(s);
 }
 
 static inline gboolean

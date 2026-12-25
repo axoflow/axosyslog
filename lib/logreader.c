@@ -103,6 +103,12 @@ log_reader_idle_timeout(void *cookie)
   LogReader *self = (LogReader *) cookie;
 
   g_assert(!self->io_job.working);
+  if (log_proto_server_handle_timeout(self->proto))
+    {
+      log_reader_update_watches(self);
+      return;
+    }
+
   msg_notice("Source timeout has elapsed, closing connection",
              evt_tag_int("fd", log_proto_server_get_fd(self->proto)));
 
