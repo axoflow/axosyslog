@@ -86,6 +86,9 @@ typedef struct _LogProtoRelayDGramServer
   RelaySender *senders;
   time_t last_expiry;
 
+  /* identifies this source after a restart */
+  gchar *persist_name;
+
   /* there may be missing messages or a loss that is not reported yet */
   gboolean is_expiry_needed;
   LogProtoPrepareAction (*poll_prepare_without_expiry)(LogProtoServer *s, GIOCondition *cond, gint *timeout);
@@ -257,18 +260,24 @@ _is_same_sockaddr(const GSockAddr *a, const GSockAddr *b)
 static void
 _update_sender_address(LogProtoRelayDGramServer *self, RelaySender *sender, GSockAddr *addr)
 {
-  gboolean is_ip_changed = !g_sockaddr_address_equal(sender->addr, addr);
+  gchar ip[MAX_SOCKADDR_STRING];
 
   g_sockaddr_unref(sender->addr);
   sender->addr = g_sockaddr_ref(addr);
 
-  g_sockaddr_format(addr, sender->ip, sizeof(sender->ip), GSA_ADDRESS_ONLY);
+  g_sockaddr_format(addr, ip, sizeof(ip), GSA_ADDRESS_ONLY);
+  gboolean is_ip_changed = strcmp(sender->ip, ip) != 0;
+  g_strlcpy(sender->ip, ip, sizeof(sender->ip));
   sender->ip_len = strlen(sender->ip);
   sender->port_len = format_uint64_into_padded_buffer(sender->port, sizeof(sender->port), 0, ' ', 10,
                                                       g_sockaddr_get_port(addr));
 
-  if (is_ip_changed && sender->stream)
+  if (!sender->stream)
+    return;
+  if (is_ip_changed)
     _register_counters(self, sender);
+  if (self->persist_name)
+    relay_datagram_stream_set_peer(sender->stream, self->persist_name, sender->ip);
 }
 
 /* There's no connection that LogReader could take the address of the relay
@@ -376,6 +385,8 @@ _update_sender(LogProtoRelayDGramServer *self, const RelaySequence *sequence, ti
     {
       stats_counter_set(sender->last_received, now);
       sender->last_received_exported = now;
+      if (sender->stream)
+        relay_datagram_stream_set_last_received(sender->stream, now);
     }
   return sender;
 }
@@ -434,6 +445,48 @@ log_proto_relay_dgram_server_fetch_from_buffer(LogProtoBufferedServer *s, const 
   return TRUE;
 }
 
+/* Continue with the relays that we received something from before the restart.
+ * If the network is down, then nothing else would tell about them, not even
+ * the lack of a metric. */
+static void
+_restore_senders(LogProtoRelayDGramServer *self)
+{
+  GArray *peers = relay_datagram_streams_get_peers(self->persist_name, get_cached_realtime_sec());
+
+  for (guint i = 0; i < peers->len; i++)
+    {
+      const RelayDatagramPeer *peer = &g_array_index(peers, RelayDatagramPeer, i);
+      const RelaySequence sequence = { .stream_id = peer->stream_id };
+      RelaySender *sender = _get_sender(self, &sequence, peer->last_received);
+
+      g_strlcpy(sender->ip, peer->address, sizeof(sender->ip));
+      _register_counters(self, sender);
+      /* a relay may have several streams */
+      if ((time_t) stats_counter_get(sender->last_received) < peer->last_received)
+        stats_counter_set(sender->last_received, peer->last_received);
+
+      /* there may have been missing messages when we stopped */
+      self->is_expiry_needed = TRUE;
+    }
+  g_array_free(peers, TRUE);
+}
+
+/* a stream may arrive on any of the sockets, so its state does not belong to
+ * the driver */
+static gboolean
+log_proto_relay_dgram_server_restart_with_state(LogProtoServer *s, PersistState *state, const gchar *persist_name)
+{
+  LogProtoRelayDGramServer *self = (LogProtoRelayDGramServer *) s;
+
+  if (!relay_datagram_streams_restart_with_state(state))
+    return FALSE;
+
+  g_free(self->persist_name);
+  self->persist_name = g_strdup(persist_name);
+  _restore_senders(self);
+  return TRUE;
+}
+
 static gboolean
 log_proto_relay_dgram_server_validate_options(LogProtoServer *s)
 {
@@ -489,6 +542,7 @@ log_proto_relay_dgram_server_free(LogProtoServer *s)
   for (gint i = 0; i < SENDER_CACHE_SIZE; i++)
     _clear_sender(&self->senders[i]);
   g_free(self->senders);
+  g_free(self->persist_name);
 
   _unregister_stats(self);
   log_transport_aux_data_destroy(&self->message_aux);
@@ -519,6 +573,7 @@ log_proto_relay_dgram_server_new(LogTransport *transport, const LogProtoServerOp
   self->poll_prepare_without_expiry = self->super.super.poll_prepare;
   self->super.super.poll_prepare = log_proto_relay_dgram_server_poll_prepare;
   self->super.super.handle_timeout = log_proto_relay_dgram_server_handle_timeout;
+  self->super.super.restart_with_state = log_proto_relay_dgram_server_restart_with_state;
   self->super.super.validate_options = log_proto_relay_dgram_server_validate_options;
   self->super.super.free_fn = log_proto_relay_dgram_server_free;
 

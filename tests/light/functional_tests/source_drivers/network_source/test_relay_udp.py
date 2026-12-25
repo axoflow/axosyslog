@@ -151,6 +151,36 @@ def test_loss_is_noticed_without_further_messages(config, syslog_ng, port_alloca
         assert syslog_ng.wait_for_message_in_console_log("lost='3', first='8', last='10'") != []
 
 
+def test_loss_is_noticed_after_a_restart(config, syslog_ng, port_allocator):
+    network_port, node_port = port_allocator(), port_allocator()
+
+    generator_source = config.create_example_msg_generator_source(num=10, freq=0.01, template=config.stringify("app: message"))
+    relay_destination = config.create_network_destination(ip="localhost", port=network_port, transport="relay-udp")
+    relay_source = config.create_network_source(ip="localhost", port=node_port, transport="relay-udp")
+    file_destination = config.create_file_destination(file_name="output.log", template=r'"${MESSAGE}\n"')
+    config.create_logpath(statements=[generator_source, relay_destination])
+    config.create_logpath(statements=[relay_source, file_destination])
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as network:
+        network.bind(("127.0.0.1", network_port))
+        network.settimeout(TIMEOUT)
+        syslog_ng.start(config)
+
+        datagrams = [network.recv(65536) for _ in range(10)]
+        for datagram in datagrams[:4]:
+            network.sendto(datagram, ("127.0.0.1", node_port))
+        assert file_destination.read_logs(4) == ["message"] * 4
+
+        # 5 and 6 would have arrived in the meantime
+        syslog_ng.restart(config)
+        for datagram in datagrams[6:]:
+            network.sendto(datagram, ("127.0.0.1", node_port))
+        assert file_destination.read_logs(4) == ["message"] * 4
+
+        assert wait_until_true_custom(lambda: get_lost_events(config, "127.0.0.1") > 0, timeout=30, poll_freq=0.5)
+        assert get_lost_events(config, "127.0.0.1") == 2
+
+
 # the header and the message have to fit into the same datagram
 def test_long_message_is_truncated(config, syslog_ng, port_allocator):
     client_facing_port, relay_port = port_allocator(), port_allocator()

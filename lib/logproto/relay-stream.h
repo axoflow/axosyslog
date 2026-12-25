@@ -24,6 +24,7 @@
 #define RELAY_STREAM_H_INCLUDED
 
 #include "logproto/relay-header.h"
+#include "persist-state.h"
 
 /*
  * Detects the messages lost on their way between two syslog-ng instances.
@@ -41,11 +42,21 @@
  * there's something in between that distributes the connections, then each
  * receiver takes the messages sent to the others as lost.
  *
- * Both sides keep their streams in memory:
- *   - if the sender restarts, it starts a new stream, so whatever was lost
- *     from the end of the previous one remains unnoticed
- *   - if the receiver restarts, it doesn't know what it had received earlier,
- *     so it starts checking the stream from the first message it gets
+ * Connections only do this as long as both sides are running:
+ *   - the sender starts the numbering again after a restart, so what was lost
+ *     from the end of the previous stream remains unnoticed
+ *   - the receiver starts checking a stream from the first message it gets, so
+ *     what was lost before that remains unnoticed.  That is usually what was
+ *     in the socket buffers when the receiver stopped, but it can be a lot
+ *     more if something in between accepts the connections (e.g. the proxy of
+ *     a data diode), as then the sender doesn't notice that the receiver is gone.
+ *
+ * Datagrams are checked across the restart of the receiver too, as that keeps
+ * its state in the persist file:
+ *   - the sender does the same as above
+ *   - the receiver continues where it left off.  If it knows nothing about a
+ *     numbering, then it takes everything since its start (1) as lost, even if
+ *     that is because its own persist file is gone.
  */
 
 /*** sender ***/
@@ -89,11 +100,26 @@ guint64 relay_stream_end_run(RelayStreamRun *run, guint64 end);
  *
  * A number that is more than RELAY_DATAGRAM_WINDOW ahead is only taken into
  * account if there's another message close to it, as a single wrong number
- * would make us take all the messages before that as lost. */
+ * would make us take all the messages before that as lost.  For the same
+ * reason it takes two datagrams to start checking a new stream. */
 #define RELAY_DATAGRAM_WINDOW 16384
 #define RELAY_DATAGRAM_MAX_DELAY 5
 
 typedef struct _RelayDatagramStream RelayDatagramStream;
+
+/* The number of streams in the persist file, those unused for the longest time
+ * are left out.
+ * This is a fixed amount of space: the persist file can't reuse what was
+ * freed, so the number of streams, which depends on what we receive, must not
+ * have an influence on its size. */
+#define RELAY_DATAGRAM_MAX_SAVED_STREAMS 256
+
+/* Continue the streams in @persist_state and keep them there from now on.
+ * Everything we receive is registered there right away, so if we crash, then
+ * the messages that were still being processed are not reported as lost.
+ *
+ * To be called from the main thread, any number of times. */
+gboolean relay_datagram_streams_restart_with_state(PersistState *persist_state);
 
 /* the $UNIQID of a message at the sender, rcptid is 0 if it doesn't have one */
 typedef struct _RelayUniqid
@@ -138,6 +164,26 @@ typedef struct _RelayLoss
  * message. */
 RelayDatagramStream *relay_datagram_stream_acquire(const RelaySequence *first, time_t now);
 void relay_datagram_stream_release(RelayDatagramStream *self);
+
+/* Where the stream comes from, also stored in the persist file.  This way it is
+ * known after a restart from whom we should receive something, even if that
+ * never happens. */
+typedef struct _RelayDatagramPeer
+{
+  guint64 stream_id;
+  time_t last_received;
+  gchar address[MAX_SOCKADDR_STRING];
+} RelayDatagramPeer;
+
+/* those not heard of for longer (in seconds) were probably decommissioned */
+#define RELAY_DATAGRAM_MAX_SILENCE (7 * 24 * 3600)
+
+void relay_datagram_stream_set_peer(RelayDatagramStream *self, const gchar *receiver, const gchar *peer_address);
+void relay_datagram_stream_set_last_received(RelayDatagramStream *self, time_t last_received);
+
+/* Returns an array of RelayDatagramPeer: the ones that @receiver was the last to
+ * receive something from. */
+GArray *relay_datagram_streams_get_peers(const gchar *receiver, time_t now);
 
 /* These add the messages that turned out to be lost to @loss.  @recvd_usec is
  * the time when the sender received the message. */

@@ -21,6 +21,7 @@
  *
  */
 #include <criterion/criterion.h>
+#include "libtest/persist_lib.h"
 
 #include "logproto/relay-stream.h"
 #include "apphook.h"
@@ -279,11 +280,11 @@ Test(relay_stream, datagram_is_lost_once_it_falls_out_of_the_window)
 
 Test(relay_stream, gap_longer_than_the_window)
 {
-  RelayDatagramStream *stream = _acquire_datagram_stream(STREAM, 100);
+  RelayDatagramStream *stream = _acquire_datagram_stream(STREAM, 1);
   guint64 next = 101 + 5 * RELAY_DATAGRAM_WINDOW + 7;
   guint64 lost = 0;
 
-  lost += _receive_datagram(stream, 100);
+  lost += _receive_datagrams(stream, 1, 100);
   lost += _receive_datagram(stream, next);
   lost += _receive_datagrams(stream, next + 1, next + 2 * RELAY_DATAGRAM_WINDOW);
   _assert_lost_datagrams(lost, 5 * RELAY_DATAGRAM_WINDOW + 7);
@@ -545,26 +546,286 @@ Test(relay_stream, datagrams_of_a_stream_may_arrive_on_several_sockets)
 Test(relay_stream, datagram_streams_unused_for_the_longest_time_are_forgotten)
 {
   RelayDatagramStream *active = _acquire_datagram_stream(1, 1);
-  _receive_datagram(active, 1);
+  _receive_datagrams(active, 1, 2);
 
   for (guint64 id = 2; id < RELAY_STREAM_MAX_IDLE + 3; id++)
     {
       RelayDatagramStream *stream = _acquire_datagram_stream(id, 1);
-      _receive_datagram(stream, 1);
+      _receive_datagrams(stream, 1, 2);
       relay_datagram_stream_release(stream);
     }
 
-  /* 2 was the oldest one, so its gap remains unnoticed */
+  /* 2 was the oldest one, so we don't know that something was received from that */
   const guint64 ids[] = { 1, 3, 2 };
-  const guint64 expected[] = { 1, 1, 0 };
+  const guint64 expected[] = { 1, 1, 3 };
   for (gint i = 0; i < G_N_ELEMENTS(ids); i++)
     {
-      RelayDatagramStream *stream = _acquire_datagram_stream(ids[i], 3);
-      _receive_datagram(stream, 3);
+      RelayDatagramStream *stream = _acquire_datagram_stream(ids[i], 4);
+      _receive_datagrams(stream, 4, 5);
       _assert_missing_datagrams(stream, expected[i]);
       relay_datagram_stream_release(stream);
     }
   relay_datagram_stream_release(active);
+}
+
+static void
+_receive_and_release(RelayDatagramStream *stream, guint64 first, guint64 last, guint64 expected_lost)
+{
+  guint64 lost = _receive_datagrams(stream, first, last);
+
+  lost += _expire_datagrams(stream, MUCH_LATER);
+  lost += _expire_datagrams(stream, MUCH_LATER + RELAY_DATAGRAM_MAX_DELAY);
+  _assert_lost_datagrams(lost, expected_lost);
+  relay_datagram_stream_release(stream);
+}
+
+Test(relay_stream, loss_of_the_first_datagrams)
+{
+  RelayDatagramStream *stream = _acquire_datagram_stream(STREAM, 11);
+  RelayLoss loss = {0};
+
+  _receive_datagrams(stream, 11, 20);
+  relay_datagram_stream_expire(stream, MUCH_LATER, &loss);
+  _assert_lost_datagrams(loss.count, 0);
+  relay_datagram_stream_expire(stream, MUCH_LATER + RELAY_DATAGRAM_MAX_DELAY, &loss);
+  _assert_lost_datagrams(loss.count, 10);
+  cr_assert_eq(loss.first, 1);
+  cr_assert_eq(loss.last, 10);
+  cr_assert_eq(loss.after_usec, 0);
+  cr_assert_eq(loss.before_usec, RECVD_USEC(20));
+  cr_assert_eq(loss.previous.number, 0);
+  cr_assert_eq(loss.next.number, loss.last + 1);
+  relay_datagram_stream_release(stream);
+
+  /* a lot of them */
+  _receive_and_release(_acquire_datagram_stream(STREAM + 1, 1000000), 1000000, 1000010, 999999);
+
+  /* just reordered */
+  stream = _acquire_datagram_stream(STREAM + 2, 3);
+  _receive_datagram(stream, 3);
+  _receive_datagram(stream, 2);
+  _receive_and_release(stream, 1, 1, 0);
+
+  /* revealed by heartbeats */
+  stream = _acquire_datagram_stream(STREAM + 3, 6);
+  _receive_heartbeat(stream, 6);
+  _receive_heartbeat(stream, 6);
+  _assert_missing_datagrams(stream, 5);
+  relay_datagram_stream_release(stream);
+}
+
+Test(relay_stream, single_datagram_of_a_new_stream_is_not_trusted)
+{
+  RelayDatagramStream *stream = _acquire_datagram_stream(STREAM, 10000);
+
+  _receive_datagram(stream, 10000);
+  _assert_missing_datagrams(stream, 0);
+
+  /* duplicated */
+  _receive_datagram(stream, 10000);
+  _assert_missing_datagrams(stream, 0);
+
+  /* the first one was wrong */
+  _receive_and_release(stream, 100000, 100003, 99999);
+}
+
+/* tests run at the same time, so each of them needs its own persist file */
+
+/* as if syslog-ng was restarted, streams are forgotten even if still in use */
+static PersistState *
+_restart(PersistState *state)
+{
+  relay_stream_global_deinit();
+  state = restart_persist_state(state);
+  relay_stream_global_init();
+  cr_assert(relay_datagram_streams_restart_with_state(state));
+  return state;
+}
+
+Test(relay_stream, datagrams_lost_during_a_restart)
+{
+  PersistState *state = clean_and_create_persist_state_for_test("test_relay_stream_1.persist");
+  RelayLoss loss = {0};
+
+  cr_assert(relay_datagram_streams_restart_with_state(state));
+  RelayDatagramStream *stream = _acquire_datagram_stream(STREAM, 1);
+  /* 5 is missing, none of these are settled yet */
+  _receive_datagrams(stream, 1, 4);
+  _receive_datagrams(stream, 6, 100);
+  relay_datagram_stream_release(stream);
+
+  state = _restart(state);
+  stream = _acquire_datagram_stream(STREAM, 141);
+  _receive_datagrams(stream, 141, 150);
+  relay_datagram_stream_expire(stream, MUCH_LATER, &loss);
+  relay_datagram_stream_expire(stream, MUCH_LATER + RELAY_DATAGRAM_MAX_DELAY, &loss);
+  _assert_loss(&loss, 41, 5, 140, 1, 150);
+  relay_datagram_stream_release(stream);
+
+  /* longer than the window */
+  state = _restart(state);
+  stream = _acquire_datagram_stream(STREAM, 1000000);
+  memset(&loss, 0, sizeof(loss));
+  relay_datagram_stream_receive(stream, 1000000, &UNIQID(1000000), RECVD_USEC(1000000), &loss);
+  relay_datagram_stream_receive(stream, 1000001, &UNIQID(1000001), RECVD_USEC(1000001), &loss);
+  relay_datagram_stream_expire(stream, MUCH_LATER, &loss);
+  relay_datagram_stream_expire(stream, MUCH_LATER + RELAY_DATAGRAM_MAX_DELAY, &loss);
+  _assert_loss(&loss, 1000000 - 151, 151, 999999, 150, 1000001);
+  relay_datagram_stream_release(stream);
+
+  /* nothing is counted twice */
+  state = _restart(state);
+  stream = _acquire_datagram_stream(STREAM, 1000002);
+  _receive_datagram(stream, 1000002);
+  _assert_missing_datagrams(stream, 0);
+  relay_datagram_stream_release(stream);
+  relay_stream_global_deinit();
+  commit_and_destroy_persist_state(state);
+  relay_stream_global_init();
+}
+
+Test(relay_stream, nothing_is_lost_if_datagram_streams_are_not_released_before_a_restart)
+{
+  PersistState *state = clean_and_create_persist_state_for_test("test_relay_stream_2.persist");
+
+  cr_assert(relay_datagram_streams_restart_with_state(state));
+  RelayDatagramStream *stream = _acquire_datagram_stream(STREAM, 1);
+  _receive_datagrams(stream, 1, 110);
+
+  state = _restart(state);
+  stream = _acquire_datagram_stream(STREAM, 112);
+  _receive_datagram(stream, 112);
+  _assert_missing_datagrams(stream, 1);
+  relay_datagram_stream_release(stream);
+  relay_stream_global_deinit();
+  commit_and_destroy_persist_state(state);
+  relay_stream_global_init();
+}
+
+/* the persist file is mapped to another address when it grows */
+Test(relay_stream, datagram_streams_work_after_the_persist_file_has_grown)
+{
+  PersistState *state = clean_and_create_persist_state_for_test("test_relay_stream_3.persist");
+
+  cr_assert(relay_datagram_streams_restart_with_state(state));
+  RelayDatagramStream *stream = _acquire_datagram_stream(STREAM, 1);
+  _receive_datagrams(stream, 1, 10);
+
+  gpointer map = state->current_map;
+  for (gint i = 0; state->current_map == map; i++)
+    {
+      gchar name[32];
+
+      cr_assert_lt(i, 10000);
+      g_snprintf(name, sizeof(name), "other%d", i);
+      cr_assert(persist_state_alloc_entry(state, name, 8192));
+    }
+  _receive_datagrams(stream, 13, 20);
+  _assert_missing_datagrams(stream, 2);
+  relay_datagram_stream_release(stream);
+  relay_stream_global_deinit();
+  commit_and_destroy_persist_state(state);
+  relay_stream_global_init();
+}
+
+Test(relay_stream, datagram_stream_gets_back_into_the_persist_file_when_used_again)
+{
+  PersistState *state = clean_and_create_persist_state_for_test("test_relay_stream_4.persist");
+
+  cr_assert(relay_datagram_streams_restart_with_state(state));
+  for (guint64 id = 1; id <= 2 * RELAY_DATAGRAM_MAX_SAVED_STREAMS; id++)
+    {
+      RelayDatagramStream *stream = _acquire_datagram_stream(id, 1);
+      _receive_datagrams(stream, 1, 2);
+      relay_datagram_stream_release(stream);
+    }
+
+  /* it was replaced by others, but what it received is still known */
+  RelayDatagramStream *stream = _acquire_datagram_stream(1, 4);
+  _receive_datagram(stream, 4);
+  _assert_missing_datagrams(stream, 1);
+  relay_datagram_stream_release(stream);
+
+  state = _restart(state);
+  stream = _acquire_datagram_stream(1, 7);
+  _receive_datagram(stream, 7);
+  _assert_missing_datagrams(stream, 2);
+  relay_datagram_stream_release(stream);
+  relay_stream_global_deinit();
+  commit_and_destroy_persist_state(state);
+  relay_stream_global_init();
+}
+
+Test(relay_stream, number_of_saved_datagram_streams_is_limited)
+{
+  PersistState *state = clean_and_create_persist_state_for_test("test_relay_stream_5.persist");
+
+  cr_assert(relay_datagram_streams_restart_with_state(state));
+  guint32 size = state->current_size;
+  RelayDatagramStream *active = _acquire_datagram_stream(1, 1);
+  _receive_datagrams(active, 1, 2);
+  for (guint64 id = 2; id <= 3 * RELAY_DATAGRAM_MAX_SAVED_STREAMS; id++)
+    {
+      RelayDatagramStream *stream = _acquire_datagram_stream(id, 1);
+      _receive_datagrams(stream, 1, 2);
+      relay_datagram_stream_release(stream);
+    }
+  relay_datagram_stream_release(active);
+  cr_assert_eq(state->current_size, size);
+
+  state = _restart(state);
+  const guint64 ids[] = { 1, 3 * RELAY_DATAGRAM_MAX_SAVED_STREAMS, 2 };
+  const guint64 expected[] = { 1, 1, 3 };
+  for (gint i = 0; i < G_N_ELEMENTS(ids); i++)
+    {
+      RelayDatagramStream *stream = _acquire_datagram_stream(ids[i], 4);
+      _receive_datagrams(stream, 4, 5);
+      _assert_missing_datagrams(stream, expected[i]);
+      relay_datagram_stream_release(stream);
+    }
+  relay_stream_global_deinit();
+  commit_and_destroy_persist_state(state);
+  relay_stream_global_init();
+}
+
+static void
+_receive_from_peer(guint64 stream_id, const gchar *receiver, const gchar *address, time_t last_received)
+{
+  RelayDatagramStream *stream = _acquire_datagram_stream(stream_id, 1);
+
+  relay_datagram_stream_set_peer(stream, receiver, address);
+  relay_datagram_stream_set_last_received(stream, last_received);
+  _receive_and_release(stream, 1, 2, 0);
+}
+
+static void
+_assert_only_peer(const gchar *receiver, guint64 stream_id, const gchar *address, time_t last_received)
+{
+  GArray *peers = relay_datagram_streams_get_peers(receiver, NOW);
+
+  cr_assert_eq(peers->len, 1);
+  const RelayDatagramPeer *peer = &g_array_index(peers, RelayDatagramPeer, 0);
+  cr_assert_eq(peer->stream_id, stream_id);
+  cr_assert_str_eq(peer->address, address);
+  cr_assert_eq(peer->last_received, last_received);
+  g_array_free(peers, TRUE);
+}
+
+Test(relay_stream, peers_are_known_after_a_restart)
+{
+  PersistState *state = clean_and_create_persist_state_for_test("test_relay_stream_6.persist");
+
+  cr_assert(relay_datagram_streams_restart_with_state(state));
+  _receive_from_peer(1, "s_first", "10.0.0.1", NOW - 3600);
+  _receive_from_peer(2, "s_second", "10.0.0.2", NOW - RELAY_DATAGRAM_MAX_SILENCE);
+  _receive_from_peer(3, "s_second", "10.0.0.3", NOW - RELAY_DATAGRAM_MAX_SILENCE - 1);
+
+  state = _restart(state);
+  _assert_only_peer("s_first", 1, "10.0.0.1", NOW - 3600);
+  _assert_only_peer("s_second", 2, "10.0.0.2", NOW - RELAY_DATAGRAM_MAX_SILENCE);
+  relay_stream_global_deinit();
+  commit_and_destroy_persist_state(state);
+  relay_stream_global_init();
 }
 
 TestSuite(relay_stream, .init = app_startup, .fini = app_shutdown);

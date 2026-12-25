@@ -23,6 +23,7 @@
 #include <criterion/criterion.h>
 #include "libtest/proto_lib.h"
 #include "libtest/grab-logging.h"
+#include "libtest/persist_lib.h"
 #include "libtest/fake-time.h"
 
 #include "logproto/logproto-relay-dgram-server.h"
@@ -77,12 +78,14 @@ _create_relay(void)
   return fd;
 }
 
+static const gchar *driver_label = "network";
+
 static StatsClusterKeyBuilder *
 _create_stats_kb(void)
 {
   StatsClusterKeyBuilder *kb = stats_cluster_key_builder_new();
 
-  stats_cluster_key_builder_add_label(kb, stats_cluster_label("driver", "network"));
+  stats_cluster_key_builder_add_label(kb, stats_cluster_label("driver", driver_label));
   return kb;
 }
 
@@ -541,6 +544,59 @@ Test(relay_dgram_server, time_of_the_last_datagram_is_available)
   cr_assert_eq(_get_counter("input_last_received_timestamp_seconds", "peer_address", "127.0.0.1"), 1700000007);
 }
 
+/* the network is down, so there's nothing else that would tell about the relay */
+Test(relay_dgram_server, relays_are_not_forgotten_after_a_restart)
+{
+  PersistState *state = clean_and_create_persist_state_for_test("test_relay_dgram_server.persist");
+
+  cr_assert(log_proto_server_restart_with_state(server, state, "s_relay"));
+  _send_numbered(relay, 1, 1);
+  _send_numbered(relay, 1, 4);
+  _fetch_messages(2);
+  fake_time_add(2);
+  _send_and_fetch_heartbeat(1, 5);
+  log_proto_server_free(server);
+  close(relay);
+
+  relay_stream_global_deinit();
+  state = restart_persist_state(state);
+  relay_stream_global_init();
+  fake_time_add(3600);
+
+  /* the counters of the previous run still exist in the test */
+  driver_label = "after-restart";
+  server = _create_server(&server_address);
+  relay = _create_relay();
+  cr_assert(log_proto_server_restart_with_state(server, state, "s_relay"));
+  cr_assert_eq(_get_counter("input_last_received_timestamp_seconds", "peer_address", "127.0.0.1"), 1700000002);
+
+  /* those were missing at the time of the restart */
+  _assert_lost_events(0);
+  start_grabbing_messages();
+  for (gint i = 0; _get_timeout() > 0; i++)
+    {
+      cr_assert_lt(i, 3, "still waiting for the missing messages");
+      fake_time_add(_get_timeout());
+      cr_assert(log_proto_server_handle_timeout(server));
+    }
+  stop_grabbing_messages();
+  _assert_lost_events(2);
+  assert_grabbed_log_contains("peer_address='127.0.0.1'");
+
+  /* the network works again */
+  _send_numbered(relay, 1, 6);
+  _fetch_messages(1);
+  cr_assert_gt(_get_counter("input_last_received_timestamp_seconds", "peer_address", "127.0.0.1"), 1700003600);
+  _let_time_pass();
+  _assert_lost_events(3);
+
+  log_proto_server_free(server);
+  relay_stream_global_deinit();
+  commit_and_destroy_persist_state(state);
+  relay_stream_global_init();
+  server = _create_server(&server_address);
+}
+
 Test(relay_dgram_server, encoding_is_rejected)
 {
   log_proto_server_free(server);
@@ -560,7 +616,10 @@ Test(relay_dgram_server, available_as_a_plugin)
 
   cr_assert_not_null(client);
   cr_assert_eq(client->max_header_len, RELAY_HEADER_MAX_LEN);
-  cr_assert_not_null(log_proto_server_get_factory(&configuration->plugin_context, "relay-udp"));
+
+  LogProtoServerFactory *server_factory = log_proto_server_get_factory(&configuration->plugin_context, "relay-udp");
+  cr_assert_not_null(server_factory);
+  cr_assert(log_proto_server_factory_is_proto_stateful(server_factory));
 }
 
 static void

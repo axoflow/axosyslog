@@ -48,7 +48,7 @@ DEFINE_LOG_PROTO_SERVER_WITH_KB(log_proto_auto);
 DEFINE_LOG_PROTO_CLIENT(log_proto_relay);
 DEFINE_LOG_PROTO_SERVER_WITH_KB(log_proto_relay);
 DEFINE_LOG_PROTO_CLIENT(log_proto_relay_dgram, .max_header_len = RELAY_HEADER_MAX_LEN);
-DEFINE_LOG_PROTO_SERVER_WITH_KB(log_proto_relay_dgram);
+DEFINE_LOG_PROTO_SERVER_WITH_KB(log_proto_relay_dgram, .stateful = TRUE);
 
 static Plugin framed_server_plugins[] =
 {
