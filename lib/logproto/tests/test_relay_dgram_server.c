@@ -465,6 +465,82 @@ Test(relay_dgram_server, stream_distributed_among_sockets)
   close(second_relay);
 }
 
+static void
+_send_and_fetch_heartbeat(guint64 stream_id, guint64 next_number)
+{
+  RelaySequence next = { .stream_id = stream_id, .number = next_number };
+  guchar heartbeat[RELAY_HEADER_MAX_LEN];
+  const guchar *msg;
+  gsize msg_len;
+
+  _send_datagram(relay, heartbeat, relay_header_format_heartbeat(&next, heartbeat));
+  cr_assert_eq(_wait_and_fetch(&msg, &msg_len), LPS_SUCCESS);
+  cr_assert_null(msg);
+}
+
+Test(relay_dgram_server, heartbeats_are_enough_to_notice_a_loss)
+{
+  _send_numbered(relay, 1, 1);
+  _fetch_messages(1);
+  for (gint i = 0; i < 2; i++)
+    {
+      _assert_lost_events(0);
+      fake_time_add(RELAY_DATAGRAM_MAX_DELAY);
+      _send_and_fetch_heartbeat(1, 5);
+    }
+  _assert_lost_events(3);
+  cr_assert_eq(_get_counter("input_transport_errors_total", "reason", "invalid-frame-header"), 0);
+
+  /* does not belong to any of the streams */
+  start_grabbing_messages();
+  _send_and_fetch_heartbeat(0, 5);
+  stop_grabbing_messages();
+  cr_assert_eq(_get_counter("input_transport_errors_total", "reason", "invalid-frame-header"), 1);
+}
+
+static gint
+_get_timeout(void)
+{
+  GIOCondition cond;
+  gint timeout = -1;
+
+  cr_assert_eq(log_proto_server_poll_prepare(server, &cond, &timeout), LPPA_POLL_IO);
+  return timeout;
+}
+
+Test(relay_dgram_server, loss_is_noticed_even_if_nothing_is_received_afterwards)
+{
+  cr_assert(_get_timeout() <= 0);
+  _send_numbered(relay, 1, 1);
+  _send_numbered(relay, 1, 4);
+  _fetch_messages(2);
+
+  start_grabbing_messages();
+  for (gint i = 0; _get_timeout() > 0; i++)
+    {
+      cr_assert_lt(i, 3, "still waiting for the missing messages");
+      fake_time_add(_get_timeout());
+      cr_assert(log_proto_server_handle_timeout(server));
+    }
+  stop_grabbing_messages();
+  _assert_lost_events(2);
+  assert_grabbed_log_contains("lost='2', first='2', last='3'");
+
+  /* that was not ours, but the one set by idle-timeout() */
+  cr_assert_not(log_proto_server_handle_timeout(server));
+}
+
+Test(relay_dgram_server, time_of_the_last_datagram_is_available)
+{
+  _send_numbered(relay, 1, 1);
+  _fetch_messages(1);
+  cr_assert_eq(_get_counter("input_last_received_timestamp_seconds", "peer_address", "127.0.0.1"), 1700000000);
+
+  fake_time_add(7);
+  _send_and_fetch_heartbeat(1, 2);
+  cr_assert_eq(_get_counter("input_last_received_timestamp_seconds", "peer_address", "127.0.0.1"), 1700000007);
+}
+
 Test(relay_dgram_server, encoding_is_rejected)
 {
   log_proto_server_free(server);

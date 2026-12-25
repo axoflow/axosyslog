@@ -84,12 +84,8 @@ def test_lost_datagrams_are_counted(config, syslog_ng, port_allocator):
         assert file_destination.read_logs(len(received)) == ["message"] * len(received)
         assert get_lost_events(config, "127.0.0.1") == 0
 
-        # noticed when something is received a few seconds later, a duplicate is enough for that
-        def are_lost_events_counted():
-            network.sendto(datagrams[9], ("127.0.0.1", node_port))
-            return get_lost_events(config, "127.0.0.1") > 0
-
-        assert wait_until_true_custom(are_lost_events_counted, timeout=30, poll_freq=0.5)
+        # nothing else is received, the heartbeats of the destination are not forwarded
+        assert wait_until_true_custom(lambda: get_lost_events(config, "127.0.0.1") > 0, timeout=30, poll_freq=0.5)
         assert get_lost_events(config, "127.0.0.1") == 2
 
 
@@ -115,6 +111,44 @@ def test_duplicated_datagrams_have_the_same_number(config, syslog_ng, port_alloc
 
     assert [seqnum for _, seqnum in ids] == ["1", "2", "1", "3", "3"]
     assert len({stream_id for stream_id, _ in ids}) == 1
+
+
+def is_heartbeat(datagram):
+    return datagram[15] & 1
+
+
+def test_loss_is_noticed_without_further_messages(config, syslog_ng, port_allocator):
+    network_port, node_port = port_allocator(), port_allocator()
+
+    generator_source = config.create_example_msg_generator_source(num=10, freq=0.01, template=config.stringify("app: message"))
+    relay_destination = config.create_network_destination(ip="localhost", port=network_port, transport="relay-udp")
+    relay_source = config.create_network_source(ip="localhost", port=node_port, transport="relay-udp")
+    file_destination = config.create_file_destination(file_name="output.log", template=r'"${MESSAGE}\n"')
+    config.create_logpath(statements=[generator_source, relay_destination])
+    config.create_logpath(statements=[relay_source, file_destination])
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as network:
+        network.bind(("127.0.0.1", network_port))
+        network.settimeout(TIMEOUT)
+        syslog_ng.start(config)
+
+        # the last three messages are lost
+        for i in range(10):
+            datagram = network.recv(65536)
+            assert not is_heartbeat(datagram)
+            if i < 7:
+                network.sendto(datagram, ("127.0.0.1", node_port))
+        assert file_destination.read_logs(7) == ["message"] * 7
+
+        def are_lost_events_counted():
+            datagram = network.recv(65536)
+            assert is_heartbeat(datagram)
+            network.sendto(datagram, ("127.0.0.1", node_port))
+            return get_lost_events(config, "127.0.0.1") > 0
+
+        assert wait_until_true_custom(are_lost_events_counted, timeout=40, poll_freq=0)
+        assert get_lost_events(config, "127.0.0.1") == 3
+        assert syslog_ng.wait_for_message_in_console_log("lost='3', first='8', last='10'") != []
 
 
 # the header and the message have to fit into the same datagram

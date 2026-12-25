@@ -79,9 +79,10 @@ struct _RelayDatagramStream
   guint64 checkpoint;
   time_t checkpoint_time;
 
-  /* the number of the last message that was too far ahead, 0 if none */
+  /* the number of the last message or heartbeat that was too far ahead, 0 if none */
   guint64 jump;
   RelayUniqid jump_uniqid;
+  gboolean is_jump_received;
 
   /* when the sender received the last message before end, checkpoint and
    * settled_until respectively, the latter may be an earlier one too */
@@ -355,7 +356,9 @@ _add_missing(RelayLoss *self, guint64 first, guint64 last, guint64 count)
 static void
 _add_neighbours(RelayLoss *self, const RelayDatagramStream *stream)
 {
-  if (stream->before_gap.number < self->first)
+  if (stream->last.number < self->first)
+    self->previous = stream->last;
+  else if (stream->before_gap.number < self->first)
     self->previous = stream->before_gap;
 
   if (stream->after_gap.number > self->last)
@@ -425,20 +428,27 @@ _settle_datagrams(RelayDatagramStream *self, guint64 until, guint64 before_usec,
     self->settled_usec = self->checkpoint_usec;
 }
 
-/* @number is not settled yet */
+/* @number is not settled yet.  Without @uniqid it was not received, but it is the next one. */
 static void
 _register_datagram(RelayDatagramStream *self, guint64 number, const RelayUniqid *uniqid, guint64 usec, RelayLoss *loss)
 {
-  _track_gaps(self, number, uniqid);
+  guint64 end = number;
+
+  if (uniqid)
+    _track_gaps(self, number, uniqid);
 
   /* make room for an entire word, so that this is not needed for each message */
   if (number - self->super.settled_until >= RELAY_DATAGRAM_WINDOW)
     _settle_datagrams(self, ((number - RELAY_DATAGRAM_WINDOW) / 64 + 1) * 64, usec, loss);
 
-  self->received[number / 64 % G_N_ELEMENTS(self->received)] |= G_GUINT64_CONSTANT(1) << (number % 64);
-  if (number >= self->end)
+  if (uniqid)
     {
-      self->end = number + 1;
+      self->received[number / 64 % G_N_ELEMENTS(self->received)] |= G_GUINT64_CONSTANT(1) << (number % 64);
+      end++;
+    }
+  if (end >= self->end)
+    {
+      self->end = end;
       self->end_usec = usec;
     }
 }
@@ -450,13 +460,13 @@ _is_too_far_ahead(guint64 end, guint64 number)
 }
 
 static inline gboolean
-_is_jump_confirmed(RelayDatagramStream *self, guint64 number)
+_is_jump_confirmed(RelayDatagramStream *self, guint64 number, gboolean is_received)
 {
   if (self->jump == 0)
     return FALSE;
 
-  /* a datagram may be duplicated */
-  if (number == self->jump)
+  /* a datagram may be duplicated, but each heartbeat is sent on its own */
+  if (number == self->jump && is_received && self->is_jump_received)
     return FALSE;
 
   return !_is_too_far_ahead(self->jump, number) && !_is_too_far_ahead(number, self->jump);
@@ -465,41 +475,57 @@ _is_jump_confirmed(RelayDatagramStream *self, guint64 number)
 static void
 _handle_jump(RelayDatagramStream *self, guint64 number, const RelayUniqid *uniqid, guint64 usec, RelayLoss *loss)
 {
-  if (!_is_jump_confirmed(self, number))
+  if (!_is_jump_confirmed(self, number, uniqid != NULL))
     {
       self->jump = number;
-      self->jump_uniqid = *uniqid;
+      self->is_jump_received = uniqid != NULL;
+      if (uniqid)
+        self->jump_uniqid = *uniqid;
       return;
     }
 
   /* the lower one comes first, as everything too far behind it gets settled */
   if (number < self->jump)
     _register_datagram(self, number, uniqid, usec, loss);
-  _register_datagram(self, self->jump, &self->jump_uniqid, usec, loss);
-  if (number > self->jump)
+  _register_datagram(self, self->jump, self->is_jump_received ? &self->jump_uniqid : NULL, usec, loss);
+  if (number >= self->jump)
     _register_datagram(self, number, uniqid, usec, loss);
   self->jump = 0;
 }
 
-void
-relay_datagram_stream_receive(RelayDatagramStream *self, guint64 number, const RelayUniqid *uniqid,
-                              guint64 recvd_usec, RelayLoss *loss)
+/* @uniqid is NULL for a heartbeat */
+static inline void
+_receive_datagram(RelayDatagramStream *self, guint64 number, const RelayUniqid *uniqid, guint64 usec, RelayLoss *loss)
 {
   g_mutex_lock(&self->lock);
 
   if (G_UNLIKELY(self->end_usec == 0))
-    self->end_usec = self->checkpoint_usec = self->settled_usec = recvd_usec;
+    self->end_usec = self->checkpoint_usec = self->settled_usec = usec;
 
   if (G_UNLIKELY(_is_too_far_ahead(self->end, number)))
-    _handle_jump(self, number, uniqid, recvd_usec, loss);
+    _handle_jump(self, number, uniqid, usec, loss);
   else if (number >= self->super.settled_until)
-    _register_datagram(self, number, uniqid, recvd_usec, loss);
+    _register_datagram(self, number, uniqid, usec, loss);
   /* otherwise it is too late */
 
   g_mutex_unlock(&self->lock);
 }
 
 void
+relay_datagram_stream_receive(RelayDatagramStream *self, guint64 number, const RelayUniqid *uniqid,
+                              guint64 recvd_usec, RelayLoss *loss)
+{
+  _receive_datagram(self, number, uniqid, recvd_usec, loss);
+}
+
+void
+relay_datagram_stream_receive_heartbeat(RelayDatagramStream *self, guint64 next_number, guint64 sent_usec,
+                                        RelayLoss *loss)
+{
+  _receive_datagram(self, next_number, NULL, sent_usec, loss);
+}
+
+gboolean
 relay_datagram_stream_expire(RelayDatagramStream *self, time_t now, RelayLoss *loss)
 {
   g_mutex_lock(&self->lock);
@@ -512,7 +538,10 @@ relay_datagram_stream_expire(RelayDatagramStream *self, time_t now, RelayLoss *l
       self->checkpoint_usec = self->end_usec;
       self->checkpoint_time = now;
     }
+  gboolean is_unsettled = self->super.settled_until < self->end;
   g_mutex_unlock(&self->lock);
+
+  return is_unsettled;
 }
 
 void

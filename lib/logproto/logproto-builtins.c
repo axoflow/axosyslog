@@ -45,8 +45,9 @@ DEFINE_LOG_PROTO_SERVER(log_proto_nul_terminated);
 DEFINE_LOG_PROTO_CLIENT(log_proto_framed);
 DEFINE_LOG_PROTO_SERVER_WITH_KB(log_proto_framed);
 DEFINE_LOG_PROTO_SERVER_WITH_KB(log_proto_auto);
-DEFINE_LOG_PROTO_CLIENT(log_proto_relay, .max_header_len = RELAY_HEADER_MAX_LEN);
+DEFINE_LOG_PROTO_CLIENT(log_proto_relay);
 DEFINE_LOG_PROTO_SERVER_WITH_KB(log_proto_relay);
+DEFINE_LOG_PROTO_CLIENT(log_proto_relay_dgram, .max_header_len = RELAY_HEADER_MAX_LEN);
 DEFINE_LOG_PROTO_SERVER_WITH_KB(log_proto_relay_dgram);
 
 static Plugin framed_server_plugins[] =
@@ -63,7 +64,7 @@ static Plugin framed_server_plugins[] =
   LOG_PROTO_SERVER_PLUGIN(log_proto_auto, "auto"),
   LOG_PROTO_CLIENT_PLUGIN(log_proto_relay, "relay"),
   LOG_PROTO_SERVER_PLUGIN(log_proto_relay, "relay"),
-  LOG_PROTO_CLIENT_PLUGIN(log_proto_relay, "relay-udp"),
+  LOG_PROTO_CLIENT_PLUGIN(log_proto_relay_dgram, "relay-udp"),
   LOG_PROTO_SERVER_PLUGIN(log_proto_relay_dgram, "relay-udp"),
 };
 

@@ -92,6 +92,12 @@ enum
   RHAF_INET6 = 6,
 };
 
+/* part of the wire format, just like the types below */
+enum
+{
+  RHF_HEARTBEAT = 0x0001,
+};
+
 /* The types are part of the wire format, never change or reuse them */
 enum
 {
@@ -297,6 +303,24 @@ relay_header_format(const LogMessage *msg, guint32 message_len, const RelaySeque
   fixed.header_len = GUINT16_TO_BE((guint16) header_len);
   memcpy(buf, &fixed, sizeof(fixed));
   return header_len;
+}
+
+gsize
+relay_header_format_heartbeat(const RelaySequence *next, guchar *buf)
+{
+  guchar *end = _format_sequence(next, buf + sizeof(RelayHeaderFixedPart));
+  RelayHeaderFixedPart fixed =
+  {
+    .magic = { RELAY_HEADER_MAGIC },
+    .version = RELAY_HEADER_VERSION,
+    .header_len = GUINT16_TO_BE((guint16) (end - buf)),
+    .address_family = RHAF_UNKNOWN,
+    .flags = GUINT32_TO_BE(RHF_HEARTBEAT),
+    .recvd_usec = GUINT64_TO_BE(g_get_real_time()),
+  };
+
+  memcpy(buf, &fixed, sizeof(fixed));
+  return end - buf;
 }
 
 void
@@ -548,7 +572,7 @@ relay_header_parse(const guchar *buf, gsize buf_len, RelayAddressCache *address_
 
   *header_len = len;
   *message_len = GUINT32_FROM_BE(fixed.message_len);
-  return RHPR_SUCCESS;
+  return (GUINT32_FROM_BE(fixed.flags) & RHF_HEARTBEAT) ? RHPR_HEARTBEAT : RHPR_SUCCESS;
 }
 
 void

@@ -68,6 +68,7 @@ _extract_relay_header(LogProtoFramedServer *s, gboolean *need_more_data)
       *need_more_data = TRUE;
       return TRUE;
 
+    case RHPR_HEARTBEAT:
     case RHPR_INVALID:
     default:
       log_proto_framed_server_handle_invalid_frame_header(s, s->buffer_pos);

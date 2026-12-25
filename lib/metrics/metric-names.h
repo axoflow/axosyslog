@@ -56,6 +56,7 @@
   M(info) \
   M(input_event_bytes_total) \
   M(input_events_total) \
+  M(input_last_received_timestamp_seconds) \
   M(input_lost_events_total) \
   M(input_transport_errors_total) \
   M(input_window_available) \

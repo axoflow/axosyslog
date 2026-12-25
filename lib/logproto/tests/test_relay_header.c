@@ -103,6 +103,47 @@ _assert_values(const gchar *expected)
   g_string_free(values, TRUE);
 }
 
+Test(relay_header, heartbeat)
+{
+  static const guchar expected[] =
+  {
+    0xF5, 'A', 'X', 1,                                    /* magic and version */
+    0, 44,                                                /* header length */
+    0, 0,                                                 /* no address, no protocol */
+    0, 0, 0, 0,                                           /* no message */
+    0, 0, 0, 1,                                           /* flags */
+  };
+  static const guchar expected_tlv[] =
+  {
+    0, 6, 0, 16,                                          /* sequence */
+    0xD4, 0xEB, 0x0F, 0x59, 0, 0, 0, 0x12,
+    0, 0, 0, 0, 0, 0, 1, 0,
+  };
+  gint64 now = g_get_real_time();
+
+  sequence = (RelaySequence)
+  {
+    .stream_id = G_GUINT64_CONSTANT(0xD4EB0F5900000012), .number = 256
+  };
+  gsize len = relay_header_format_heartbeat(&sequence, header);
+  cr_assert_eq(len, 44);
+  cr_assert_arr_eq(header, expected, sizeof(expected));
+  cr_assert_arr_eq(header + 24, expected_tlv, sizeof(expected_tlv));
+
+  sequence = (RelaySequence)
+  {
+    0
+  };
+  cr_assert_eq(_parse(len, RHPR_HEARTBEAT), len);
+  cr_assert_eq(sequence.stream_id, G_GUINT64_CONSTANT(0xD4EB0F5900000012));
+  cr_assert_eq(sequence.number, 256);
+  gint64 sent = (gint64) aux.timestamp.tv_sec * G_USEC_PER_SEC + aux.timestamp.tv_nsec / 1000;
+  cr_assert(sent >= now && sent <= g_get_real_time());
+
+  for (gsize partial_len = 0; partial_len < len; partial_len++)
+    _parse(partial_len, RHPR_NEED_MORE_DATA);
+}
+
 /* The bytes are pinned down, as they have to be understood by other versions */
 Test(relay_header, wire_format)
 {
@@ -392,7 +433,9 @@ Test(relay_header, unknown_tlvs_and_flags_are_skipped)
 {
   gsize header_len = relay_header_format(msg, 1234, &sequence, header);
 
-  header[15] = 1;
+  /* everything except the heartbeat */
+  memset(&header[12], 0xFF, 3);
+  header[15] = 0xFE;
   header_len = _append_tlv(header_len, 65000, 7, "unknown", 7);
   header_len = _append_tlv(header_len, 6, 7, "invalid", 7);
   header_len = _append_tlv(header_len, 2, 6, "client", 6);

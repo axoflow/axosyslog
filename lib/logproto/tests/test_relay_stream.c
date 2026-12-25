@@ -322,6 +322,62 @@ Test(relay_stream, reordering_after_a_gap_longer_than_the_window)
   relay_datagram_stream_release(stream);
 }
 
+static guint64
+_receive_heartbeat(RelayDatagramStream *stream, guint64 next_number)
+{
+  RelayLoss loss = {0};
+
+  relay_datagram_stream_receive_heartbeat(stream, next_number, RECVD_USEC(next_number), &loss);
+  return loss.count;
+}
+
+Test(relay_stream, heartbeat_reveals_the_loss_of_the_last_datagrams)
+{
+  RelayDatagramStream *stream = _acquire_datagram_stream(STREAM, 1);
+
+  _receive_datagrams(stream, 1, 10);
+  _assert_lost_datagrams(_receive_heartbeat(stream, 11), 0);
+  _assert_missing_datagrams(stream, 0);
+  relay_datagram_stream_release(stream);
+
+  /* 11-13 are missing, but the last one is just late */
+  stream = _acquire_datagram_stream(STREAM, 14);
+  _assert_lost_datagrams(_receive_heartbeat(stream, 14), 0);
+  _assert_lost_datagrams(_receive_datagram(stream, 13), 0);
+  _assert_lost_datagrams(_receive_heartbeat(stream, 14), 0);
+  _assert_missing_datagrams(stream, 2);
+
+  /* the next one is not taken as received */
+  _receive_datagram(stream, 15);
+  _assert_missing_datagrams(stream, 1);
+  /* late */
+  _assert_lost_datagrams(_receive_heartbeat(stream, 14), 0);
+  _assert_missing_datagrams(stream, 0);
+  relay_datagram_stream_release(stream);
+}
+
+Test(relay_stream, heartbeat_confirms_a_gap_longer_than_the_window)
+{
+  /* message, then heartbeat; two heartbeats; heartbeat, then message */
+  for (gint i = 0; i < 3; i++)
+    {
+      RelayDatagramStream *stream = _acquire_datagram_stream(STREAM + i, 1);
+      guint64 lost = _receive_datagrams(stream, 1, 10);
+
+      _assert_lost_datagrams(i == 0 ? _receive_datagram(stream, 100000) : _receive_heartbeat(stream, 100000), 0);
+      lost += i == 2 ? _receive_datagram(stream, 100000) : _receive_heartbeat(stream, i == 0 ? 100001 : 100000);
+      lost += _expire_datagrams(stream, MUCH_LATER);
+      lost += _expire_datagrams(stream, MUCH_LATER + RELAY_DATAGRAM_MAX_DELAY);
+      _assert_lost_datagrams(lost, 100000 - 11);
+
+      /* the next message is not taken as received because of the heartbeats */
+      _receive_heartbeat(stream, 100001);
+      _expire_datagrams(stream, MUCH_LATER + 2 * RELAY_DATAGRAM_MAX_DELAY);
+      _assert_lost_datagrams(_expire_datagrams(stream, MUCH_LATER + 3 * RELAY_DATAGRAM_MAX_DELAY), i == 1 ? 1 : 0);
+      relay_datagram_stream_release(stream);
+    }
+}
+
 /* compare to a trivial implementation, with gaps at all kinds of positions */
 Test(relay_stream, every_lost_datagram_is_counted_exactly_once)
 {
@@ -439,6 +495,29 @@ Test(relay_stream, neighbours_of_lost_datagrams_with_gaps_that_are_not_reported_
   relay_datagram_stream_expire(stream, NOW + 30, &loss);
   cr_assert_eq(loss.first, 8);
   _assert_neighbours(&loss, 3, 9);
+  relay_datagram_stream_release(stream);
+}
+
+Test(relay_stream, neighbours_of_datagrams_lost_before_a_heartbeat)
+{
+  RelayDatagramStream *stream = _acquire_datagram_stream(STREAM, 1);
+  RelayLoss loss = {0};
+
+  _receive_datagrams(stream, 1, 3);
+  relay_datagram_stream_receive_heartbeat(stream, 6, RECVD_USEC(6), &loss);
+  relay_datagram_stream_expire(stream, NOW + 10, &loss);
+  relay_datagram_stream_expire(stream, NOW + 20, &loss);
+  cr_assert_eq(loss.count, 2);
+  _assert_neighbours(&loss, 3, 0);
+
+  memset(&loss, 0, sizeof(loss));
+  _receive_datagram(stream, 6);
+  relay_datagram_stream_receive_heartbeat(stream, 8, RECVD_USEC(8), &loss);
+  _receive_datagram(stream, 8);
+  relay_datagram_stream_expire(stream, NOW + 30, &loss);
+  relay_datagram_stream_expire(stream, NOW + 40, &loss);
+  cr_assert_eq(loss.count, 1);
+  _assert_neighbours(&loss, 6, 8);
   relay_datagram_stream_release(stream);
 }
 

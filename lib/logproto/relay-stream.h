@@ -82,7 +82,8 @@ guint64 relay_stream_end_run(RelayStreamRun *run, guint64 end);
  *
  *   - the numbering is about RELAY_DATAGRAM_WINDOW messages ahead, or
  *   - RELAY_DATAGRAM_MAX_DELAY seconds elapsed since the receipt of such a
- *     message, which is only noticed in relay_datagram_stream_expire().
+ *     message, which is only noticed in relay_datagram_stream_expire(), so
+ *     that has to be called regularly until it returns FALSE.
  *
  * It remains counted as lost, should it arrive after that.
  *
@@ -142,7 +143,11 @@ void relay_datagram_stream_release(RelayDatagramStream *self);
  * the time when the sender received the message. */
 void relay_datagram_stream_receive(RelayDatagramStream *self, guint64 number, const RelayUniqid *uniqid,
                                    guint64 recvd_usec, RelayLoss *loss);
-void relay_datagram_stream_expire(RelayDatagramStream *self, time_t now, RelayLoss *loss);
+void relay_datagram_stream_receive_heartbeat(RelayDatagramStream *self, guint64 next_number, guint64 sent_usec,
+                                             RelayLoss *loss);
+
+/* Returns TRUE if it is not known yet whether all the messages have arrived. */
+gboolean relay_datagram_stream_expire(RelayDatagramStream *self, time_t now, RelayLoss *loss);
 
 void relay_stream_global_init(void);
 void relay_stream_global_deinit(void);

@@ -39,7 +39,7 @@
  *     6  u8     address family: 0 (unknown), 4 (IPv4) or 6 (IPv6)
  *     7  u8     IP protocol (e.g. IPPROTO_UDP), 0 if unknown
  *     8  u32    length of the message that follows the header
- *    12  u32    flags, unused: sent as zero, ignored by the receiver
+ *    12  u32    flags, see below
  *    16  u64    time of receipt, microseconds since the UNIX epoch, 0 if unknown
  *    24         addresses, depending on the address family: source address,
  *               destination address, u16 source port, u16 destination port
@@ -50,7 +50,13 @@
  * with the connection.  Anything that is missing from the header is unknown.
  *
  * With transport(relay-udp) each datagram consists of a header and a single
- * message.
+ * message, or only a header in case of a heartbeat.
+ *
+ * Flags, the rest is sent as zero and ignored by the receiver:
+ *
+ *     1  heartbeat, sent if there are no messages for a while.  The number in
+ *        the sequence is that of the next message, so the receiver notices if
+ *        the last ones were lost.  The time is that of sending.
  *
  * The type of a TLV is one of these:
  *
@@ -103,6 +109,9 @@ typedef struct _RelaySequence
 typedef enum
 {
   RHPR_SUCCESS,
+
+  /* there's no message, @sequence is that of the next one */
+  RHPR_HEARTBEAT,
   RHPR_NEED_MORE_DATA,
   RHPR_INVALID,
 } RelayHeaderParseResult;
@@ -110,6 +119,7 @@ typedef enum
 /* Format the header of @msg into @buf, which must have room for
  * RELAY_HEADER_MAX_LEN bytes. Returns the length of the header. */
 gsize relay_header_format(const LogMessage *msg, guint32 message_len, const RelaySequence *sequence, guchar *buf);
+gsize relay_header_format_heartbeat(const RelaySequence *next, guchar *buf);
 
 /* Parse the header at the start of @buf.  On success the original contents of
  * @aux are dropped, even if the header has nothing to replace them with.

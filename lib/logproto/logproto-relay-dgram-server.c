@@ -66,6 +66,11 @@ typedef struct _RelaySender
   time_t last_report;
 
   StatsCounterItem *lost_events;
+
+  /* Heartbeats included.  Nothing can be received if the network is down, so it
+   * takes something independent from us to raise an alert based on this. */
+  StatsCounterItem *last_received;
+  time_t last_received_exported;
 } RelaySender;
 
 typedef struct _LogProtoRelayDGramServer
@@ -81,6 +86,10 @@ typedef struct _LogProtoRelayDGramServer
   RelaySender *senders;
   time_t last_expiry;
 
+  /* there may be missing messages or a loss that is not reported yet */
+  gboolean is_expiry_needed;
+  LogProtoPrepareAction (*poll_prepare_without_expiry)(LogProtoServer *s, GIOCondition *cond, gint *timeout);
+
   gboolean invalid_datagram_reported;
   StatsClusterKeyBuilder *kb;
   struct
@@ -90,25 +99,33 @@ typedef struct _LogProtoRelayDGramServer
 } LogProtoRelayDGramServer;
 
 static void
-_register_lost_events(LogProtoRelayDGramServer *self, RelaySender *sender)
+_register_counter(LogProtoRelayDGramServer *self, RelaySender *sender, const gchar *name, StatsCounterItem **counter)
 {
-  if (!self->kb)
-    return;
-
   /* the driver only has this label for connections */
   stats_cluster_key_builder_push(self->kb);
-  stats_cluster_key_builder_set_name(self->kb, METRIC(input_lost_events_total));
+  stats_cluster_key_builder_set_name(self->kb, name);
   stats_cluster_key_builder_add_label(self->kb, stats_cluster_label("peer_address", sender->ip));
   StatsClusterKey *key = stats_cluster_key_builder_build_single(self->kb);
   stats_cluster_key_builder_pop(self->kb);
 
   /* dynamic, as it depends on the incoming traffic how many there are */
   stats_lock();
-  stats_unregister_counter(&sender->lost_events);
-  stats_register_dynamic_counter(STATS_LEVEL0, key, SC_TYPE_SINGLE_VALUE, &sender->lost_events);
+  stats_unregister_counter(counter);
+  stats_register_dynamic_counter(STATS_LEVEL0, key, SC_TYPE_SINGLE_VALUE, counter);
   stats_unlock();
 
   stats_cluster_key_free(key);
+}
+
+static void
+_register_counters(LogProtoRelayDGramServer *self, RelaySender *sender)
+{
+  if (!self->kb)
+    return;
+
+  _register_counter(self, sender, METRIC(input_lost_events_total), &sender->lost_events);
+  _register_counter(self, sender, METRIC(input_last_received_timestamp_seconds), &sender->last_received);
+  sender->last_received_exported = 0;
 }
 
 static const gchar *
@@ -194,10 +211,11 @@ _clear_sender(RelaySender *sender)
     }
   g_sockaddr_unref(sender->addr);
 
-  if (sender->lost_events)
+  if (sender->lost_events || sender->last_received)
     {
       stats_lock();
       stats_unregister_counter(&sender->lost_events);
+      stats_unregister_counter(&sender->last_received);
       stats_unlock();
     }
   memset(sender, 0, sizeof(*sender));
@@ -250,7 +268,7 @@ _update_sender_address(LogProtoRelayDGramServer *self, RelaySender *sender, GSoc
                                                       g_sockaddr_get_port(addr));
 
   if (is_ip_changed && sender->stream)
-    _register_lost_events(self, sender);
+    _register_counters(self, sender);
 }
 
 /* There's no connection that LogReader could take the address of the relay
@@ -262,9 +280,6 @@ _set_relay_address(LogProtoRelayDGramServer *self, RelaySender *sender, LogTrans
 
   if (!datagram_aux->peer_addr)
     return;
-
-  if (G_UNLIKELY(!sender->addr || !_is_same_sockaddr(sender->addr, datagram_aux->peer_addr)))
-    _update_sender_address(self, sender, datagram_aux->peer_addr);
 
   log_transport_aux_data_add_nv_pair(aux, LM_V_PEER_IP, sender->ip, sender->ip_len);
   log_transport_aux_data_add_nv_pair(aux, LM_V_PEER_PORT, sender->port, sender->port_len);
@@ -280,16 +295,43 @@ _set_relay_address(LogProtoRelayDGramServer *self, RelaySender *sender, LogTrans
 static void
 _expire_missing_messages(LogProtoRelayDGramServer *self, time_t now)
 {
+  self->is_expiry_needed = FALSE;
   for (gint i = 0; i < SENDER_CACHE_SIZE; i++)
     {
       RelaySender *sender = &self->senders[i];
 
       if (!sender->stream)
         continue;
-      relay_datagram_stream_expire(sender->stream, now, &sender->loss);
+      if (relay_datagram_stream_expire(sender->stream, now, &sender->loss))
+        self->is_expiry_needed = TRUE;
       _process_loss(sender, now, FALSE);
+      if (sender->loss.count > 0)
+        self->is_expiry_needed = TRUE;
     }
   self->last_expiry = now;
+}
+
+/* the last messages of a relay may be followed by nothing for a long time */
+static LogProtoPrepareAction
+log_proto_relay_dgram_server_poll_prepare(LogProtoServer *s, GIOCondition *cond, gint *timeout)
+{
+  LogProtoRelayDGramServer *self = (LogProtoRelayDGramServer *) s;
+
+  if (self->is_expiry_needed)
+    *timeout = RELAY_DATAGRAM_MAX_DELAY;
+  return self->poll_prepare_without_expiry(s, cond, timeout);
+}
+
+static gboolean
+log_proto_relay_dgram_server_handle_timeout(LogProtoServer *s)
+{
+  LogProtoRelayDGramServer *self = (LogProtoRelayDGramServer *) s;
+
+  if (!self->is_expiry_needed)
+    return FALSE;
+
+  _expire_missing_messages(self, get_cached_realtime_sec());
+  return TRUE;
 }
 
 static void
@@ -321,6 +363,23 @@ _get_aux_usec(const LogTransportAuxData *aux)
   return (guint64) aux->timestamp.tv_sec * G_USEC_PER_SEC + aux->timestamp.tv_nsec / 1000;
 }
 
+static RelaySender *
+_update_sender(LogProtoRelayDGramServer *self, const RelaySequence *sequence, time_t now)
+{
+  RelaySender *sender = _get_sender(self, sequence, now);
+  GSockAddr *addr = self->super.buffer_aux.peer_addr;
+
+  if (addr && G_UNLIKELY(!sender->addr || !_is_same_sockaddr(sender->addr, addr)))
+    _update_sender_address(self, sender, addr);
+
+  if (sender->last_received_exported != now)
+    {
+      stats_counter_set(sender->last_received, now);
+      sender->last_received_exported = now;
+    }
+  return sender;
+}
+
 static gboolean
 log_proto_relay_dgram_server_fetch_from_buffer(LogProtoBufferedServer *s, const guchar *buffer_start,
                                                gsize buffer_bytes, const guchar **msg, gsize *msg_len)
@@ -335,35 +394,42 @@ log_proto_relay_dgram_server_fetch_from_buffer(LogProtoBufferedServer *s, const 
   state->pending_buffer_pos = state->pending_buffer_end;
   log_proto_buffered_server_put_state(s);
 
-  if (relay_header_parse(buffer_start, buffer_bytes, &self->address_cache, &self->message_aux, &sequence,
-                         &header_len, &message_len) != RHPR_SUCCESS ||
-      message_len < buffer_bytes - header_len)
+  /* success without a message: return to the main loop before the next one */
+  *msg = NULL;
+  *msg_len = 0;
+
+  RelayHeaderParseResult result = relay_header_parse(buffer_start, buffer_bytes, &self->address_cache,
+                                                     &self->message_aux, &sequence, &header_len, &message_len);
+  gboolean is_message = result == RHPR_SUCCESS && message_len >= buffer_bytes - header_len;
+  if (!is_message && (result != RHPR_HEARTBEAT || sequence.stream_id == 0))
     {
       _handle_invalid_datagram(self, buffer_start, buffer_bytes);
-
-      /* success without a message: return to the main loop before the next one */
-      *msg = NULL;
-      *msg_len = 0;
       return TRUE;
     }
+
+  time_t now = get_cached_realtime_sec();
+  guint64 usec = _get_aux_usec(&self->message_aux);
+  RelaySender *sender = _update_sender(self, &sequence, now);
+
+  if (!is_message)
+    relay_datagram_stream_receive_heartbeat(sender->stream, sequence.number, usec, &sender->loss);
+  else if (sender->stream)
+    {
+      const RelayUniqid uniqid = { .rcptid = self->message_aux.rcptid, .host_id = self->message_aux.host_id };
+      relay_datagram_stream_receive(sender->stream, sequence.number, &uniqid, usec, &sender->loss);
+    }
+  self->is_expiry_needed = TRUE;
+  if (G_UNLIKELY(now != self->last_expiry))
+    _expire_missing_messages(self, now);
+
+  if (!is_message)
+    return TRUE;
 
   *msg = buffer_start + header_len;
   /* it was truncated if longer than the buffer, just like with transport(udp) */
   *msg_len = MIN(message_len, buffer_bytes - header_len);
 
-  time_t now = get_cached_realtime_sec();
-  RelaySender *sender = _get_sender(self, &sequence, now);
-
   _set_relay_address(self, sender, &s->buffer_aux);
-  if (sender->stream)
-    {
-      const RelayUniqid uniqid = { .rcptid = self->message_aux.rcptid, .host_id = self->message_aux.host_id };
-      relay_datagram_stream_receive(sender->stream, sequence.number, &uniqid, _get_aux_usec(&self->message_aux),
-                                    &sender->loss);
-    }
-  if (G_UNLIKELY(now != self->last_expiry))
-    _expire_missing_messages(self, now);
-
   log_transport_aux_data_move(&s->buffer_aux, &self->message_aux);
   return TRUE;
 }
@@ -450,6 +516,9 @@ log_proto_relay_dgram_server_new(LogTransport *transport, const LogProtoServerOp
   log_proto_buffered_server_init(&self->super, transport, options);
   self->super.fetch_from_buffer = log_proto_relay_dgram_server_fetch_from_buffer;
   self->super.stream_based = FALSE;
+  self->poll_prepare_without_expiry = self->super.super.poll_prepare;
+  self->super.super.poll_prepare = log_proto_relay_dgram_server_poll_prepare;
+  self->super.super.handle_timeout = log_proto_relay_dgram_server_handle_timeout;
   self->super.super.validate_options = log_proto_relay_dgram_server_validate_options;
   self->super.super.free_fn = log_proto_relay_dgram_server_free;
 

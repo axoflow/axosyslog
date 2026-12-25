@@ -415,16 +415,18 @@ Test(relay_proto, messages_without_a_number_are_not_checked)
   _assert_lost_events(0);
 }
 
+typedef LogProtoClient *(*ClientConstructor)(LogTransport *transport, const LogProtoClientOptions *options);
+
 /* a new connection to 127.0.0.1:@port, that never sends anything there */
 static LogProtoClient *
-_connect_client(LogTransport **transport, const gchar *persist_name, gint port)
+_connect(ClientConstructor construct, LogTransport **transport, const gchar *persist_name, gint port)
 {
   static LogProtoClientOptionsStorage options;
   log_proto_client_options_defaults(&options.super);
   options.super.flush_lines = 100;
 
   *transport = log_transport_mock_records_new(NULL, 0);
-  LogProtoClient *proto = log_proto_relay_client_new(*transport, &options.super);
+  LogProtoClient *proto = construct(*transport, &options.super);
 
   struct sockaddr_in server = { .sin_family = AF_INET, .sin_port = htons(port) };
   inet_pton(AF_INET, "127.0.0.1", &server.sin_addr);
@@ -434,6 +436,12 @@ _connect_client(LogTransport **transport, const gchar *persist_name, gint port)
 
   cr_assert(log_proto_client_restart_with_state(proto, NULL, persist_name));
   return proto;
+}
+
+static LogProtoClient *
+_connect_client(LogTransport **transport, const gchar *persist_name, gint port)
+{
+  return _connect(log_proto_relay_client_new, transport, persist_name, port);
 }
 
 static void
@@ -528,6 +536,75 @@ Test(relay_proto, messages_not_written_completely_keep_their_number)
   _post_messages(proto, 2);
   cr_assert_eq(log_proto_client_flush(proto), LPS_SUCCESS);
   _assert_sent(transport, 3, 4);
+  log_proto_client_free(proto);
+}
+
+static gint
+_get_timeout(LogProtoClient *proto)
+{
+  GIOCondition cond, idle_cond;
+  gint timeout = -1;
+
+  cr_assert_not(log_proto_client_poll_prepare(proto, &cond, &idle_cond, &timeout));
+  return timeout;
+}
+
+static void
+_assert_heartbeat(LogTransport *transport, guint64 stream_id, guint64 next_number)
+{
+  guchar sent[4096];
+  gssize sent_len = log_transport_mock_read_from_write_buffer((LogTransportMock *) transport, (gchar *) sent,
+                                                              sizeof(sent));
+  RelayAddressCache address_cache = {0};
+  RelaySequence received;
+  gsize header_len;
+  guint32 message_len;
+
+  cr_assert_eq(relay_header_parse(sent, sent_len, &address_cache, &aux, &received, &header_len, &message_len),
+               RHPR_HEARTBEAT);
+  cr_assert_eq(header_len, sent_len);
+  cr_assert_eq(received.number, next_number);
+  if (stream_id)
+    cr_assert_eq(received.stream_id, stream_id);
+}
+
+Test(relay_proto, datagram_client_sends_heartbeats)
+{
+  LogTransport *transport;
+  LogProtoClient *proto = _connect(log_proto_relay_dgram_client_new, &transport, "d_node", 5514);
+
+  /* not even a message is needed for that */
+  cr_assert(_get_timeout(proto) > 0);
+  cr_assert(log_proto_client_handle_timeout(proto));
+  _assert_heartbeat(transport, 0, 1);
+
+  _post_messages(proto, 3);
+  cr_assert_eq(log_proto_client_flush(proto), LPS_SUCCESS);
+  guint64 stream_id = _assert_sent(transport, 1, 3);
+  for (gint i = 0; i < 2; i++)
+    {
+      cr_assert(log_proto_client_handle_timeout(proto));
+      _assert_heartbeat(transport, stream_id, 4);
+    }
+
+  /* these don't have a number of their own */
+  _post_messages(proto, 1);
+  cr_assert_eq(log_proto_client_flush(proto), LPS_SUCCESS);
+  cr_assert_eq(_assert_sent(transport, 4, 4), stream_id);
+
+  /* the connection is kept even if it does not work */
+  log_transport_mock_inject_write_error((LogTransportMock *) transport, ECONNREFUSED);
+  cr_assert(log_proto_client_handle_timeout(proto));
+  log_proto_client_free(proto);
+}
+
+Test(relay_proto, no_heartbeat_without_datagrams)
+{
+  LogTransport *transport;
+  LogProtoClient *proto = _connect_client(&transport, "d_node", 5514);
+
+  cr_assert(_get_timeout(proto) <= 0);
+  cr_assert_not(log_proto_client_handle_timeout(proto));
   log_proto_client_free(proto);
 }
 
