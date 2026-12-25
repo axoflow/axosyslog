@@ -20,7 +20,6 @@
  * COPYING for details.
  */
 #include "transport-aux-data.h"
-#include "logmsg/logmsg.h"
 #include "messages.h"
 
 #include <sys/uio.h>
@@ -33,8 +32,7 @@ typedef struct _LogTransportAuxDataNVPair
 } LogTransportAuxDataNVPair;
 
 void
-log_transport_aux_data_add_nv_pair_by_handle(LogTransportAuxData *self, NVHandle handle,
-                                             const gchar *value, gssize value_len)
+log_transport_aux_data_add_nv_pair(LogTransportAuxData *self, NVHandle handle, const gchar *value, gssize value_len)
 {
   if (!self)
     return;
@@ -62,15 +60,6 @@ log_transport_aux_data_add_nv_pair_by_handle(LogTransportAuxData *self, NVHandle
           warned = TRUE;
         }
     }
-}
-
-void
-log_transport_aux_data_add_nv_pair(LogTransportAuxData *self, const gchar *name, const gchar *value)
-{
-  if (!self)
-    return;
-
-  log_transport_aux_data_add_nv_pair_by_handle(self, log_msg_get_value_handle(name), value, -1);
 }
 
 void

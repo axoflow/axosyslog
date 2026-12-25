@@ -218,9 +218,9 @@ log_transport_tls_aux_data_add_peer_info(LogTransportTLS *self, LogTransportAuxD
   if (!self->tls_session->peer_info.found)
     return FALSE;
 
-  log_transport_aux_data_add_nv_pair_by_handle(aux, self->handles.x509_cn, self->tls_session->peer_info.cn, -1);
-  log_transport_aux_data_add_nv_pair_by_handle(aux, self->handles.x509_o, self->tls_session->peer_info.o, -1);
-  log_transport_aux_data_add_nv_pair_by_handle(aux, self->handles.x509_ou, self->tls_session->peer_info.ou, -1);
+  log_transport_aux_data_add_nv_pair(aux, self->handles.x509_cn, self->tls_session->peer_info.cn, -1);
+  log_transport_aux_data_add_nv_pair(aux, self->handles.x509_o, self->tls_session->peer_info.o, -1);
+  log_transport_aux_data_add_nv_pair(aux, self->handles.x509_ou, self->tls_session->peer_info.ou, -1);
   return TRUE;
 }
 
@@ -316,8 +316,7 @@ log_transport_tls_read_method(LogTransport *s, gpointer buf, gsize buflen, LogTr
       log_transport_tls_aux_data_add_peer_info(self, aux);
 
       if (self->tls_session->peer_info.fingerprint[0])
-        log_transport_aux_data_add_nv_pair_by_handle(aux, self->handles.x509_fp,
-                                                     self->tls_session->peer_info.fingerprint, -1);
+        log_transport_aux_data_add_nv_pair(aux, self->handles.x509_fp, self->tls_session->peer_info.fingerprint, -1);
 
       /* NOTE: we only support TLS on top of TCP for now.  We could reuse the
        * proto auto detection code from transport-socket to make this more

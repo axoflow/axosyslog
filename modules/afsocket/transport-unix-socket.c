@@ -61,7 +61,7 @@ _add_nv_pair_int(LogTransportAuxData *aux, NVHandle handle, gint value)
 
   g_string_truncate(buf, 0);
   format_uint32_padded(buf, -1, 0, 10, value);
-  log_transport_aux_data_add_nv_pair_by_handle(aux, handle, buf->str, buf->len);
+  log_transport_aux_data_add_nv_pair(aux, handle, buf->str, buf->len);
   scratch_buffers_reclaim_marked(marker);
 }
 
@@ -130,7 +130,7 @@ _add_nv_pair_proc_read_unless_unset(LogTransportAuxData *aux, NVHandle handle, p
   _format_proc_file_name(filename, sizeof(filename), pid, proc_file);
   content_len = _read_text_file_content_without_trailing_newline(filename, content, sizeof(content));
   if (content_len > 0 && (!unset_value || strcmp(content, unset_value) != 0))
-    log_transport_aux_data_add_nv_pair_by_handle(aux, handle, content, content_len);
+    log_transport_aux_data_add_nv_pair(aux, handle, content, content_len);
 }
 
 static void G_GNUC_UNUSED
@@ -150,7 +150,7 @@ _add_nv_pair_proc_read_argv(LogTransportAuxData *aux, NVHandle handle, pid_t pid
         content[i] = ' ';
     }
   if (content_len > 0)
-    log_transport_aux_data_add_nv_pair_by_handle(aux, handle, content, content_len);
+    log_transport_aux_data_add_nv_pair(aux, handle, content, content_len);
 }
 
 static void G_GNUC_UNUSED
@@ -167,7 +167,7 @@ _add_nv_pair_proc_readlink(LogTransportAuxData *aux, NVHandle handle, pid_t pid,
       if (content_len == sizeof(content))
         content_len--;
       content[content_len] = 0;
-      log_transport_aux_data_add_nv_pair_by_handle(aux, handle, content, content_len);
+      log_transport_aux_data_add_nv_pair(aux, handle, content, content_len);
     }
 }
 

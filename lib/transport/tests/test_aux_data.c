@@ -52,7 +52,7 @@ construct_aux_with_some_data(void)
   /* set peer_addr twice to validate that peer_addr is correctly reference counted */
   log_transport_aux_data_set_peer_addr_ref(self, g_sockaddr_inet_new("1.2.3.4", 5555));
   log_transport_aux_data_set_peer_addr_ref(self, g_sockaddr_inet_new("1.2.3.4", 5555));
-  log_transport_aux_data_add_nv_pair(self, "foo", "bar");
+  log_transport_aux_data_add_nv_pair(self, log_msg_get_value_handle("foo"), "bar", -1);
   return self;
 }
 
@@ -91,7 +91,7 @@ assert_concatenated_nvpairs(LogTransportAuxData *self, const gchar *expected)
 
 Test(aux_data, test_aux_data_added_nvpairs_are_returned_by_foreach_in_order)
 {
-  log_transport_aux_data_add_nv_pair(aux, "super", "lativus");
+  log_transport_aux_data_add_nv_pair(aux, log_msg_get_value_handle("super"), "lativus", -1);
   assert_concatenated_nvpairs(aux, "foo=bar\nsuper=lativus\n");
 }
 
@@ -110,9 +110,9 @@ Test(aux_data, test_aux_data_copy_creates_an_identical_copy)
   log_transport_aux_data_destroy(&aux_copy);
 }
 
-Test(aux_data, test_aux_data_added_by_handle_does_not_have_to_be_nul_terminated)
+Test(aux_data, test_aux_data_added_value_does_not_have_to_be_nul_terminated)
 {
-  log_transport_aux_data_add_nv_pair_by_handle(aux, log_msg_get_value_handle("super"), "lativus", 3);
+  log_transport_aux_data_add_nv_pair(aux, log_msg_get_value_handle("super"), "lativus", 3);
   assert_concatenated_nvpairs(aux, "foo=bar\nsuper=lat\n");
 }
 
@@ -122,12 +122,12 @@ Test(aux_data, test_aux_data_can_be_extended_after_copy_and_move)
   LogTransportAuxData aux_moved = {0};
 
   log_transport_aux_data_copy(&aux_copy, aux);
-  log_transport_aux_data_add_nv_pair(&aux_copy, "super", "lativus");
+  log_transport_aux_data_add_nv_pair(&aux_copy, log_msg_get_value_handle("super"), "lativus", -1);
   assert_concatenated_nvpairs(&aux_copy, "foo=bar\nsuper=lativus\n");
 
   log_transport_aux_data_move(&aux_moved, &aux_copy);
   assert_concatenated_nvpairs(&aux_copy, "");
-  log_transport_aux_data_add_nv_pair(&aux_moved, "third", "value");
+  log_transport_aux_data_add_nv_pair(&aux_moved, log_msg_get_value_handle("third"), "value", -1);
   assert_concatenated_nvpairs(&aux_moved, "foo=bar\nsuper=lativus\nthird=value\n");
 
   log_transport_aux_data_destroy(&aux_copy);
@@ -140,7 +140,7 @@ Test(aux_data, test_aux_data_copy_separates_the_copies)
   gchar *orig, *copy;
 
   log_transport_aux_data_copy(&aux_copy, aux);
-  log_transport_aux_data_add_nv_pair(aux, "super", "lativus");
+  log_transport_aux_data_add_nv_pair(aux, log_msg_get_value_handle("super"), "lativus", -1);
 
   orig = _concat_nvpairs(aux);
   copy = _concat_nvpairs(&aux_copy);
@@ -153,7 +153,7 @@ Test(aux_data, test_aux_data_copy_separates_the_copies)
 
 Test(aux_data, test_add_nv_pair_to_a_NULL_aux_data_will_do_nothing)
 {
-  log_transport_aux_data_add_nv_pair(NULL, "foo", "bar");
+  log_transport_aux_data_add_nv_pair(NULL, log_msg_get_value_handle("foo"), "bar", -1);
   assert_concatenated_nvpairs(NULL, "");
 }
 

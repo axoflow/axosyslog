@@ -1016,15 +1016,15 @@ _fill_aux(LogProtoSplunkS2SServer *self, SplunkS2SServerMessage *message, LogTra
     }
 
   if (message->index)
-    log_transport_aux_data_add_nv_pair_by_handle(aux, self->handles.index, message->index, -1);
+    log_transport_aux_data_add_nv_pair(aux, self->handles.index, message->index, -1);
   if (message->source)
-    log_transport_aux_data_add_nv_pair_by_handle(aux, self->handles.source, message->source, -1);
+    log_transport_aux_data_add_nv_pair(aux, self->handles.source, message->source, -1);
   if (message->sourcetype)
-    log_transport_aux_data_add_nv_pair_by_handle(aux, self->handles.sourcetype, message->sourcetype, -1);
+    log_transport_aux_data_add_nv_pair(aux, self->handles.sourcetype, message->sourcetype, -1);
   if (message->host)
     {
-      log_transport_aux_data_add_nv_pair_by_handle(aux, self->handles.host, message->host, -1);
-      log_transport_aux_data_add_nv_pair_by_handle(aux, LM_V_HOST, message->host, -1);
+      log_transport_aux_data_add_nv_pair(aux, self->handles.host, message->host, -1);
+      log_transport_aux_data_add_nv_pair(aux, LM_V_HOST, message->host, -1);
     }
 }
 

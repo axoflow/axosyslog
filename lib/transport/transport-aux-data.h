@@ -135,9 +135,8 @@ log_transport_aux_data_set_timestamp(LogTransportAuxData *self, const struct tim
 typedef void (*LogTransportAuxDataForeachFunc)(NVHandle handle, const gchar *value, gsize value_len,
                                                gpointer user_data);
 
-void log_transport_aux_data_add_nv_pair(LogTransportAuxData *self, const gchar *name, const gchar *value);
-void log_transport_aux_data_add_nv_pair_by_handle(LogTransportAuxData *self, NVHandle handle,
-                                                  const gchar *value, gssize value_len);
+void log_transport_aux_data_add_nv_pair(LogTransportAuxData *self, NVHandle handle,
+                                        const gchar *value, gssize value_len);
 void log_transport_aux_data_foreach(LogTransportAuxData *self, LogTransportAuxDataForeachFunc func,
                                     gpointer user_data);
 
