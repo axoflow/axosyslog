@@ -57,6 +57,17 @@ _push_to_memory_queue_tail(GQueue *queue, gint64 position, LogMessage *msg, cons
 }
 
 static inline void
+_push_to_memory_queue_head(GQueue *queue, gint64 position, LogMessage *msg, const LogPathOptions *path_options)
+{
+  gint64 *allocated_position = g_malloc(sizeof(gint64));
+  *allocated_position = position;
+
+  g_queue_push_head(queue, LOG_PATH_OPTIONS_TO_POINTER(path_options));
+  g_queue_push_head(queue, msg);
+  g_queue_push_head(queue, allocated_position);
+}
+
+static inline void
 _pop_from_memory_queue_head(GQueue *queue, gint64 *position, LogMessage **msg, LogPathOptions *path_options)
 {
   gint64 *allocated_position = g_queue_pop_head(queue);
@@ -286,6 +297,17 @@ _peek_head(LogQueue *s)
     }
 
   msg = log_queue_disk_peek_message(&self->super);
+  if (msg)
+    {
+      /*
+       * Keep the message in memory, so that _pop_head() doesn't have to read it again.
+       * It was acked when it was written to the disk.
+       */
+      LogPathOptions path_options = LOG_PATH_OPTIONS_INIT_NOACK;
+      _push_to_memory_queue_head(self->front_cache, qdisk_get_next_head_position(self->super.qdisk),
+                                 log_msg_ref(msg), &path_options);
+      log_queue_memory_usage_add(s, log_msg_get_size(msg));
+    }
 
 exit:
   g_mutex_unlock(&s->lock);
