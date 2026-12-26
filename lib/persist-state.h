@@ -71,6 +71,7 @@ struct _PersistState
   gint mapped_counter;
   GMutex mapped_lock;
   GCond mapped_release_cond;
+  gboolean waiting_for_release;
   guint32 current_size;
   guint32 current_ofs;
   gpointer current_map;
