@@ -151,3 +151,17 @@ def test_first_failure_is_kept(syslog_ng, config, failing_statement):
     errors = _get_errors_of_failing_block(syslog_ng, config, failing_statement)
     assert errors[0] == 'No such variable: "nonexisting"'
     assert all(errors)
+
+
+@pytest.mark.parametrize(
+    "suppressed_error", [
+        "nonexisting.foo =?? null;",
+        'c = format_csv({"a": "1"}, columns=["a", null]);',
+    ], ids=[
+        "setattr_null",
+        "format_csv_invalid_column",
+    ],
+)
+def test_suppressed_errors_are_not_in_failure_info(syslog_ng, config, suppressed_error):
+    errors = _get_errors_of_failing_block(syslog_ng, config, suppressed_error + " false;")
+    assert errors == ["bailing out due to a falsy expr: false"]
