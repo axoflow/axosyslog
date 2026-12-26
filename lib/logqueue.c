@@ -143,6 +143,47 @@ log_queue_set_parallel_push(LogQueue *self, LogQueuePushNotifyFunc parallel_push
   g_mutex_unlock(&self->lock);
 }
 
+/* The receive timestamp can't be used for the delay: it may have been set by
+ * another host, and the message may have been waiting for a long time before
+ * it got here.  The processed timestamp is stored in the disk buffer as well. */
+LogMessage *
+log_queue_set_time_of_queueing(LogMessage *msg, const LogPathOptions *path_options)
+{
+  log_msg_make_writable(&msg, path_options);
+  unix_time_set_now(&msg->timestamps[LM_TS_PROCESSED]);
+  return msg;
+}
+
+/* The number of milliseconds until the first message can be sent.  The rest
+ * were queued later, so there's no need to check them.
+ *
+ * NOTE: can only be called from the output thread */
+gint64
+log_queue_get_remaining_delay(LogQueue *self)
+{
+  LogMessage *msg = log_queue_peek_head(self);
+  if (!msg)
+    return 0;
+
+  /* not set if the message was queued before enabling the delay */
+  const UnixTime *queued = &msg->timestamps[LM_TS_PROCESSED];
+  if (!unix_time_is_set(queued))
+    queued = &msg->timestamps[LM_TS_RECVD];
+
+  UnixTime now;
+  unix_time_set_now(&now);
+  gint64 elapsed = unix_time_diff_in_msec(&now, queued);
+  log_msg_unref(msg);
+
+  /* The clock was set back, so there's no way to tell how long the message has
+   * been waiting for.  Don't hold it back until the clock gets there again.
+   * The threads cache the time, so a small difference is normal. */
+  if (elapsed < -1000)
+    return 0;
+
+  return MAX(self->delay - elapsed, 0);
+}
+
 /*
  *
  * @batch_items: the number of items processed in a batch (e.g. the number of items the consumer is preferred to process at a single invocation)
@@ -179,6 +220,18 @@ log_queue_check_items(LogQueue *self, gint *timeout, LogQueuePushNotifyFunc para
   self->parallel_push_data = NULL;
 
   g_mutex_unlock(&self->lock);
+
+  if (self->delay > 0)
+    {
+      gint64 remaining_delay = log_queue_get_remaining_delay(self);
+
+      if (remaining_delay > 0)
+        {
+          if (timeout)
+            *timeout = MIN(remaining_delay, G_MAXINT);
+          return FALSE;
+        }
+    }
 
   /* recalculate buckets, throttle is only running in the output thread, no need to lock it. */
 

@@ -71,6 +71,9 @@ struct _LogQueue
   gint throttle_buckets;
   struct timespec last_throttle_check;
 
+  /* messages are held back in the queue for this long, in milliseconds */
+  gint64 delay;
+
   gchar *persist_name;
 
   LogQueueMetrics metrics;
@@ -131,10 +134,15 @@ log_queue_update_processing_latency(LogQueue *self, LogMessage *msg)
   stats_aggregator_add_data_point(self->metrics.shared.processing_latency, processing_latency);
 }
 
+LogMessage *log_queue_set_time_of_queueing(LogMessage *msg, const LogPathOptions *path_options);
+gint64 log_queue_get_remaining_delay(LogQueue *self);
+
 static inline void
 log_queue_push_tail(LogQueue *self, LogMessage *msg, const LogPathOptions *path_options)
 {
   log_queue_update_processing_latency(self, msg);
+  if (G_UNLIKELY(self->delay > 0))
+    msg = log_queue_set_time_of_queueing(msg, path_options);
   self->push_tail(self, msg, path_options);
   stats_counter_inc(self->metrics.owned.processed_messages);
 }
@@ -145,6 +153,9 @@ log_queue_pop_head(LogQueue *self, LogPathOptions *path_options)
   LogMessage *msg = NULL;
 
   if (self->throttle && self->throttle_buckets == 0)
+    return NULL;
+
+  if (G_UNLIKELY(self->delay > 0) && log_queue_get_remaining_delay(self) > 0)
     return NULL;
 
   msg = self->pop_head(self, path_options);
@@ -161,9 +172,13 @@ log_queue_peek_head(LogQueue *self)
   return self->peek_head(self);
 }
 
+/* the delay still applies: the rest can be sent after the reload or restart */
 static inline LogMessage *
 log_queue_pop_head_ignore_throttle(LogQueue *self, LogPathOptions *path_options)
 {
+  if (G_UNLIKELY(self->delay > 0) && log_queue_get_remaining_delay(self) > 0)
+    return NULL;
+
   return self->pop_head(self, path_options);
 }
 
@@ -222,6 +237,12 @@ log_queue_set_throttle(LogQueue *self, gint throttle)
 {
   self->throttle = throttle;
   self->throttle_buckets = throttle;
+}
+
+static inline void
+log_queue_set_delay(LogQueue *self, gint64 delay)
+{
+  self->delay = delay;
 }
 
 static inline gboolean

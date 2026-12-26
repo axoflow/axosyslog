@@ -25,6 +25,7 @@
 #include <criterion/new/assert.h>
 #include "libtest/msg_parse_lib.h"
 #include "libtest/queue_utils_lib.h"
+#include "libtest/fake-time.h"
 
 #include "logqueue.h"
 #include "logqueue-fifo.h"
@@ -496,4 +497,173 @@ Test(logqueue, log_queue_fifo_multiple_queues)
 
   stats_cluster_key_builder_free(queue_sck_builder);
   stats_cluster_key_builder_free(driver_sck_builder);
+}
+
+#define START_TIME 1700000000
+#define DELAY_MSEC 5000
+
+static LogQueue *
+_create_delayed_queue(void)
+{
+  LogQueue *q = log_queue_fifo_new(OVERFLOW_SIZE, NULL, STATS_LEVEL0, NULL, NULL);
+  log_queue_set_delay(q, DELAY_MSEC);
+  fake_time(START_TIME);
+  return q;
+}
+
+static void
+_assert_delayed(LogQueue *q, gint expected_timeout)
+{
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT;
+  gint timeout = 0;
+
+  cr_assert_not(log_queue_check_items(q, &timeout, NULL, NULL, NULL));
+  cr_assert(eq(int, timeout, expected_timeout));
+  cr_assert(zero(ptr, log_queue_pop_head(q, &path_options)));
+  cr_assert(zero(ptr, log_queue_pop_head_ignore_throttle(q, &path_options)));
+}
+
+static void
+_assert_available(LogQueue *q, guint64 expected_rcptid)
+{
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT;
+  gint timeout = 0;
+
+  cr_assert(log_queue_check_items(q, &timeout, NULL, NULL, NULL));
+  cr_assert(eq(int, timeout, 0));
+  LogMessage *msg = log_queue_pop_head(q, &path_options);
+  cr_assert(not(zero(ptr, msg)));
+  cr_assert(eq(u64, msg->rcptid, expected_rcptid));
+  log_msg_unref(msg);
+}
+
+static void
+_push_message(LogQueue *q, guint64 rcptid)
+{
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT_NOACK;
+  LogMessage *msg = log_msg_new_empty();
+
+  msg->rcptid = rcptid;
+  log_queue_push_tail(q, msg, &path_options);
+}
+
+Test(logqueue, delayed_messages_are_available_later)
+{
+  LogQueue *q = _create_delayed_queue();
+
+  _push_message(q, 1);
+  _assert_delayed(q, 5000);
+  fake_time_add(2);
+  _push_message(q, 2);
+  _assert_delayed(q, 3000);
+
+  fake_time_add(3);
+  _assert_available(q, 1);
+  _assert_delayed(q, 2000);
+
+  /* the ones that were already sent don't have to wait again */
+  log_queue_rewind_backlog(q, 1);
+  _assert_available(q, 1);
+  _assert_delayed(q, 2000);
+
+  fake_time_add(2);
+  _assert_available(q, 2);
+
+  log_queue_ack_backlog(q, 2);
+  log_queue_unref(q);
+}
+
+Test(logqueue, delay_does_not_depend_on_the_receive_timestamp)
+{
+  LogQueue *q = _create_delayed_queue();
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT_NOACK;
+
+  for (gint difference = -3600; difference <= 3600; difference += 7200)
+    {
+      LogMessage *msg = log_msg_new_empty();
+      msg->timestamps[LM_TS_RECVD].ut_sec += difference;
+      log_queue_push_tail(q, msg, &path_options);
+
+      _assert_delayed(q, 5000);
+      fake_time_add(5);
+      _assert_available(q, 0);
+    }
+
+  log_queue_ack_backlog(q, 2);
+  log_queue_unref(q);
+}
+
+Test(logqueue, delayed_queue_does_not_change_the_message_of_others)
+{
+  LogQueue *q = _create_delayed_queue();
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT;
+  LogMessage *msg = log_msg_new_empty();
+
+  acked_messages = 0;
+  msg->ack_func = test_ack;
+  log_msg_write_protect(msg);
+  log_msg_add_ack(msg, &path_options);
+  log_queue_push_tail(q, log_msg_ref(msg), &path_options);
+  cr_assert_not(unix_time_is_set(&msg->timestamps[LM_TS_PROCESSED]));
+
+  fake_time_add(5);
+  _assert_available(q, 0);
+  cr_assert(eq(int, acked_messages, 0));
+  log_queue_ack_backlog(q, 1);
+  cr_assert(eq(int, acked_messages, 1));
+
+  log_msg_unref(msg);
+  log_queue_unref(q);
+}
+
+Test(logqueue, delayed_messages_are_not_stuck_if_the_clock_is_set_back)
+{
+  LogQueue *q = _create_delayed_queue();
+
+  _push_message(q, 1);
+  fake_time_add(-3600);
+  _assert_available(q, 1);
+
+  _push_message(q, 2);
+  _assert_delayed(q, 5000);
+
+  /* it's not worth sending it early because of this */
+  fake_time_add(-1);
+  _assert_delayed(q, 6000);
+
+  log_queue_ack_backlog(q, 1);
+  log_queue_unref(q);
+}
+
+Test(logqueue, delay_can_be_changed_while_there_are_messages_in_the_queue)
+{
+  LogQueue *q = _create_delayed_queue();
+
+  log_queue_set_delay(q, 0);
+  _push_message(q, 1);
+  log_queue_set_delay(q, DELAY_MSEC);
+  _assert_delayed(q, 5000);
+  log_queue_set_delay(q, 0);
+  _assert_available(q, 1);
+
+  log_queue_ack_backlog(q, 1);
+  log_queue_unref(q);
+}
+
+Test(logqueue, delay_works_along_with_throttle)
+{
+  LogQueue *q = _create_delayed_queue();
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT;
+
+  log_queue_set_throttle(q, 1);
+  _push_message(q, 1);
+  _push_message(q, 2);
+  _assert_delayed(q, 5000);
+
+  fake_time_add(5);
+  _assert_available(q, 1);
+  cr_assert(zero(ptr, log_queue_pop_head(q, &path_options)));
+
+  log_queue_ack_backlog(q, 1);
+  log_queue_unref(q);
 }
