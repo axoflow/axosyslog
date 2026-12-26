@@ -42,7 +42,8 @@ typedef struct _FilterXMetricsLabel
   struct
   {
     FilterXExpr *expr;
-    gchar *str;
+    /* the formatted value of a literal, may contain NUL bytes */
+    GString *str;
   } value;
 } FilterXMetricsLabel;
 
@@ -60,15 +61,16 @@ _is_value_empty(FilterXObject *value)
   return FALSE;
 }
 
-static gchar *
+/* the result may contain NUL bytes */
+static const GString *
 _format_str_obj(FilterXObject *obj)
 {
   GString *str = scratch_buffers_alloc();
-  return filterx_object_str(obj, str) ? str->str : NULL;
+  return filterx_object_str(obj, str) ? str : NULL;
 }
 
 static gboolean
-_format_value(FilterXObject *obj, gchar **formatted_value)
+_format_value(FilterXObject *obj, const GString **formatted_value)
 {
   if (_is_value_empty(obj))
     {
@@ -81,7 +83,7 @@ _format_value(FilterXObject *obj, gchar **formatted_value)
 }
 
 static gboolean
-_format_value_expr(FilterXExpr *expr, gchar **formatted_value)
+_format_value_expr(FilterXExpr *expr, const GString **formatted_value)
 {
   gboolean success = TRUE;
 
@@ -104,7 +106,7 @@ exit:
 static gboolean
 _label_format(FilterXMetricsLabel *self, DynMetricsStore *store)
 {
-  gchar *value = NULL;
+  const GString *value = NULL;
 
   if (self->value.str)
     {
@@ -122,10 +124,7 @@ _label_format(FilterXMetricsLabel *self, DynMetricsStore *store)
     }
 
   StatsClusterLabel *sc_label = dyn_metrics_store_cache_label(store);
-  sc_label->name = self->name;
-  sc_label->name_len = strlen(self->name);
-  sc_label->value = value;
-  sc_label->value_len = strlen(value);
+  *sc_label = stats_cluster_label_len(self->name, strlen(self->name), value->str, value->len);
 
   return TRUE;
 }
@@ -156,13 +155,14 @@ _label_optimize(FilterXMetricsLabel *self, gboolean *is_empty)
   ScratchBuffersMarker marker;
   scratch_buffers_mark(&marker);
 
-  gchar *formatted_value = NULL;
+  const GString *formatted_value = NULL;
 
   FilterXObject *value = filterx_literal_get_value(self->value.expr);
   g_assert(_format_value(value, &formatted_value));
   filterx_object_unref(value);
 
-  self->value.str = g_strdup(formatted_value);
+  if (formatted_value)
+    self->value.str = g_string_new_len(formatted_value->str, formatted_value->len);
   scratch_buffers_reclaim_marked(marker);
 
   filterx_expr_unref(self->value.expr);
@@ -188,7 +188,8 @@ _label_free(FilterXMetricsLabel *self)
 {
   g_free(self->name);
   filterx_expr_unref(self->value.expr);
-  g_free(self->value.str);
+  if (self->value.str)
+    g_string_free(self->value.str, TRUE);
 
   g_free(self);
 }
@@ -266,7 +267,7 @@ _format_dict_elem_to_store(FilterXObject *key, FilterXObject *value, gpointer us
 {
   DynMetricsStore *store = (DynMetricsStore *) user_data;
 
-  const gchar *name_str = _format_str_obj(key);
+  const GString *name_str = _format_str_obj(key);
   if (!name_str)
     {
       filterx_eval_push_error_info_printf("Failed to format label name",
@@ -281,7 +282,7 @@ _format_dict_elem_to_store(FilterXObject *key, FilterXObject *value, gpointer us
       return TRUE;
     }
 
-  const gchar *value_str = _format_str_obj(value);
+  const GString *value_str = _format_str_obj(value);
   if (!value_str)
     {
       filterx_eval_push_error_static_info("Failed to format label value",
@@ -290,10 +291,7 @@ _format_dict_elem_to_store(FilterXObject *key, FilterXObject *value, gpointer us
     }
 
   StatsClusterLabel *label = dyn_metrics_store_cache_label(store);
-  label->name = name_str;
-  label->name_len = strlen(name_str);
-  label->value = value_str;
-  label->value_len = strlen(value_str);
+  *label = stats_cluster_label_len(name_str->str, name_str->len, value_str->str, value_str->len);
 
   return TRUE;
 }
