@@ -440,4 +440,22 @@ Test(stats_cluster, test_counter_clear_keeps_the_type)
   stats_cluster_free(sc);
 }
 
+Test(stats_cluster, test_cloned_key_keeps_the_nul_bytes_of_labels)
+{
+  StatsClusterLabel labels[] = { stats_cluster_label_len("label", 5, "foo\0one", 7) };
+  StatsClusterLabel other_labels[] = { stats_cluster_label_len("label", 5, "foo\0two", 7) };
+  StatsClusterKey key, other_key, cloned;
+
+  stats_cluster_single_key_set(&key, "name", labels, G_N_ELEMENTS(labels));
+  stats_cluster_single_key_set(&other_key, "name", other_labels, G_N_ELEMENTS(other_labels));
+  stats_cluster_key_clone(&cloned, &key);
+
+  cr_assert(eq(u32, cloned.labels[0].value_len, 7));
+  cr_assert(stats_cluster_key_equal(&key, &cloned));
+  cr_assert(eq(uint, stats_cluster_key_hash(&key), stats_cluster_key_hash(&cloned)));
+  cr_assert(not(stats_cluster_key_equal(&other_key, &cloned)));
+
+  stats_cluster_key_cloned_free(&cloned);
+}
+
 TestSuite(stats_cluster, .init=setup, .fini = app_shutdown);

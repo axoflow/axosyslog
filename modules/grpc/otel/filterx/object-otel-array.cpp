@@ -237,7 +237,9 @@ _iter(FilterXObject *s, FilterXObjectIterFunc func, gpointer user_data)
 {
   FilterXOtelArray *self = (FilterXOtelArray *) s;
 
-  for (guint64 i = 0; i < self->cpp->len(); i++)
+  /* func() may append to this very array, as in "array += array" */
+  guint64 len = self->cpp->len();
+  for (guint64 i = 0; i < len; i++)
     {
       FilterXObject *value = self->cpp->get_subscript(i);
 

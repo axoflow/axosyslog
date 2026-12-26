@@ -30,17 +30,16 @@ struct _LabelTemplate
 };
 
 static const gchar *
-_format_value(LabelTemplate *self, const LogTemplateOptions *template_options, LogMessage *msg, GString *buffer)
+_format_value(LabelTemplate *self, const LogTemplateOptions *template_options, LogMessage *msg, GString *buffer,
+              gssize *len)
 {
   if (log_template_is_trivial(self->value_template))
-    {
-      gssize len;
-      return log_template_get_trivial_value(self->value_template, msg, &len);
-    }
+    return log_template_get_trivial_value(self->value_template, msg, len);
 
   LogTemplateEvalOptions template_eval_options = { template_options, LTZ_SEND, 0, NULL, LM_VT_STRING };
   log_template_format(self->value_template, msg, &template_eval_options, buffer);
 
+  *len = buffer->len;
   return buffer->str;
 }
 
@@ -48,10 +47,10 @@ void
 label_template_format(LabelTemplate *self, const LogTemplateOptions *template_options, LogMessage *msg,
                       GString *value_buffer, StatsClusterLabel *label)
 {
-  label->name = self->name;
-  label->name_len = self->name_len;
-  label->value = _format_value(self, template_options, msg, value_buffer);
-  label->value_len = (label->value == value_buffer->str) ? value_buffer->len : strlen(label->value);
+  gssize value_len;
+  const gchar *value = _format_value(self, template_options, msg, value_buffer, &value_len);
+
+  *label = stats_cluster_label_len(self->name, self->name_len, value, value_len);
 }
 
 gint

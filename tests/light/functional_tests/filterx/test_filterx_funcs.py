@@ -638,6 +638,23 @@ def test_dedup_metrics_labels_keeps_distinct_labels(config, syslog_ng):
     }
 
 
+def test_update_metric_with_temporary_metrics_labels(config, syslog_ng):
+    (file_final,) = create_config(
+        config, r"""
+            d = {"foo": "foovalue", "bar": "barvalue"};
+            update_metric("test_temporary_labels", labels=metrics_labels(d));
+    """,
+    )
+    syslog_ng.start(config)
+
+    assert file_final.get_stats()["processed"] == 1
+
+    metric_filters = [MetricFilter("syslogng_test_temporary_labels", {"foo": "foovalue"})]
+    samples = config.prometheus_stats_handler.get_samples(metric_filters)
+    assert len(samples) == 1
+    assert samples[0].labels == {"bar": "barvalue", "foo": "foovalue"}
+
+
 def test_metrics_labels_empty_value_and_null_value(config, syslog_ng):
     (file_final,) = create_config(
         config, r"""
@@ -660,6 +677,62 @@ def test_metrics_labels_empty_value_and_null_value(config, syslog_ng):
     samples = config.prometheus_stats_handler.get_samples(metric_filters)
     assert len(samples) == 1
     assert samples[0].labels == {"foo": "bar"}
+
+
+def test_update_metric_labels_keep_nul_bytes(config, syslog_ng):
+    (file_final,) = create_config(
+        config, r"""
+            # foo\0one, foo\0two
+            one = string(hex_decode("666f6f006f6e65"));
+            two = string(hex_decode("666f6f0074776f"));
+
+            update_metric("test_nul", labels={"a": one});
+            update_metric("test_nul", labels={"a": two});
+            update_metric("test_nul", labels=metrics_labels({"a": one}));
+            labels = json({"a": two});
+            update_metric("test_nul", labels=labels);
+    """,
+    )
+    syslog_ng.start(config)
+
+    assert file_final.get_stats()["processed"] == 1
+
+    samples = config.prometheus_stats_handler.get_samples([MetricFilter("syslogng_test_nul", {})])
+    assert sorted((sample.labels["a"], sample.value) for sample in samples) == [(r"foo\x00one", 2), (r"foo\x00two", 2)]
+
+
+def test_adding_an_object_to_itself(config, syslog_ng):
+    (file_final,) = create_config(
+        config, r"""
+            $MSG = {};
+
+            list = [1, 2];
+            list += list;
+            $MSG.list = list;
+
+            dict = {"foo": 1};
+            dict += dict;
+            $MSG.dict = dict;
+
+            array = otel_array([1, 2]);
+            array += array;
+            $MSG.array_len = len(array);
+
+            labels = metrics_labels({"foo": "bar"});
+            labels += labels;
+            dedup_metrics_labels(labels);
+            $MSG.labels = string(labels);
+    """,
+    )
+    syslog_ng.start(config)
+
+    assert file_final.get_stats()["processed"] == 1
+    assert json.loads(file_final.read_log()) == {
+        "list": [1, 2, 1, 2],
+        "dict": {"foo": 1},
+        "array_len": 4,
+        "labels": """metrics_labels('{foo="bar"}')""",
+    }
 
 
 def test_metrics_labels_inplace_addition(config, syslog_ng):

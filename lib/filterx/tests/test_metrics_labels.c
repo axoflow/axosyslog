@@ -48,7 +48,9 @@ Test(filterx_metrics_labels, null_labels)
 
   StatsClusterLabel *sc_labels;
   gsize len;
-  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len));
+  FilterXObject *owner;
+  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len, &owner));
+  cr_assert_null(owner);
   cr_assert(eq(sz, len, 0));
 
   filterx_metrics_labels_deinit(metrics_labels, configuration);
@@ -71,7 +73,9 @@ Test(filterx_metrics_labels, const_literal_generator_empty_labels)
 
   StatsClusterLabel *sc_labels;
   gsize len;
-  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len));
+  FilterXObject *owner;
+  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len, &owner));
+  cr_assert_null(owner);
   cr_assert(eq(sz, len, 0));
 
   filterx_metrics_labels_deinit(metrics_labels, configuration);
@@ -94,7 +98,9 @@ Test(filterx_metrics_labels, non_literal_empty_labels)
 
   StatsClusterLabel *sc_labels;
   gsize len;
-  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len));
+  FilterXObject *owner;
+  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len, &owner));
+  cr_assert_null(owner);
   cr_assert(eq(sz, len, 0));
 
   filterx_metrics_labels_deinit(metrics_labels, configuration);
@@ -121,7 +127,9 @@ Test(filterx_metrics_labels, const_literal_generator_labels)
 
   StatsClusterLabel *sc_labels;
   gsize len;
-  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len));
+  FilterXObject *owner;
+  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len, &owner));
+  cr_assert_null(owner);
   cr_assert(eq(sz, len, 2));
 
   cr_assert(eq(str, sc_labels[0].name, "bar"));
@@ -153,7 +161,9 @@ Test(filterx_metrics_labels, non_const_literal_generator_labels)
 
   StatsClusterLabel *sc_labels;
   gsize len;
-  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len));
+  FilterXObject *owner;
+  cr_assert(filterx_metrics_labels_format(metrics_labels, store, &sc_labels, &len, &owner));
+  cr_assert_null(owner);
   cr_assert(eq(sz, len, 2));
 
   cr_assert(eq(str, sc_labels[0].name, "bar"));
@@ -174,6 +184,53 @@ Test(filterx_metrics_labels, non_literal_key_in_literal_generator_labels)
   FilterXMetricsLabels *metrics_labels = filterx_metrics_labels_new(labels_expr);
   filterx_expr_unref(labels_expr);
   cr_assert(zero(ptr, metrics_labels));
+}
+
+static void
+_assert_label_keeps_nul_bytes(FilterXExpr *labels_expr, gboolean is_const)
+{
+  FilterXMetricsLabels *metrics_labels = filterx_metrics_labels_new(labels_expr);
+  filterx_expr_unref(labels_expr);
+  cr_assert(not(zero(ptr, metrics_labels)));
+
+  filterx_metrics_labels_optimize(metrics_labels);
+  cr_assert(filterx_metrics_labels_init(metrics_labels, configuration));
+  cr_assert(eq(int, filterx_metrics_labels_is_const(metrics_labels), is_const));
+
+  StatsClusterLabel *sc_labels;
+  gsize len;
+  FilterXObject *owner;
+  cr_assert(filterx_metrics_labels_format(metrics_labels, dyn_metrics_cache(), &sc_labels, &len, &owner));
+  cr_assert_null(owner);
+  cr_assert(eq(sz, len, 1));
+
+  cr_assert(eq(str, sc_labels[0].name, "foo"));
+  cr_assert(eq(u32, sc_labels[0].value_len, 7));
+  cr_assert(eq(int, memcmp(sc_labels[0].value, "\0foo\0ba", 7), 0));
+
+  filterx_metrics_labels_deinit(metrics_labels, configuration);
+  filterx_metrics_labels_free(metrics_labels);
+}
+
+Test(filterx_metrics_labels, label_values_keep_nul_bytes)
+{
+  _assert_label_keeps_nul_bytes(filterx_literal_dict_of(
+                                  filterx_literal_new(filterx_string_new("foo", -1)),
+                                  filterx_literal_new(filterx_string_new("\0foo\0ba", 7)),
+                                  NULL), TRUE);
+
+  _assert_label_keeps_nul_bytes(filterx_literal_dict_of(
+                                  filterx_literal_new(filterx_string_new("foo", -1)),
+                                  filterx_object_expr_new(filterx_string_new("\0foo\0ba", 7)),
+                                  NULL), FALSE);
+
+  FilterXObject *dict = filterx_test_dict_new();
+  FilterXObject *key = filterx_string_new("foo", -1);
+  FilterXObject *value = filterx_string_new("\0foo\0ba", 7);
+  cr_assert(filterx_object_set_subscript(dict, key, &value));
+  filterx_object_unref(value);
+  filterx_object_unref(key);
+  _assert_label_keeps_nul_bytes(filterx_object_expr_new(dict), FALSE);
 }
 
 static void

@@ -197,6 +197,42 @@ Test(metrics_probe, test_metrics_probe_custom_full)
   log_pipe_unref(&metrics_probe->super);
 }
 
+Test(metrics_probe, test_metrics_probe_labels_keep_nul_bytes)
+{
+  LogParser *tmp_metrics_probe = metrics_probe_new(configuration);
+  dyn_metrics_template_set_key(metrics_probe_get_metrics_template(tmp_metrics_probe), "custom_key");
+
+  _add_label(tmp_metrics_probe, "complex", "x${test_field}");
+  _add_label(tmp_metrics_probe, "trivial", "${test_field}");
+
+  LogParser *metrics_probe = (LogParser *) log_pipe_clone(&tmp_metrics_probe->super);
+  log_pipe_unref(&tmp_metrics_probe->super);
+  cr_assert(log_pipe_init(&metrics_probe->super), "Failed to init metrics-probe");
+
+  const gchar *values[] = { "foo\0one", "foo\0two" };
+  const gchar *complex_values[] = { "xfoo\0one", "xfoo\0two" };
+  for (gsize i = 0; i < G_N_ELEMENTS(values); i++)
+    {
+      StatsClusterLabel expected_labels[] =
+      {
+        stats_cluster_label_len("complex", 7, complex_values[i], 8),
+        stats_cluster_label_len("trivial", 7, values[i], 7),
+      };
+
+      LogMessage *msg = log_msg_new_empty();
+      log_msg_set_value_by_name(msg, "test_field", values[i], 7);
+      for (gint count = 1; count <= 2; count++)
+        {
+          cr_assert(log_parser_process(metrics_probe, &msg, NULL, "", -1), "Failed to apply metrics-probe");
+          metrics_probe_test_assert_counter_value("custom_key", expected_labels, G_N_ELEMENTS(expected_labels), count);
+        }
+      log_msg_unref(msg);
+    }
+
+  log_pipe_deinit(&metrics_probe->super);
+  log_pipe_unref(&metrics_probe->super);
+}
+
 Test(metrics_probe, test_metrics_probe_stats_max_dynamics)
 {
   configuration->stats_options.max_dynamic = 1;

@@ -266,7 +266,9 @@ _filterx_list_iter(FilterXObject *s, FilterXObjectIterFunc func, gpointer user_d
 {
   FilterXListObject *self = (FilterXListObject *) s;
 
-  for (gsize i = 0; i < self->array->len; i++)
+  /* func() may append to this very list, as in "list += list" */
+  gsize len = self->array->len;
+  for (gsize i = 0; i < len; i++)
     {
       FilterXObject *value = g_ptr_array_index(self->array, i);
       FILTERX_INTEGER_DECLARE_ON_STACK(index_obj, i);
