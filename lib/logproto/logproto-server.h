@@ -40,6 +40,15 @@ typedef enum
   LPPA_SUSPEND
 } LogProtoPrepareAction;
 
+/* $TRANSPORT values for protos that find out the actual transport on their own */
+typedef struct _LogProtoTransportNames
+{
+  const gchar *text_tcp;
+  const gchar *text_tls;
+  const gchar *framed_tcp;
+  const gchar *framed_tls;
+} LogProtoTransportNames;
+
 #define LOG_PROTO_SERVER_OPTIONS_SIZE 128
 
 struct _LogProtoServerOptions
@@ -54,6 +63,8 @@ struct _LogProtoServerOptions
   gint64 init_buffer_size;
   gint idle_timeout;
   AckTrackerFactory *ack_tracker_factory;
+  /* set by the driver, NULL if it has no such names */
+  const LogProtoTransportNames *transport_names;
 };
 
 typedef union LogProtoServerOptionsStorage
@@ -95,6 +106,9 @@ struct _LogProtoServer
    * broken promise trips the window assertion in log_source_post().
    */
   LogProtoPrepareAction (*poll_prepare)(LogProtoServer *s, GIOCondition *cond, gint *timeout);
+  /* nothing happened until the timeout set by poll_prepare(), the connection
+   * is closed unless this is implemented and returns TRUE */
+  gboolean (*handle_timeout)(LogProtoServer *s);
   gboolean (*restart_with_state)(LogProtoServer *s, PersistState *state, const gchar *persist_name);
   LogProtoStatus (*fetch)(LogProtoServer *s, const guchar **msg, gsize *msg_len, gboolean *may_read,
                           LogTransportAuxData *aux, Bookmark *bookmark);
@@ -123,6 +137,12 @@ log_proto_server_poll_prepare(LogProtoServer *s, GIOCondition *cond, gint *timeo
   if (result == LPPA_POLL_IO && *timeout < 0)
     *timeout = s->options->idle_timeout;
   return result;
+}
+
+static inline gboolean
+log_proto_server_handle_timeout(LogProtoServer *s)
+{
+  return s->handle_timeout && s->handle_timeout(s);
 }
 
 static inline gboolean

@@ -55,6 +55,7 @@ class LoggenStartParams:
     permanent: bool = None
     syslog_proto: bool = None
     proxied: typing.Optional[int] = None
+    relay: bool = False
     sdata: bool = False
     no_framing: bool = False
     active_connections: typing.Optional[int] = None
@@ -110,6 +111,8 @@ class LoggenStartParams:
             if self.proxied not in {1, 2}:
                 raise ValueError(f"Proxied version must be 1 or 2, got {self.proxied}")
             params.append(f"--proxied={self.proxied}")
+        if self.relay is True:
+            params.append("--relay")
         if self.proxy_src_ip is not None:
             params.append(f"--proxy-src-ip={self.proxy_src_ip}")
         if self.proxy_dst_ip is not None:

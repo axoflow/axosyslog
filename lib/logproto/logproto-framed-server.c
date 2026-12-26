@@ -36,43 +36,10 @@ static const guint MAX_FETCH_COUNT = 3;
 
 typedef enum
 {
-  LPFSS_FRAME_READ,
-  LPFSS_FRAME_EXTRACT,
-  LPFSS_MESSAGE_READ,
-  LPFSS_MESSAGE_EXTRACT,
-  LPFSS_TRIM_MESSAGE,
-  LPFSS_TRIM_MESSAGE_READ,
-  LPFSS_CONSUME_TRIMMED
-} LogProtoFramedServerState;
-
-typedef enum
-{
   LPFSSCTRL_RETURN_WITH_STATUS,
   LPFSSCTRL_NEXT_STATE,
 } LogProtoFramedServerStateControl;
 
-
-typedef struct _LogProtoFramedServer
-{
-  LogProtoServer super;
-  LogProtoFramedServerState state;
-
-  guchar *buffer;
-  guint32 buffer_size, buffer_pos, buffer_end;
-  guint32 frame_len;
-  gboolean half_message_in_buffer;
-  guint32 fetch_counter;
-
-  /* auxiliary data (e.g. GSockAddr, other transport related meta
-   * data) associated with the already buffered data */
-  LogTransportAuxData buffer_aux;
-
-  struct
-  {
-    StatsClusterKey *invalid_frame_header_key;
-    StatsCounterItem *invalid_frame_header_counter;
-  } metrics;
-} LogProtoFramedServer;
 
 static LogProtoPrepareAction
 log_proto_framed_server_poll_prepare(LogProtoServer *s, GIOCondition *cond, gint *timeout G_GNUC_UNUSED)
@@ -152,8 +119,8 @@ log_proto_framed_server_fetch_data(LogProtoFramedServer *self, gboolean *may_rea
   return TRUE;
 }
 
-static void
-_handle_invalid_frame_header(LogProtoFramedServer *self, guint32 frame_start)
+void
+log_proto_framed_server_handle_invalid_frame_header(LogProtoFramedServer *self, guint32 frame_start)
 {
   gchar peer_buf[MAX_SOCKADDR_STRING] = "unknown";
   gchar local_buf[MAX_SOCKADDR_STRING] = "unknown";
@@ -182,7 +149,7 @@ _handle_invalid_frame_header(LogProtoFramedServer *self, guint32 frame_start)
 }
 
 static gboolean
-log_proto_framed_server_extract_frame_length(LogProtoFramedServer *self, gboolean *need_more_data)
+_extract_octet_count(LogProtoFramedServer *self, gboolean *need_more_data)
 {
   gint i;
   guint32 frame_start = self->buffer_pos;
@@ -211,7 +178,7 @@ log_proto_framed_server_extract_frame_length(LogProtoFramedServer *self, gboolea
         }
       else
         {
-          _handle_invalid_frame_header(self, frame_start);
+          log_proto_framed_server_handle_invalid_frame_header(self, frame_start);
           return FALSE;
         }
     }
@@ -289,7 +256,7 @@ _on_frame_extract(LogProtoFramedServer *self, LogProtoStatus *status)
 {
   gboolean need_more_data = FALSE;
 
-  if (!log_proto_framed_server_extract_frame_length(self, &need_more_data))
+  if (!self->extract_frame_header(self, &need_more_data))
     {
       /* invalid frame header */
       *status = LPS_ERROR;
@@ -299,7 +266,7 @@ _on_frame_extract(LogProtoFramedServer *self, LogProtoStatus *status)
   if (need_more_data)
     {
       self->state = LPFSS_FRAME_READ;
-      _adjust_buffer_if_needed(self, RFC6587_MAX_FRAME_LEN_DIGITS);
+      _adjust_buffer_if_needed(self, self->max_frame_header_len);
       return LPFSSCTRL_NEXT_STATE;
     }
 
@@ -463,9 +430,15 @@ _register_stats(LogProtoFramedServer *self, StatsClusterKeyBuilder *kb)
   stats_unlock();
 }
 
-static LogProtoStatus
-log_proto_framed_server_fetch(LogProtoServer *s, const guchar **msg, gsize *msg_len, gboolean *may_read,
-                              LogTransportAuxData *aux, Bookmark *bookmark)
+static void
+_get_buffer_aux(LogProtoFramedServer *self, LogTransportAuxData *aux)
+{
+  log_transport_aux_data_copy(aux, &self->buffer_aux);
+}
+
+LogProtoStatus
+log_proto_framed_server_fetch_method(LogProtoServer *s, const guchar **msg, gsize *msg_len, gboolean *may_read,
+                                     LogTransportAuxData *aux, Bookmark *bookmark)
 {
   LogProtoFramedServer *self = (LogProtoFramedServer *) s;
   LogProtoStatus status;
@@ -476,12 +449,10 @@ log_proto_framed_server_fetch(LogProtoServer *s, const guchar **msg, gsize *msg_
   while (_step_state_machine(self, msg, msg_len, may_read, &status) != LPFSSCTRL_RETURN_WITH_STATUS)
     ;
 
-  if (status == LPS_SUCCESS && aux)
-    log_transport_aux_data_copy(aux, &self->buffer_aux);
+  if (status == LPS_SUCCESS && *msg && aux)
+    self->get_message_aux(self, aux);
   return status;
 }
-
-
 
 static void
 _unregister_stats(LogProtoFramedServer *self)
@@ -499,8 +470,8 @@ _unregister_stats(LogProtoFramedServer *self)
   self->metrics.invalid_frame_header_key = NULL;
 }
 
-static void
-log_proto_framed_server_free(LogProtoServer *s)
+void
+log_proto_framed_server_free_method(LogProtoServer *s)
 {
   LogProtoFramedServer *self = (LogProtoFramedServer *) s;
 
@@ -511,20 +482,29 @@ log_proto_framed_server_free(LogProtoServer *s)
   log_proto_server_free_method(s);
 }
 
+void
+log_proto_framed_server_init(LogProtoFramedServer *self, LogTransport *transport,
+                             const LogProtoServerOptions *options, StatsClusterKeyBuilder *kb)
+{
+  log_proto_server_init(&self->super, transport, options);
+  self->super.poll_prepare = log_proto_framed_server_poll_prepare;
+  self->super.fetch = log_proto_framed_server_fetch_method;
+  self->super.free_fn = log_proto_framed_server_free_method;
+  self->extract_frame_header = _extract_octet_count;
+  self->max_frame_header_len = RFC6587_MAX_FRAME_LEN_DIGITS;
+  self->get_message_aux = _get_buffer_aux;
+  self->half_message_in_buffer = FALSE;
+  self->state = LPFSS_FRAME_READ;
+
+  _register_stats(self, kb);
+}
+
 LogProtoServer *
 log_proto_framed_server_new(LogTransport *transport, const LogProtoServerOptions *options,
                             StatsClusterKeyBuilder *kb)
 {
   LogProtoFramedServer *self = g_new0(LogProtoFramedServer, 1);
 
-  log_proto_server_init(&self->super, transport, options);
-  self->super.poll_prepare = log_proto_framed_server_poll_prepare;
-  self->super.fetch = log_proto_framed_server_fetch;
-  self->super.free_fn = log_proto_framed_server_free;
-  self->half_message_in_buffer = FALSE;
-  self->state = LPFSS_FRAME_READ;
-
-  _register_stats(self, kb);
-
+  log_proto_framed_server_init(self, transport, options, kb);
   return &self->super;
 }

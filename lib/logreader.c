@@ -44,6 +44,7 @@ log_reader_set_peer_addr(LogReader *s, GSockAddr *peer_addr)
 
   g_sockaddr_unref(self->peer_addr);
   self->peer_addr = g_sockaddr_ref(peer_addr);
+  self->peer_addr_formatted.valid = FALSE;
 }
 
 void
@@ -102,6 +103,12 @@ log_reader_idle_timeout(void *cookie)
   LogReader *self = (LogReader *) cookie;
 
   g_assert(!self->io_job.working);
+  if (log_proto_server_handle_timeout(self->proto))
+    {
+      log_reader_update_watches(self);
+      return;
+    }
+
   msg_notice("Source timeout has elapsed, closing connection",
              evt_tag_int("fd", log_proto_server_get_fd(self->proto)));
 
@@ -436,11 +443,11 @@ log_reader_work_finished(void *s, gpointer arg)
  *****************************************************************************/
 
 static void
-_add_aux_nvpair(const gchar *name, const gchar *value, gsize value_len, gpointer user_data)
+_add_aux_nvpair(NVHandle handle, const gchar *value, gsize value_len, gpointer user_data)
 {
   LogMessage *msg = (LogMessage *) user_data;
 
-  log_msg_set_value_by_name(msg, name, value, value_len);;
+  log_msg_set_value(msg, handle, value, value_len);
 }
 
 static void
@@ -448,6 +455,27 @@ _log_reader_insert_msg_length_stats(LogReader *self, gsize len)
 {
   stats_aggregator_add_data_point(self->max_message_size, len);
   stats_aggregator_add_data_point(self->average_messages_size, len);
+}
+
+/* $PEERIP and $PEERPORT are the same for the entire connection */
+static inline void
+_set_peer_values(LogReader *self, LogMessage *msg)
+{
+  if (!self->peer_addr_formatted.valid)
+    {
+      gchar *ip = self->peer_addr_formatted.ip;
+      gchar *port = self->peer_addr_formatted.port;
+
+      g_sockaddr_format(self->peer_addr, ip, sizeof(self->peer_addr_formatted.ip), GSA_ADDRESS_ONLY);
+      self->peer_addr_formatted.ip_len = strlen(ip);
+      self->peer_addr_formatted.port_len =
+        format_uint64_into_padded_buffer(port, sizeof(self->peer_addr_formatted.port), 0, ' ', 10,
+                                         g_sockaddr_get_port(self->peer_addr));
+      self->peer_addr_formatted.valid = TRUE;
+    }
+
+  log_msg_set_value(msg, LM_V_PEER_IP, self->peer_addr_formatted.ip, self->peer_addr_formatted.ip_len);
+  log_msg_set_value(msg, LM_V_PEER_PORT, self->peer_addr_formatted.port, self->peer_addr_formatted.port_len);
 }
 
 static inline void
@@ -462,14 +490,7 @@ _set_addresses(LogReader *self, LogMessage *msg, LogTransportAuxData *aux)
   if (!self->peer_addr)
     goto set;
 
-  gchar buf[MAX_SOCKADDR_STRING];
-
-  const gchar *ip = g_sockaddr_format(self->peer_addr, buf, sizeof(buf), GSA_ADDRESS_ONLY);
-  log_msg_set_value(msg, LM_V_PEER_IP, ip, -1);
-
-  guint16 port = g_sockaddr_get_port(self->peer_addr);
-  gint len = format_uint64_into_padded_buffer(buf, sizeof(buf), 0, ' ', 10, port);
-  log_msg_set_value(msg, LM_V_PEER_PORT, buf, len);
+  _set_peer_values(self, msg);
 
 set:
   log_msg_set_saddr(msg, source_addr);
@@ -519,6 +540,14 @@ log_reader_post_message(LogReader *self, LogMessage *msg, LogTransportAuxData *a
            * that instead of the one we generated */
           msg->timestamps[LM_TS_RECVD].ut_sec = aux->timestamp.tv_sec;
           msg->timestamps[LM_TS_RECVD].ut_usec = aux->timestamp.tv_nsec / 1000;
+        }
+
+      if (aux->rcptid)
+        {
+          /* Keep the $UNIQID of the message.  The two belong together, as the
+           * rcptid is only unique within a host. */
+          msg->host_id = aux->host_id;
+          msg->rcptid = aux->rcptid;
         }
     }
   log_transport_aux_data_foreach(aux, _add_aux_nvpair, msg);

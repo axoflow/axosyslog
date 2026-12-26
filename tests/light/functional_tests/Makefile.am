@@ -20,6 +20,7 @@ EXTRA_DIST += \
 	tests/light/functional_tests/destination_drivers/google_destination/test_google_destination.py \
 	tests/light/functional_tests/destination_drivers/network_destination/disk_buffer/test_disk_buffer_capacity_change.py \
 	tests/light/functional_tests/destination_drivers/network_destination/disk_buffer/test_disk_buffer_crash_recovery.py \
+	tests/light/functional_tests/destination_drivers/network_destination/test_delay.py \
 	tests/light/functional_tests/destination_drivers/network_destination/disk_buffer/helper_functions.py \
 	tests/light/functional_tests/destination_drivers/network_destination/disk_buffer/test_abandoned_disk_buffer.py \
 	tests/light/functional_tests/destination_drivers/network_destination/disk_buffer/test_non_reliable_disk_buffer.py \
@@ -122,6 +123,10 @@ EXTRA_DIST += \
 	tests/light/functional_tests/source_drivers/network_source/test_client_port.py \
 	tests/light/functional_tests/source_drivers/network_source/test_lumberjack_source.py \
 	tests/light/functional_tests/source_drivers/network_source/test_network_transports.py \
+	tests/light/functional_tests/source_drivers/network_source/test_relay_message_loss.py \
+	tests/light/functional_tests/source_drivers/network_source/test_relay_transport.py \
+	tests/light/functional_tests/source_drivers/network_source/test_relay_udp.py \
+	tests/light/functional_tests/source_drivers/network_source/test_relay_udp_loss.py \
 	tests/light/functional_tests/source_drivers/network_source/test_static_and_dynamic_window.py \
 	tests/light/functional_tests/source_drivers/network_source/test_splunk_s2s_self_loop.py \
 	tests/light/functional_tests/source_drivers/network_source/test_source_reload_protocol_change.py \
@@ -135,6 +140,7 @@ EXTRA_DIST += \
 	tests/light/functional_tests/source_drivers/syslog_source/auto/test_auto_proto.py \
 	tests/light/functional_tests/source_drivers/syslog_source/auto/test_auto_tls.py \
 	tests/light/functional_tests/source_drivers/syslog_source/test_syslog_transports.py \
+	tests/light/functional_tests/source_drivers/test_auto_transport_name.py \
 	tests/light/functional_tests/source_drivers/test_input_ordering.py \
 	tests/light/functional_tests/source_drivers/test_input_transports.py \
 	tests/light/functional_tests/source_drivers/unix_dgram_source/test_unix_dgram_source_acceptance.py \
@@ -145,6 +151,7 @@ EXTRA_DIST += \
 	tests/light/functional_tests/template_functions/graphite-output/test_graphite_output.py \
 	tests/light/functional_tests/template_functions/slog/test_secure_logging.py \
 	tests/light/functional_tests/templates/test_template_stmt.py \
+	tests/light/functional_tests/tools/loggen/test_loggen_relay.py \
 	tests/light/functional_tests/tools/loggen/test_loggen_with_reconnect.py \
 	tests/light/functional_tests/tools/syslog_ng_ctl/test_stop_force.py \
 	tests/light/functional_tests/value-pairs/test_value_pairs.py

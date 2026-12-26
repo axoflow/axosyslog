@@ -370,6 +370,46 @@ assert_test_state_value(PersistState *state, PersistEntryHandle handle, guint32 
   persist_state_unmap_entry(state, handle);
 }
 
+static gpointer
+_unmap_once_it_is_waited_for(gpointer user_data)
+{
+  PersistState *state = (PersistState *) user_data;
+  gboolean waiting = FALSE;
+
+  while (!waiting)
+    {
+      g_usleep(1000);
+      g_mutex_lock(&state->mapped_lock);
+      waiting = state->waiting_for_release;
+      g_mutex_unlock(&state->mapped_lock);
+    }
+
+  gsize size;
+  guint8 version;
+  persist_state_unmap_entry(state, persist_state_lookup_entry(state, "test", &size, &version));
+  return NULL;
+}
+
+Test(persist_state, test_persist_state_grows_once_mapped_entries_are_released, .timeout = 10)
+{
+  PersistState *state = clean_and_create_persist_state_for_test("test_persist_state_grow.persist");
+  PersistEntryHandle handle = persist_state_alloc_entry(state, "test", sizeof(TestState));
+  guint32 size = state->current_size;
+  _write_test_state_value(state, handle, 0xDEC0DE);
+
+  persist_state_map_entry(state, handle);
+  GThread *thread = g_thread_new(NULL, _unmap_once_it_is_waited_for, state);
+  /* only waits if the file has to grow */
+  cr_assert(persist_state_alloc_entry(state, "first", 8192));
+  cr_assert(persist_state_alloc_entry(state, "second", 8192));
+  g_thread_join(thread);
+
+  cr_assert(gt(u32, state->current_size, size));
+  assert_test_state_value(state, handle, 0xDEC0DE);
+
+  cancel_and_destroy_persist_state(state);
+}
+
 Test(persist_state, test_persist_state_move_entry)
 {
   PersistState *state = clean_and_create_persist_state_for_test("test_persist_state_move_entry.persist");

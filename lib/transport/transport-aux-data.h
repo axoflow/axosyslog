@@ -23,6 +23,7 @@
 #define TRANSPORT_TRANSPORT_AUX_DATA_H_INCLUDED
 
 #include "gsockaddr.h"
+#include "logmsg/nvtable.h"
 #include <string.h>
 
 typedef struct _LogTransportAuxData
@@ -31,8 +32,14 @@ typedef struct _LogTransportAuxData
   GSockAddr *local_addr;
   struct timespec timestamp;
   gint proto;
-  gchar data[1536];
+
+  /* the ID that another syslog-ng has assigned to the message, rcptid is 0 if none */
+  guint32 host_id;
+  guint64 rcptid;
+
+  /* NOTE: data must be the last one, only the used part of it is copied */
   gsize end_ptr;
+  gchar data[1536];
 } LogTransportAuxData;
 
 static inline void
@@ -43,10 +50,11 @@ log_transport_aux_data_init(LogTransportAuxData *self)
       self->peer_addr = NULL;
       self->local_addr = NULL;
       self->end_ptr = 0;
-      self->data[0] = 0;
       self->timestamp.tv_sec = 0;
       self->timestamp.tv_nsec = 0;
       self->proto = 0;
+      self->host_id = 0;
+      self->rcptid = 0;
     }
 }
 
@@ -130,8 +138,23 @@ log_transport_aux_data_set_timestamp(LogTransportAuxData *self, const struct tim
     self->timestamp = *timestamp;
 }
 
-void log_transport_aux_data_add_nv_pair(LogTransportAuxData *self, const gchar *name, const gchar *value);
-void log_transport_aux_data_foreach(LogTransportAuxData *self, void (*func)(const gchar *, const gchar *, gsize,
-                                    gpointer), gpointer user_data);
+static inline void
+log_transport_aux_data_set_rcptid(LogTransportAuxData *self, guint32 host_id, guint64 rcptid)
+{
+  if (self)
+    {
+      self->host_id = host_id;
+      self->rcptid = rcptid;
+    }
+}
+
+/* value is always NUL terminated */
+typedef void (*LogTransportAuxDataForeachFunc)(NVHandle handle, const gchar *value, gsize value_len,
+                                               gpointer user_data);
+
+void log_transport_aux_data_add_nv_pair(LogTransportAuxData *self, NVHandle handle,
+                                        const gchar *value, gssize value_len);
+void log_transport_aux_data_foreach(LogTransportAuxData *self, LogTransportAuxDataForeachFunc func,
+                                    gpointer user_data);
 
 #endif

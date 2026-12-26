@@ -68,6 +68,9 @@ struct _LogProtoClient
   const LogProtoClientOptions *options;
   LogTransportStack transport_stack;
   gboolean (*poll_prepare)(LogProtoClient *s, GIOCondition *cond, GIOCondition *idle_cond, gint *timeout);
+  /* nothing happened until the timeout set by poll_prepare(), the connection
+   * is closed unless this is implemented and returns TRUE */
+  gboolean (*handle_timeout)(LogProtoClient *s);
   LogProtoStatus (*post)(LogProtoClient *s, LogMessage *logmsg, const guchar *msg, gsize msg_len, gboolean *consumed);
   LogProtoStatus (*process_in)(LogProtoClient *s);
   LogProtoStatus (*flush)(LogProtoClient *s);
@@ -130,6 +133,12 @@ exit:
     *cond = transport_cond;
 
   return result;
+}
+
+static inline gboolean
+log_proto_client_handle_timeout(LogProtoClient *self)
+{
+  return self->handle_timeout && self->handle_timeout(self);
 }
 
 static inline LogProtoStatus log_proto_client_process_in(LogProtoClient *s);
@@ -220,6 +229,10 @@ struct _LogProtoClientFactory
   LogProtoClient *(*construct)(LogTransport *transport, const LogProtoClientOptions *options);
   gint default_inet_port;
   gboolean stateful;
+
+  /* the most that the proto puts in front of a message, the two have to fit
+   * into the same packet in case of datagrams */
+  gint max_header_len;
 };
 
 static inline LogProtoClient *

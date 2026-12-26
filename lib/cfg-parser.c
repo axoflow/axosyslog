@@ -160,6 +160,7 @@ static CfgLexerKeyword main_keywords[] =
   { "program_override",   KW_PROGRAM_OVERRIDE },
   { "host_override",      KW_HOST_OVERRIDE },
   { "throttle",           KW_THROTTLE },
+  { "delay",              KW_DELAY },
 
   { "create_dirs",        KW_CREATE_DIRS },
   { "optional",           KW_OPTIONAL },

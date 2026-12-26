@@ -22,6 +22,7 @@
  */
 
 #include "logwriter.h"
+#include "logqueue-fifo.h"
 #include "messages.h"
 #include "stats/stats-registry.h"
 #include "stats/aggregator/stats-aggregator-registry.h"
@@ -480,7 +481,7 @@ log_writer_update_watches(LogWriter *self)
     }
   else if (timeout_msec)
     {
-      /* messages are queued, but throttle does not let us send them yet, retry once it would */
+      /* messages are queued, but throttle or delay does not let us send them yet, retry once it would */
 
       log_writer_update_fd_callbacks(self, idle_cond);
       self->waiting_for_throttle = TRUE;
@@ -1346,6 +1347,12 @@ log_writer_idle_timeout(void *cookie)
   LogWriter *self = (LogWriter *) cookie;
 
   g_assert(!self->io_job.working);
+  if (log_proto_client_handle_timeout(self->proto))
+    {
+      log_writer_update_watches(self);
+      return;
+    }
+
   msg_verbose("Destination timeout has elapsed, closing connection",
               evt_tag_int("fd", log_proto_client_get_fd(self->proto)));
 
@@ -1544,6 +1551,11 @@ log_writer_deinit(LogPipe *s)
   main_loop_assert_main_thread();
 
   log_queue_reset_parallel_push(self->queue);
+
+  /* a memory queue is about to be lost, so send the messages early instead */
+  if (cfg_is_shutting_down(log_pipe_get_config(s)) && log_queue_has_type(self->queue, log_queue_fifo_get_type()))
+    log_queue_set_delay(self->queue, 0);
+
   log_writer_forced_flush(self);
   /* FIXME: by the time we arrive here, it must be guaranteed that no
    * _queue() call is running in a different thread, otherwise we'd need

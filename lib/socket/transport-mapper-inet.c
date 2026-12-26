@@ -361,10 +361,21 @@ transport_mapper_udp6_new(void)
   return self;
 }
 
+/* Resolved before anything is derived from the name, so that an alias behaves
+ * the same in every respect, e.g. in $TRANSPORT and in the labels of metrics. */
+static void
+_resolve_transport_alias(TransportMapper *self)
+{
+  if (strcasecmp(self->transport, "relay-tcp") == 0)
+    transport_mapper_set_transport(self, "relay");
+}
+
 static gboolean
 transport_mapper_network_apply_transport(TransportMapper *s, GlobalConfig *cfg)
 {
   TransportMapperInet *self = (TransportMapperInet *) s;
+
+  _resolve_transport_alias(s);
 
   /* determine default port, apply transport setting to afsocket flags */
 
@@ -404,6 +415,13 @@ transport_mapper_network_apply_transport(TransportMapper *s, GlobalConfig *cfg)
       self->super.sock_proto = IPPROTO_TCP;
       self->proxied = TRUE;
       self->super.transport_name = g_strdup("bsdsyslog+proxied-tcp");
+    }
+  else if (strcasecmp(transport, "relay-udp") == 0)
+    {
+      self->super.logproto = "relay-udp";
+      self->super.sock_type = SOCK_DGRAM;
+      self->super.sock_proto = IPPROTO_UDP;
+      self->super.transport_name = g_strdup("bsdsyslog+relay-udp");
     }
   else if (strcasecmp(transport, "proxied-udp") == 0)
     {
@@ -460,9 +478,17 @@ transport_mapper_network_apply_transport(TransportMapper *s, GlobalConfig *cfg)
 TransportMapper *
 transport_mapper_network_new(void)
 {
+  static const LogProtoTransportNames detected_transport_names =
+  {
+    .text_tcp = "bsdsyslog+tcp",
+    .text_tls = "bsdsyslog+tls",
+    .framed_tcp = "bsdsyslog+framed-tcp",
+    .framed_tls = "bsdsyslog+framed-tls",
+  };
   TransportMapperInet *self = transport_mapper_inet_new_instance("tcp");
 
   self->super.apply_transport = transport_mapper_network_apply_transport;
+  self->super.detected_transport_names = &detected_transport_names;
   self->super.stats_source = stats_register_type("network");
   return &self->super;
 }
@@ -471,6 +497,9 @@ static gboolean
 transport_mapper_syslog_apply_transport(TransportMapper *s, GlobalConfig *cfg)
 {
   TransportMapperInet *self = (TransportMapperInet *) s;
+
+  _resolve_transport_alias(s);
+
   const gchar *transport = self->super.transport;
 
   /* determine default port, apply transport setting to afsocket flags */
@@ -529,6 +558,14 @@ transport_mapper_syslog_apply_transport(TransportMapper *s, GlobalConfig *cfg)
       self->proxied = TRUE;
       self->super.transport_name = g_strdup("rfc6587+proxied-tcp");
     }
+  else if (strcasecmp(transport, "relay-udp") == 0)
+    {
+      self->server_port = SYSLOG_TRANSPORT_UDP_PORT;
+      self->super.logproto = "relay-udp";
+      self->super.sock_type = SOCK_DGRAM;
+      self->super.sock_proto = IPPROTO_UDP;
+      self->super.transport_name = g_strdup("rfc5424+relay-udp");
+    }
   else if (strcasecmp(transport, "proxied-udp") == 0)
     {
       /* plain HAProxy -> plain syslog */
@@ -586,9 +623,17 @@ transport_mapper_syslog_apply_transport(TransportMapper *s, GlobalConfig *cfg)
 TransportMapper *
 transport_mapper_syslog_new(void)
 {
+  static const LogProtoTransportNames detected_transport_names =
+  {
+    .text_tcp = "rfc5424+tcp",
+    .text_tls = "rfc5424+tls",
+    .framed_tcp = "rfc6587",
+    .framed_tls = "rfc5425",
+  };
   TransportMapperInet *self = transport_mapper_inet_new_instance("tcp");
 
   self->super.apply_transport = transport_mapper_syslog_apply_transport;
+  self->super.detected_transport_names = &detected_transport_names;
   self->super.stats_source = stats_register_type("syslog");
   return &self->super;
 }
