@@ -23,13 +23,15 @@
 
 
 #include "filterx/expr-break.h"
+#include "filterx/expr-switch.h"
 #include "filterx/filterx-eval.h"
 #include "filterx/object-primitive.h"
 
 typedef struct _FilterXExprBreak
 {
   FilterXExpr super;
-  gboolean in_switch;
+  /* the switch this break leaves; not a reference, the switch owns the break */
+  FilterXExpr *switch_expr;
 } FilterXExprBreak;
 
 static FilterXObject *
@@ -46,7 +48,7 @@ _init(FilterXExpr *s, GlobalConfig *cfg)
 {
   FilterXExprBreak *self = (FilterXExprBreak *) s;
 
-  if (!self->in_switch)
+  if (!self->switch_expr)
     {
       filterx_eval_push_error_static_info("Failed to initialize break", "break statement not within a switch");
       return FALSE;
@@ -62,12 +64,24 @@ _break_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 }
 
 void
-filterx_expr_break_set_in_switch(FilterXExpr *s)
+filterx_expr_break_set_switch(FilterXExpr *s, FilterXExpr *switch_expr)
 {
   FilterXExprBreak *self = (FilterXExprBreak *) s;
 
-  self->in_switch = TRUE;
+  self->switch_expr = switch_expr;
 }
+
+#if SYSLOG_NG_ENABLE_JIT
+static void
+_break_infer_types(FilterXExpr *s, FilterXTypeEnv *env)
+{
+  FilterXExprBreak *self = (FilterXExprBreak *) s;
+
+  if (self->switch_expr)
+    filterx_switch_add_break_exit_types(self->switch_expr, env);
+  filterx_expr_infer_types_boolean_result(s, env);
+}
+#endif
 
 FilterXExpr *
 filterx_expr_break(void)
@@ -78,7 +92,7 @@ filterx_expr_break(void)
   self->super.walk_children = _break_walk;
   self->super.eval = _eval_break;
 #if SYSLOG_NG_ENABLE_JIT
-  self->super.infer_types = filterx_expr_infer_types_boolean_result;
+  self->super.infer_types = _break_infer_types;
 #endif
 
   return &self->super;

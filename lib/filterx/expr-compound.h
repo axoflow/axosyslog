@@ -31,4 +31,7 @@ FilterXExpr *filterx_compound_expr_new(gboolean return_value_of_last_expr);
 FilterXExpr *filterx_compound_expr_new_va(gboolean return_value_of_last_expr, FilterXExpr *first, ...);
 gsize filterx_compound_expr_get_count(FilterXExpr *s);
 
+/* filterx_compound_expr_eval_ext() may start at the statement added next */
+void filterx_compound_expr_mark_jump_target(FilterXExpr *s);
+
 #endif
