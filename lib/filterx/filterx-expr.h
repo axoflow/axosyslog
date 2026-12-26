@@ -49,6 +49,9 @@ typedef enum
 G_STATIC_ASSERT((1 << FXE_EFFECT_BITFIELD_SIZE) > FXE_MAX);
 
 typedef gboolean (*FilterXExprWalkFunc)(FilterXExpr *parent, FilterXExpr **child, gpointer user_data);
+/* changes @object in place and returns a new ref to it, or returns a
+ * replacement for it; NULL on error */
+typedef FilterXObject *(*FilterXExprUpdateFunc)(FilterXObject *object, gpointer user_data);
 
 struct _FilterXExpr
 {
@@ -67,8 +70,10 @@ guint32 ignore_falsy_result:1, suppress_from_trace:1, inited:1, optimized:1, sta
 
   /* assign a new value to this expr */
   gboolean (*assign)(FilterXExpr *self, FilterXObject **new_value);
-  /* += a value to this expr */
-  FilterXObject *(*plus_assign)(FilterXExpr *self, FilterXObject *new_value);
+  /* read-modify-write: pass the object this expr names to @func and store
+   * what @func returns if it is a replacement.  Returns the result of
+   * @func. */
+  FilterXObject *(*update)(FilterXExpr *self, FilterXExprUpdateFunc func, gpointer user_data);
 
   /* is the expression set? */
   gboolean (*is_set)(FilterXExpr *self);
@@ -208,10 +213,10 @@ filterx_expr_assign(FilterXExpr *self, FilterXObject **new_value)
 }
 
 static inline FilterXObject *
-filterx_expr_plus_assign(FilterXExpr *self, FilterXObject *value)
+filterx_expr_update(FilterXExpr *self, FilterXExprUpdateFunc func, gpointer user_data)
 {
-  if (self->plus_assign)
-    return self->plus_assign(self, value);
+  if (self->update)
+    return self->update(self, func, user_data);
   return NULL;
 }
 
@@ -264,7 +269,7 @@ void filterx_expr_init_instance(FilterXExpr *self, const gchar *type, FilterXEff
 FilterXExpr *filterx_expr_new(void);
 FilterXExpr *filterx_expr_ref(FilterXExpr *self);
 void filterx_expr_unref(FilterXExpr *self);
-FilterXObject *filterx_expr_plus_assign_method(FilterXExpr *self, FilterXObject *value);
+FilterXObject *filterx_expr_update_method(FilterXExpr *self, FilterXExprUpdateFunc func, gpointer user_data);
 void filterx_expr_free_method(FilterXExpr *self);
 
 gboolean filterx_expr_init_method(FilterXExpr *self, GlobalConfig *cfg);

@@ -224,7 +224,7 @@ filterx_dpath_lvalue_assign(FilterXExpr *s, FilterXObject **new_value)
 }
 
 static FilterXObject *
-filterx_dpath_lvalue_plus_assign(FilterXExpr *s, FilterXObject *new_value)
+filterx_dpath_lvalue_update(FilterXExpr *s, FilterXExprUpdateFunc func, gpointer user_data)
 {
   FilterXDPathLValue *self = (FilterXDPathLValue *) s;
 
@@ -234,10 +234,10 @@ filterx_dpath_lvalue_plus_assign(FilterXExpr *s, FilterXObject *new_value)
   if (!dict)
     return NULL;
 
-  FilterXObject *result = filterx_object_add_inplace(last_object, new_value);
+  FilterXObject *result = func(last_object, user_data);
   if (result && result != last_object)
     {
-      /* add_inplace() replaced the object */
+      /* @func replaced the object */
       if (!filterx_dpath_elem_set(dict, self->last_dpath_element, &result))
         {
           filterx_object_unref(result);
@@ -342,7 +342,7 @@ filterx_dpath_lvalue_new(FilterXExpr *variable, GList *dpath_elements, GError **
 
   self->super.eval = _prohibit_eval;
   self->super.assign = filterx_dpath_lvalue_assign;
-  self->super.plus_assign = filterx_dpath_lvalue_plus_assign;
+  self->super.update = filterx_dpath_lvalue_update;
   self->super.optimize = filterx_dpath_lvalue_optimize;
   self->super.init = filterx_dpath_lvalue_init;
   self->super.deinit = filterx_dpath_lvalue_deinit;
