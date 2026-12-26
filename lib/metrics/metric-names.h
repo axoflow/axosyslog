@@ -41,6 +41,7 @@
   M(altp_sessions) \
   M(altp_sessions_refused_total) \
   M(classified_events_total) \
+  M(config_info) \
   M(disk_queue_capacity_bytes) \
   M(disk_queue_capacity) \
   M(disk_queue_dir_available_bytes) \

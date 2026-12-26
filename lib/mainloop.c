@@ -179,6 +179,7 @@ struct _MainLoop
     StatsCounterItem *last_reload;
     StatsCounterItem *last_successful_reload;
     StatsCounterItem *last_cfgfile_mtime;
+    StatsCounterItem *config_info;
   } metrics;
 };
 
@@ -232,6 +233,46 @@ gboolean
 main_loop_was_last_reload_successful(MainLoop *self)
 {
   return self->last_config_reload_successful;
+}
+
+#define CONFIG_INFO_LABELS_LEN 2
+
+static void
+_set_config_info_key(StatsClusterKey *key, StatsClusterLabel *labels, GlobalConfig *cfg)
+{
+  GString *hash = scratch_buffers_alloc();
+  cfg_format_hash(cfg, hash);
+
+  labels[0] = stats_cluster_label("id", cfg->user_config_id ? : "");
+  labels[1] = stats_cluster_label("hash", hash->str);
+  stats_cluster_single_key_set(key, METRIC(config_info), labels, CONFIG_INFO_LABELS_LEN);
+}
+
+/* Must be called with the stats lock held. */
+static void
+_register_config_info_metric(MainLoop *self, GlobalConfig *cfg)
+{
+  StatsClusterLabel labels[CONFIG_INFO_LABELS_LEN];
+  StatsClusterKey k;
+
+  _set_config_info_key(&k, labels, cfg);
+  stats_register_counter(0, &k, SC_TYPE_SINGLE_VALUE, &self->metrics.config_info);
+  stats_counter_set(self->metrics.config_info, 1);
+}
+
+/* Must be called with the stats lock held.
+ *
+ * Unregistering is not enough: a static counter is never pruned, so the old
+ * configuration would be reported next to the current one. */
+static void
+_remove_config_info_metric(MainLoop *self, GlobalConfig *cfg)
+{
+  StatsClusterLabel labels[CONFIG_INFO_LABELS_LEN];
+  StatsClusterKey k;
+
+  _set_config_info_key(&k, labels, cfg);
+  stats_unregister_counter(&self->metrics.config_info);
+  stats_remove_cluster(&k);
 }
 
 static void
@@ -320,6 +361,12 @@ main_loop_reload_config_apply(gpointer user_data)
   msg_verbose("New configuration initialized");
   persist_config_free(self->new_config->persist);
   self->new_config->persist = NULL;
+
+  stats_lock();
+  _remove_config_info_metric(self, self->old_config);
+  _register_config_info_metric(self, self->new_config);
+  stats_unlock();
+
   cfg_free(self->old_config);
   self->current_configuration = self->new_config;
   service_management_clear_status();
@@ -708,6 +755,7 @@ _unregister_metrics(MainLoop *self)
   stats_unregister_counter(&self->metrics.last_reload);
   stats_unregister_counter(&self->metrics.last_successful_reload);
   stats_unregister_counter(&self->metrics.last_cfgfile_mtime);
+  stats_unregister_counter(&self->metrics.config_info);
   stats_unlock();
 }
 
@@ -800,6 +848,10 @@ main_loop_read_and_init_config(MainLoop *self)
 
   if (options->check_startup)
     return 0;
+
+  stats_lock();
+  _register_config_info_metric(self, self->current_configuration);
+  stats_unlock();
 
   self->cfg_monitor = file_monitor_new(resolved_configurable_paths.cfgfilename);
   file_monitor_add_watch(self->cfg_monitor, _cfg_file_modified, self);
