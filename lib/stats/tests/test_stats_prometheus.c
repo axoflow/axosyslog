@@ -220,6 +220,7 @@ Test(stats_prometheus, test_prometheus_format_label_escaping)
     stats_cluster_label("quotes", "\"\"hello\""),
     stats_cluster_label("invalid_utf8", "a\xfa"),
     stats_cluster_label("utf8", "ű\"ő"),
+    stats_cluster_label_len("nul", 3, "\0" "a\0" "b", 4),
   };
   StatsCluster *cluster = test_single_cluster("test_name", labels, G_N_ELEMENTS(labels));
 
@@ -228,7 +229,8 @@ Test(stats_prometheus, test_prometheus_format_label_escaping)
                            "backslashes=\"a\\\\a\\\\t\\\\nb\","
                            "quotes=\"\\\"\\\"hello\\\"\","
                            "invalid_utf8=\"a\\\\xfa\","
-                           "utf8=\"ű\\\"ő\"} 0\n");
+                           "utf8=\"ű\\\"ő\","
+                           "nul=\"\\\\x00a\\\\x00b\"} 0\n");
 
   stats_cluster_free(cluster);
 }
