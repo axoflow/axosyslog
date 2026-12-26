@@ -46,10 +46,6 @@ typedef enum
 
   /* flush the infligh messages */
   LTF_FLUSH_NORMAL,
-
-  /* expedite flush, to be used at reload, when the persistency of the queue
-   * contents is ensured */
-  LTF_FLUSH_EXPEDITE,
 } LogThreadedFlushMode;
 
 typedef enum
