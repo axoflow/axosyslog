@@ -108,3 +108,46 @@ def test_all_filterx_types_in_failure_info(syslog_ng, config, filterx_value_type
 
     assert input_message in destination.read_log()
     assert syslog_ng.wait_for_message_in_console_log(failure_info_error)
+
+
+def _get_errors_of_failing_block(syslog_ng, config, failing_block):
+    source = config.create_example_msg_generator_source(num=1, template='"test message"')
+    fx_failure_info_enable = config.create_filterx("failure_info_enable(collect_falsy=true);")
+    failing_path = config.create_inner_logpath(statements=[config.create_filterx(failing_block)])
+
+    fx_failure_info_collect = config.create_filterx("$failure_info = failure_info();")
+    destination = config.create_file_destination(file_name="output.log", template='"${failure_info}\n"')
+    last_path = config.create_inner_logpath(statements=[fx_failure_info_collect, destination])
+
+    config.create_logpath(statements=[source, fx_failure_info_enable, failing_path, last_path])
+
+    syslog_ng.start(config)
+
+    return [error["error"] for block in json.loads(destination.read_log()) for error in block["errors"]]
+
+
+@pytest.mark.parametrize(
+    "failing_statement", [
+        'm = glob_match(nonexisting, other ?? "*");',
+        'm = glob_match(nonexisting, string({"k":?? other}));',
+        'd = {"k": 1}; m = glob_match(nonexisting, isset(d[other ?? "k"]) ? "a" : "b");',
+        'm = glob_match(nonexisting, regexp_subst(other ?? "abc", "b", "x"));',
+        'd = {}; m = glob_match(nonexisting, set_fields(d, overrides={"a": [other]}));',
+        'm = glob_match(nonexisting, format_syslog_5424("m", host=other));',
+        'm = glob_match(nonexisting, update_metric("m", labels={"k": other}));',
+        'd = {}; set_fields(d, defaults={"x": [other]}).y = nonexisting;',
+    ], ids=[
+        "null_coalesce",
+        "nullv_dict_element",
+        "isset",
+        "regexp_subst",
+        "set_fields",
+        "format_syslog_5424",
+        "update_metric",
+        "setattr",
+    ],
+)
+def test_first_failure_is_kept(syslog_ng, config, failing_statement):
+    errors = _get_errors_of_failing_block(syslog_ng, config, failing_statement)
+    assert errors[0] == 'No such variable: "nonexisting"'
+    assert all(errors)
