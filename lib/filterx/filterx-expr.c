@@ -118,10 +118,11 @@ filterx_expr_plus_assign_method(FilterXExpr *self, FilterXObject *value)
 
   FilterXObject *res = filterx_object_add_inplace(object, value);
   filterx_object_unref(object);
-  if (res && res != object)
+  /* add_inpace() returned a different object, store the replacement */
+  if (res && res != object && !filterx_expr_assign(self, &res))
     {
-      /* add_inpace() returned a different object, store the replacement */
-      filterx_expr_assign(self, &res);
+      filterx_object_unref(res);
+      return NULL;
     }
   return res;
 }
@@ -316,6 +317,10 @@ filterx_expr_optimize(FilterXExpr *self)
     return self;
 
   FilterXExpr *optimized = self->optimize(self);
+
+  /* not a failure, eval reports the errors if they still apply */
+  filterx_eval_clear_errors();
+
   if (!optimized)
     return self;
 

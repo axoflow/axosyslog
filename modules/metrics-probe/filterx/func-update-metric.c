@@ -106,7 +106,7 @@ exit:
   if (!success)
     {
       /* It would be nice to introduce a counter for this. */
-      filterx_eval_dump_errors("FilterX: update_metric() eval error, skipping");
+      filterx_eval_dump_and_clear_errors("FilterX: update_metric() eval error, skipping");
     }
 
   return filterx_boolean_new(TRUE);

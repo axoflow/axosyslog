@@ -205,6 +205,8 @@ _eval_regexp_search(FilterXExpr *s)
     result = _store_matches_to_dict(self->pattern, &state);
 
 exit:
+  if (result)
+    filterx_eval_dump_and_clear_errors("FilterX: regexp_search() suppressing error");
   filterx_expr_rematch_state_cleanup(&state);
   return result;
 }

@@ -43,6 +43,9 @@
 #include "filterx/expr-set-subscript.h"
 #include "filterx/expr-get-subscript.h"
 #include "filterx/func-cache-json-file.h"
+#include "filterx/func-str.h"
+#include "filterx/expr-arithmetic-operators.h"
+#include "filterx/expr-membership.h"
 
 #include "apphook.h"
 #include "scratch-buffers.h"
@@ -479,6 +482,36 @@ Test(filterx_expr, test_filterx_setattr_leaves_the_cached_json_file_intact)
   filterx_expr_unref(cache);
   g_unlink(path);
   g_free(path);
+}
+
+static void
+_assert_fails_only_at_eval(FilterXExpr *expr)
+{
+  expr = filterx_expr_optimize(expr);
+  cr_assert(not(filterx_expr_is_literal(expr)));
+  cr_assert(eq(int, filterx_eval_get_error_count(), 0));
+
+  cr_assert(zero(ptr, init_and_eval_expr(expr)));
+  cr_assert(eq(int, filterx_eval_get_error_count(), 1));
+
+  filterx_eval_clear_errors();
+  filterx_expr_unref(expr);
+}
+
+Test(filterx_expr, literal_expr_that_cannot_be_folded_fails_only_at_eval)
+{
+  _assert_fails_only_at_eval(filterx_operator_division_new(_int_literal(1), _int_literal(0)));
+
+  _assert_fails_only_at_eval(filterx_membership_in_new(filterx_literal_new(filterx_list_new()),
+                                                       filterx_literal_new(filterx_dict_new())));
+
+  GList *args = NULL;
+  args = g_list_append(args, filterx_function_arg_new(NULL, _int_literal(5)));
+  args = g_list_append(args, filterx_function_arg_new(NULL, filterx_literal_new(filterx_string_new("foo", -1))));
+  GError *error = NULL;
+  FilterXExpr *includes = filterx_function_includes_new(filterx_function_args_new(args, NULL), &error);
+  cr_assert(zero(ptr, error));
+  _assert_fails_only_at_eval(includes);
 }
 
 static void

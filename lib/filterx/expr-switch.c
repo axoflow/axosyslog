@@ -323,6 +323,7 @@ _find_matching_case(FilterXSwitch *self, FilterXObject *selector, GError **error
         return switch_case;
       if (*error)
         return NULL;
+      filterx_eval_dump_and_clear_errors("FilterX: switch case suppressing error");
     }
   return NULL;
 }

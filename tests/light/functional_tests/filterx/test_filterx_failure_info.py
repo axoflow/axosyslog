@@ -108,3 +108,93 @@ def test_all_filterx_types_in_failure_info(syslog_ng, config, filterx_value_type
 
     assert input_message in destination.read_log()
     assert syslog_ng.wait_for_message_in_console_log(failure_info_error)
+
+
+def _get_errors_of_failing_block(syslog_ng, config, failing_block):
+    source = config.create_example_msg_generator_source(num=1, template='"test message"')
+    fx_failure_info_enable = config.create_filterx("failure_info_enable(collect_falsy=true);")
+    failing_path = config.create_inner_logpath(statements=[config.create_filterx(failing_block)])
+
+    fx_failure_info_collect = config.create_filterx("$failure_info = failure_info();")
+    destination = config.create_file_destination(file_name="output.log", template='"${failure_info}\n"')
+    last_path = config.create_inner_logpath(statements=[fx_failure_info_collect, destination])
+
+    config.create_logpath(statements=[source, fx_failure_info_enable, failing_path, last_path])
+
+    syslog_ng.start(config)
+
+    return [error["error"] for block in json.loads(destination.read_log()) for error in block["errors"]]
+
+
+@pytest.mark.parametrize(
+    "failing_statement", [
+        'm = glob_match(nonexisting, other ?? "*");',
+        'm = glob_match(nonexisting, string({"k":?? other}));',
+        'd = {"k": 1}; m = glob_match(nonexisting, isset(d[other ?? "k"]) ? "a" : "b");',
+        'm = glob_match(nonexisting, regexp_subst(other ?? "abc", "b", "x"));',
+        'd = {}; m = glob_match(nonexisting, set_fields(d, overrides={"a": [other]}));',
+        'm = glob_match(nonexisting, format_syslog_5424("m", host=other));',
+        'm = glob_match(nonexisting, update_metric("m", labels={"k": other}));',
+        'd = {}; set_fields(d, defaults={"x": [other]}).y = nonexisting;',
+    ], ids=[
+        "null_coalesce",
+        "nullv_dict_element",
+        "isset",
+        "regexp_subst",
+        "set_fields",
+        "format_syslog_5424",
+        "update_metric",
+        "setattr",
+    ],
+)
+def test_first_failure_is_kept(syslog_ng, config, failing_statement):
+    errors = _get_errors_of_failing_block(syslog_ng, config, failing_statement)
+    assert errors[0] == 'No such variable: "nonexisting"'
+    assert all(errors)
+
+
+@pytest.mark.parametrize(
+    "suppressed_error", [
+        "nonexisting.foo =?? null;",
+        'c = format_csv({"a": "1"}, columns=["a", null]);',
+        "d = {}; isset(d.a.b);",
+        "d = {}; isset(d[nonexisting]);",
+        "d = {}; isset(d[[1]]);",
+        "m = regexp_search(nonexisting, /foo/);",
+        "m = regexp_subst(5, /a/, 'b');",
+        "s = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!'; m = s =~ /^(a+)+$/;",
+        "switch ($MSG) { case nonexisting: a = 1; default: a = 2; };",
+        "switch (5) { case nonexisting..7: a = 1; default: a = 2; };",
+        "switch (5) { case 3..nonexisting: a = 1; default: a = 2; };",
+        "r = otel_resource(); set_fields(r, overrides={\"dropped_attributes_count\": [\"invalid\", 5]});",
+        "key = \"\"; update_metric(key);",
+    ], ids=[
+        "setattr_null",
+        "format_csv_invalid_column",
+        "isset_missing_parent",
+        "isset_missing_key_variable",
+        "isset_invalid_key",
+        "regexp_search",
+        "regexp_subst",
+        "regexp_match_limit",
+        "switch_case",
+        "switch_range_lower",
+        "switch_range_upper",
+        "set_fields",
+        "update_metric_empty_key",
+    ],
+)
+def test_suppressed_errors_are_not_in_failure_info(syslog_ng, config, suppressed_error):
+    errors = _get_errors_of_failing_block(syslog_ng, config, suppressed_error + " false;")
+    assert errors == ["bailing out due to a falsy expr: false"]
+
+
+def test_isset_keeps_the_errors_of_earlier_arguments(syslog_ng, config):
+    errors = _get_errors_of_failing_block(syslog_ng, config, 'd = {}; m = glob_match(nonexisting, isset(d.p) ? d.p : "*");')
+    assert errors[0] == 'No such variable: "nonexisting"'
+
+
+def test_plus_assign_fails_when_the_result_cannot_be_stored(syslog_ng, config):
+    errors = _get_errors_of_failing_block(syslog_ng, config, '$PRIORITY += "x";')
+    assert len(errors) == 1
+    assert "Macro based variable cannot be changed" in errors[0]

@@ -104,7 +104,7 @@ log_filterx_pipe_init(LogPipe *s)
 
   gboolean success = _initialize_block(self, &compile_context);
   if (!success)
-    filterx_eval_dump_errors("FILTERX ERROR");
+    filterx_eval_dump_and_clear_errors("FILTERX ERROR");
 
   filterx_eval_end_compile(&compile_context);
   return success;

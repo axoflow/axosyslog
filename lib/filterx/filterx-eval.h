@@ -113,7 +113,7 @@ EVTTAG *filterx_eval_format_error_location_tag(gint index);
 void filterx_eval_clear_errors(void);
 EVTTAG *filterx_eval_format_error_index_tag(gint index, gchar *buf);
 EVTTAG *filterx_format_eval_result(FilterXEvalResult result);
-void filterx_eval_dump_errors(const gchar *message);
+void _filterx_eval_dump_and_clear_errors(const gchar *message);
 
 void filterx_eval_begin_context(FilterXEvalContext *context, FilterXEvalContext *previous_context,
                                 FilterXScope *scope_storage, LogMessage *msg);
@@ -164,6 +164,18 @@ void filterx_eval_set_control_modifier(FilterXEvalContext *context, FilterXEvalC
 void filterx_eval_enable_failure_info(FilterXEvalContext *context, gboolean collect_falsy);
 void filterx_eval_clear_failure_info(FilterXEvalContext *context);
 GArray *filterx_eval_get_failure_info(FilterXEvalContext *context);
+
+/* Drops every error collected so far, logging them first in debug mode.
+ * Evaluation stops at the first failure that is not suppressed, so whatever
+ * is there when an expression suppresses its own failure can be dropped. */
+static inline void
+filterx_eval_dump_and_clear_errors(const gchar *message)
+{
+  FilterXEvalContext *context = filterx_eval_get_context();
+
+  if (G_UNLIKELY(context && context->error_count))
+    _filterx_eval_dump_and_clear_errors(message);
+}
 
 static inline void
 filterx_eval_set_current_frame_meta(FilterXEvalContext *context, FilterXObject *meta)
