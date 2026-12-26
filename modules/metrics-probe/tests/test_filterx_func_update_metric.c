@@ -277,7 +277,7 @@ Test(filterx_func_update_metric, set_rejects_negative)
                                            NULL);
   cr_assert(filterx_expr_init(negative, configuration));
 
-  /* filterx_eval_dump_errors() only logs the pushed error when debug_flag is set */
+  /* filterx_eval_dump_and_clear_errors() only logs the pushed error when debug_flag is set */
   debug_flag = TRUE;
   start_grabbing_messages();
   cr_assert(_eval(negative));

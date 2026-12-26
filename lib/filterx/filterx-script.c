@@ -149,7 +149,7 @@ filterx_script_init(FilterXScript *self)
   filterx_eval_begin_compile(&compile_context, self->cfg);
   gboolean success = _initialize_block(self);
   if (!success)
-    filterx_eval_dump_errors("FILTERX ERROR");
+    filterx_eval_dump_and_clear_errors("FILTERX ERROR");
   filterx_eval_end_compile(&compile_context);
 
   return success;

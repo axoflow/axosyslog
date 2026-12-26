@@ -398,7 +398,7 @@ _literal_dict_store_elem(FilterXLiteralContainer *self, FilterXObject *dict_ref,
     {
       if (!value)
         {
-          filterx_eval_dump_errors("FilterX: null coalesce assignment suppressing error");
+          filterx_eval_dump_and_clear_errors("FilterX: null coalesce assignment suppressing error");
         }
       else if (filterx_object_extract_null(value))
         {

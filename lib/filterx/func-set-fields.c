@@ -119,7 +119,7 @@ _set_with_fallbacks(FilterXObject *dict, FilterXObject *key, GPtrArray *values)
       FilterXObject *value_obj = filterx_expr_eval(value);
       if (!value_obj)
         {
-          filterx_eval_dump_errors("FilterX: set_fields(): eval error, skipping");
+          filterx_eval_dump_and_clear_errors("FilterX: set_fields(): eval error, skipping");
           continue;
         }
 
