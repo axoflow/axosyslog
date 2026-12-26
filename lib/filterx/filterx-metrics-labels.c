@@ -321,7 +321,7 @@ _format_dict_to_store(FilterXObject *obj, DynMetricsStore *store, StatsClusterLa
 
 static gboolean
 _format_expr(FilterXExpr *expr, DynMetricsStore *store, StatsClusterLabel **labels, gsize *len,
-             FilterXObject **owner)
+             StatsClusterLabelsBlob *blob, FilterXObject **owner)
 {
   FilterXObject *obj = filterx_expr_eval_typed(expr);
   if (!obj)
@@ -335,6 +335,8 @@ _format_expr(FilterXExpr *expr, DynMetricsStore *store, StatsClusterLabel **labe
       /* the labels borrow from obj, which may be a temporary */
       *labels = filterx_object_metrics_labels_get_value_ref(typed_obj, len);
       g_assert(labels);
+      if (blob)
+        filterx_object_metrics_labels_get_blob(typed_obj, blob);
       *owner = obj;
       return TRUE;
     }
@@ -360,18 +362,23 @@ _format_label_to_store(gpointer data, gpointer user_data)
 /* NOTE: Names and values of the labels are stored in ScratchBuffers, or
  * in a metrics_labels object: then *@owner is set to a reference to it,
  * which the caller releases once it is done with the labels, NULL
- * otherwise. */
+ * otherwise.  @blob is optional: it is set to the labels packed into one
+ * block when they come from a metrics_labels object, which keeps one; its
+ * data is NULL otherwise */
 gboolean
 filterx_metrics_labels_format(FilterXMetricsLabels *self, DynMetricsStore *store,
-                              StatsClusterLabel **labels, gsize *len, FilterXObject **owner)
+                              StatsClusterLabel **labels, gsize *len, StatsClusterLabelsBlob *blob,
+                              FilterXObject **owner)
 {
   dyn_metrics_store_reset_labels_cache(store);
   *owner = NULL;
+  if (blob)
+    blob->data = NULL;
 
   gboolean success;
   if (self->expr)
     {
-      success = _format_expr(self->expr, store, labels, len, owner);
+      success = _format_expr(self->expr, store, labels, len, blob, owner);
     }
   else
     {
