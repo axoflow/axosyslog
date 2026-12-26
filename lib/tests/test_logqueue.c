@@ -287,6 +287,32 @@ Test(logqueue, log_queue_fifo_rewind_all_and_memory_usage)
   log_queue_unref(q);
 }
 
+Test(logqueue, log_queue_fifo_rewind_all_keeps_the_order_of_messages)
+{
+  LogQueue *q = log_queue_fifo_new(OVERFLOW_SIZE, NULL, STATS_LEVEL0, NULL, NULL);
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT_NOACK;
+
+  for (gint i = 1; i <= 5; i++)
+    {
+      LogMessage *msg = log_msg_new_empty();
+      msg->rcptid = i;
+      log_queue_push_tail(q, msg, &path_options);
+    }
+
+  send_some_messages(q, 3, FALSE);
+  log_queue_rewind_backlog_all(q);
+
+  for (gint i = 1; i <= 5; i++)
+    {
+      LogMessage *msg = log_queue_pop_head(q, &path_options);
+      cr_assert(eq(u64, msg->rcptid, i));
+      log_msg_unref(msg);
+    }
+
+  log_queue_ack_backlog(q, 5);
+  log_queue_unref(q);
+}
+
 Test(logqueue, log_queue_fifo_should_drop_only_non_flow_controlled_messages,
      .description = "Flow-controlled messages should never be dropped")
 {
