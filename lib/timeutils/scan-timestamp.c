@@ -539,3 +539,72 @@ scan_rfc5424_timestamp(const guchar **data, gint *length, WallClockTime *wct)
   *length = left;
   return TRUE;
 }
+
+static gboolean
+_scan_hex(const guchar **data, gint *length, gint digits, guint64 *value)
+{
+  const guchar *src = *data;
+  guint64 v = 0;
+
+  if (*length < digits)
+    return FALSE;
+
+  for (gint i = 0; i < digits; i++)
+    {
+      gint d = g_ascii_xdigit_value(src[i]);
+      if (d < 0)
+        return FALSE;
+      v = (v << 4) | d;
+    }
+  *value = v;
+  *data += digits;
+  *length -= digits;
+  return TRUE;
+}
+
+/* TAI64 labels store 2^62 + TAI seconds, and daemontools' tai64n (as
+ * well as tai64nlocal) treats TAI as UTC + 10 seconds, ignoring leap
+ * seconds.  We do the same, so that we match tai64nlocal. */
+#define TAI64_UNIX_EPOCH ((G_GUINT64_CONSTANT(1) << 62) + 10)
+#define TAI64_SECS_DIGITS 16
+#define TAI64_NSECS_DIGITS 8
+
+/* Parses a TAI64N label as written by multilog/tai64n: an optional "@",
+ * 16 hex digits of seconds and 8 hex digits of nanoseconds, followed by a
+ * space or the end of the input.  A plain TAI64 label (without the
+ * nanoseconds) is accepted as well.  The result has the local timezone
+ * offset, just like strptime("%s") does.  */
+gboolean
+scan_tai64n_timestamp(const guchar **data, gint *length, UnixTime *ut)
+{
+  const guchar *src = *data;
+  gint left = *length;
+  guint64 secs, nsecs = 0;
+
+  if (left > 0 && *src == '@')
+    {
+      src++;
+      left--;
+    }
+
+  if (!_scan_hex(&src, &left, TAI64_SECS_DIGITS, &secs))
+    return FALSE;
+
+  if (left > 0 && *src != ' ' && !_scan_hex(&src, &left, TAI64_NSECS_DIGITS, &nsecs))
+    return FALSE;
+
+  if (left > 0 && *src != ' ')
+    return FALSE;
+
+  /* labels before 1970 or beyond 2^63 are not valid in this context */
+  if (secs < TAI64_UNIX_EPOCH || secs >= (G_GUINT64_CONSTANT(1) << 63) || nsecs >= 1000000000)
+    return FALSE;
+
+  ut->ut_sec = (gint64)(secs - TAI64_UNIX_EPOCH);
+  ut->ut_usec = nsecs / 1000;
+  ut->ut_gmtoff = get_local_timezone_ofs(ut->ut_sec);
+
+  *data = src;
+  *length = left;
+  return TRUE;
+}

@@ -581,6 +581,83 @@ Test(scan_day_abbrev, invalid_day_names)
 }
 
 
+static gboolean
+_parse_tai64n(const gchar *ts, gchar isotimestamp[CONVERTED_TS_SIZE], gint *remaining)
+{
+  UnixTime stamp = UNIX_TIME_INIT;
+  const guchar *data = (const guchar *) ts;
+  gint length = strlen(ts);
+
+  if (!scan_tai64n_timestamp(&data, &length, &stamp))
+    {
+      cr_assert(eq(ptr, (gpointer) data, (gpointer) ts));
+      return FALSE;
+    }
+  cr_assert(eq(ptr, (gpointer) data, (gpointer) &ts[strlen(ts) - length]));
+
+  GString *result = g_string_new("");
+  append_format_unix_time(&stamp, result, TS_FMT_ISO, stamp.ut_gmtoff, 3);
+  g_strlcpy(isotimestamp, result->str, CONVERTED_TS_SIZE);
+  g_string_free(result, TRUE);
+  *remaining = length;
+  return TRUE;
+}
+
+#define _expect_tai64n_timestamp_eq(ts, expected, expected_remaining) \
+  ({ \
+    gchar converted[CONVERTED_TS_SIZE] = ""; \
+    gint remaining = -1; \
+    cr_assert(_parse_tai64n(ts, converted, &remaining), "TAI64N parsing failed, ts=%s", ts); \
+    cr_expect(eq(str, converted, (gchar *) expected), "ts=%s", ts); \
+    cr_expect(eq(int, remaining, expected_remaining), "ts=%s", ts); \
+  })
+
+#define _expect_tai64n_fails(ts) \
+  ({ \
+    gchar converted[CONVERTED_TS_SIZE]; \
+    gint remaining; \
+    cr_expect(not(_parse_tai64n(ts, converted, &remaining)), "TAI64N parsing succeeded unexpectedly, ts=%s", ts); \
+  })
+
+Test(parse_timestamp, tai64n)
+{
+  /* 2026-12-04 13:00:03.278788500 UTC, local offset is used as with strptime("%s") */
+  _expect_tai64n_timestamp_eq("@400000006b12b95d109df994", "2026-12-04T14:00:03.278+01:00", 0);
+  _expect_tai64n_timestamp_eq("@400000006b12b95d109df994 new msg 786602", "2026-12-04T14:00:03.278+01:00", 15);
+  _expect_tai64n_timestamp_eq("400000006b12b95d109DF994", "2026-12-04T14:00:03.278+01:00", 0);
+
+  /* summer time is applied by the instant, not by the current time */
+  _expect_tai64n_timestamp_eq("@400000006a0000000000000a", "2026-05-10T05:48:06.000+02:00", 0);
+
+  /* TAI64 without nanoseconds */
+  _expect_tai64n_timestamp_eq("@400000006b12b95d", "2026-12-04T14:00:03.000+01:00", 0);
+  _expect_tai64n_timestamp_eq("@400000006b12b95d foo", "2026-12-04T14:00:03.000+01:00", 4);
+
+  /* the unix epoch */
+  _expect_tai64n_timestamp_eq("@400000000000000a00000000", "1970-01-01T01:00:00.000+01:00", 0);
+}
+
+Test(parse_timestamp, tai64n_invalid)
+{
+  _expect_tai64n_fails("");
+  _expect_tai64n_fails("@");
+  _expect_tai64n_fails("@400000006b12b95");
+  _expect_tai64n_fails("@400000006b12b95d109df99");
+  _expect_tai64n_fails("@400000006b12b95d109df9945");
+  _expect_tai64n_fails("@400000006b12b95d109df99x");
+  _expect_tai64n_fails("@400000006b12b95d109df994:");
+  _expect_tai64n_fails("@@400000006b12b95d109df994");
+  _expect_tai64n_fails("@ 400000006b12b95d109df994");
+
+  /* before 1970 */
+  _expect_tai64n_fails("@4000000000000009109df994");
+  _expect_tai64n_fails("@3fffffff6b12b95d109df994");
+  /* beyond 2^63 */
+  _expect_tai64n_fails("@800000006b12b95d109df994");
+  /* nanoseconds out of range */
+  _expect_tai64n_fails("@400000006b12b95d3b9aca00");
+}
+
 void
 setup(void)
 {
