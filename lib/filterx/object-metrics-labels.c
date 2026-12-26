@@ -314,35 +314,29 @@ _free(FilterXObject *s)
   filterx_object_free_method(s);
 }
 
-/* names are not necessarily NUL terminated */
-static gint
-_label_cmp(const StatsClusterLabel *lhs, const StatsClusterLabel *rhs)
-{
-  gint result = memcmp(lhs->name, rhs->name, MIN(lhs->name_len, rhs->name_len));
-  if (result)
-    return result;
-  return (gint) lhs->name_len - (gint) rhs->name_len;
-}
-
-/* Sorts the labels and keeps the last one of those with the same name:
- * g_array_sort() is stable, so that one comes last among them. */
+/* The sort is stable, so of the labels sharing a name, the one set last
+ * ends its run: keep that one.  Done in place, the labels only move towards
+ * the front, nothing is allocated. */
 static void
 _dedup(FilterXObjectMetricsLabels *self)
 {
-  g_array_sort(self->labels, (GCompareFunc) _label_cmp);
-  self->sorted = TRUE;
-
   StatsClusterLabel *labels = (StatsClusterLabel *) self->labels->data;
   guint len = self->labels->len;
+
+  if (!self->sorted)
+    stats_cluster_labels_sort(labels, len);
+
   guint kept = 0;
   for (guint i = 0; i < len; i++)
     {
-      if (i + 1 < len && _label_cmp(&labels[i], &labels[i + 1]) == 0)
+      if (i + 1 < len && stats_cluster_label_name_equals(&labels[i], labels[i + 1].name, labels[i + 1].name_len))
         continue;
       labels[kept++] = labels[i];
     }
+
   g_array_set_size(self->labels, kept);
 
+  self->sorted = TRUE;
   self->deduped = TRUE;
 }
 
@@ -353,7 +347,7 @@ filterx_object_metrics_labels_get_value_ref(FilterXObject *s, gsize *len)
 
   if (!self->sorted)
     {
-      g_array_sort(self->labels, (GCompareFunc) _label_cmp);
+      stats_cluster_labels_sort((StatsClusterLabel *) self->labels->data, self->labels->len);
       self->sorted = TRUE;
     }
 
