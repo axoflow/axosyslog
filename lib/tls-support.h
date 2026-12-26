@@ -25,6 +25,33 @@
 
 /* this header is about Thread Local Storage and not about Transport Layer Security */
 
+/*
+ * Thread local variables of a single .c file:
+ *
+ *   TLS_BLOCK_START
+ *   {
+ *     gint counter;
+ *   }
+ *   TLS_BLOCK_END;
+ *
+ *   #define counter __tls_deref(counter)
+ *
+ * Thread local variables that a header exposes, e.g. for an inline fast
+ * path, live in a named block.  The header declares it:
+ *
+ *   TLS_BLOCK_START_NAMED(foo)
+ *   {
+ *     gint counter;
+ *   }
+ *   TLS_BLOCK_END_NAMED(foo);
+ *
+ * exactly one .c file defines it:
+ *
+ *   TLS_BLOCK_DEFINE(foo);
+ *
+ * and the variables are accessed as __tls_deref_named(foo, counter).
+ */
+
 #include <syslog-ng-config.h>
 
 #ifndef SYSLOG_NG_HAVE_THREAD_KEYWORD
@@ -32,10 +59,10 @@
 #include <stdlib.h>
 #include <pthread.h>
 
-static struct __tls_variables *
+static void *
 __tls_init_thread(pthread_key_t key, size_t size)
 {
-  struct __tls_variables *ptr;
+  void *ptr;
 
   ptr = calloc(1, size);
   if (!ptr)
@@ -45,9 +72,9 @@ __tls_init_thread(pthread_key_t key, size_t size)
   return ptr;
 }
 
-static inline struct __tls_variables *__tls_deref_helper(pthread_key_t key, size_t size)
+static inline void *__tls_deref_helper(pthread_key_t key, size_t size)
 {
-  struct __tls_variables *ptr;
+  void *ptr;
 
   ptr = pthread_getspecific(key);
   if (!ptr)
@@ -68,6 +95,28 @@ static inline struct __tls_variables *__tls_deref_helper(pthread_key_t key, size
 
 #define __tls_deref(var)   (*({ struct __tls_variables *__ptr = __tls_deref_helper(__tls_key, sizeof(struct __tls_variables)); &__ptr->var; }))
 
+#define TLS_BLOCK_START_NAMED(name)                             \
+  extern pthread_key_t __tls_key_ ## name;                      \
+  struct __tls_variables_ ## name
+
+#define TLS_BLOCK_END_NAMED(name)
+
+#define TLS_BLOCK_DEFINE(name)                                  \
+  pthread_key_t __tls_key_ ## name;                             \
+  static void __attribute__((constructor))                      \
+  __tls_init_key_ ## name(void)                                 \
+  {                                                             \
+    pthread_key_create(&__tls_key_ ## name, free);              \
+  }                                                             \
+  extern pthread_key_t __tls_key_ ## name
+
+#define __tls_deref_named(name, var)                                                    \
+  (*({                                                                                  \
+    struct __tls_variables_ ## name *__ptr =                                            \
+      __tls_deref_helper(__tls_key_ ## name, sizeof(struct __tls_variables_ ## name));  \
+    &__ptr->var;                                                                        \
+  }))
+
 #define __thread #
 
 #else  /* SYSLOG_NG_HAVE_TLS */
@@ -81,6 +130,18 @@ static inline struct __tls_variables *__tls_deref_helper(pthread_key_t key, size
 
 
 #define __tls_deref(var)   (__tls.var)
+
+#define TLS_BLOCK_START_NAMED(name)             \
+  struct __tls_variables_ ## name
+
+#define TLS_BLOCK_END_NAMED(name)               \
+  ;                                             \
+  extern __thread struct __tls_variables_ ## name __tls_ ## name
+
+#define TLS_BLOCK_DEFINE(name)                  \
+  __thread struct __tls_variables_ ## name __tls_ ## name
+
+#define __tls_deref_named(name, var)   (__tls_ ## name.var)
 
 #endif
 
