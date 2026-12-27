@@ -38,6 +38,7 @@
 #include "logqueue-disk.h"
 #include "logqueue-disk-reliable.h"
 #include "logqueue-disk-non-reliable.h"
+#include "diskq-global-sync.h"
 
 static void
 _assert_file_exists(const gchar *filename)
@@ -211,6 +212,8 @@ _destroy_queue(LogQueue *queue, DiskQueueOptions *options)
   log_queue_unref(queue);
   disk_queue_options_destroy(options);
   unlink(filename);
+  /* the next file with this name is not the one we stopped */
+  diskq_global_sync_forget_stopped_file(filename);
   g_free(filename);
 }
 
@@ -664,6 +667,167 @@ StaticParameterizedTest(PowerLossParams *params, power_loss_params, logqueue_dis
   g_string_free(old_content, TRUE);
   g_free(crashed_filename);
   g_free(filename);
+  stop_grabbing_messages();
+}
+
+static gboolean
+_is_marked_as_stopped_cleanly(const gchar *filename)
+{
+  GString *content = _read_file(filename);
+  gboolean result = ((QDiskFileHeader *) content->str)->stopped_cleanly;
+  g_string_free(content, TRUE);
+  return result;
+}
+
+/* there has to be a queue that was started or stopped since the last sync */
+static void
+_run_global_sync(void)
+{
+  cr_assert(eq(int, diskq_global_sync_run(), SYSLOG_NG_HAVE_DECL_SYNCFS));
+}
+
+/* without syncfs() we do not know when the file is on the disk, so it must not be marked */
+static void
+_assert_marked_after_global_sync(const gchar *filename)
+{
+  cr_assert(eq(int, _is_marked_as_stopped_cleanly(filename), SYSLOG_NG_HAVE_DECL_SYNCFS));
+}
+
+StaticParameterizedTest(gboolean *reliable, reliable_params, logqueue_disk, queue_is_only_marked_after_a_clean_stop)
+{
+  gchar *filename = g_strdup_printf("clean_stop_%d.qf", *reliable);
+  DiskQueueOptions options;
+  LogQueue *queue = _create_queue(&options, *reliable, filename);
+  gboolean persistent;
+
+  cr_assert(log_queue_disk_start(queue));
+  _push_message(queue, 0, NULL);
+  cr_assert(not(_is_marked_as_stopped_cleanly(filename)));
+
+  cr_assert(log_queue_disk_stop(queue, &persistent));
+  cr_assert(not(_is_marked_as_stopped_cleanly(filename)), "The file is marked before it is on the disk");
+  _run_global_sync();
+  _assert_marked_after_global_sync(filename);
+
+  cr_assert(log_queue_disk_start(queue));
+  cr_assert(not(_is_marked_as_stopped_cleanly(filename)));
+  diskq_global_sync_run();
+  cr_assert(not(_is_marked_as_stopped_cleanly(filename)));
+  cr_assert(eq(i64, log_queue_get_length(queue), 1));
+  cr_assert(eq(int, _pop_message(queue), 0));
+
+  _destroy_queue(queue, &options);
+  g_free(filename);
+}
+
+/* Older versions leave the mark set when they change the file, as they do not know about it, but they write their own
+ * version to the header. */
+StaticParameterizedTest(gboolean *reliable, reliable_params, logqueue_disk,
+                        queue_changed_by_an_older_version_is_checked)
+{
+  gchar *filename = g_strdup_printf("older_version_%d.qf", *reliable);
+  unlink(filename);
+
+  DiskQueueOptions options;
+  LogQueue *queue = _create_queue(&options, *reliable, filename);
+  gboolean persistent;
+
+  cr_assert(log_queue_disk_start(queue));
+  for (gint i = 0; i < 10; i++)
+    _push_message(queue, i, NULL);
+  gint64 end = qdisk_get_writer_head(((LogQueueDisk *) queue)->qdisk);
+  cr_assert(log_queue_disk_stop(queue, &persistent));
+  _run_global_sync();
+  _assert_marked_after_global_sync(filename);
+
+  GString *content = _read_file(filename);
+  ((QDiskFileHeader *) content->str)->version = 3;
+  g_string_truncate(content, end / 2);
+  cr_assert(g_file_set_contents(filename, content->str, content->len, NULL));
+  g_string_free(content, TRUE);
+
+  cr_assert(log_queue_disk_start(queue));
+  gint kept = log_queue_get_length(queue);
+  cr_assert(gt(int, kept, 0));
+  cr_assert(lt(int, kept, 10));
+  _assert_counters(queue, kept, 10 - kept);
+
+  _push_message(queue, FIRST_AFTER_RESTART, NULL);
+  for (gint i = 0; i < kept; i++)
+    cr_assert(eq(int, _pop_message(queue), i));
+  cr_assert(eq(int, _pop_message(queue), FIRST_AFTER_RESTART));
+
+  _destroy_queue(queue, &options);
+  g_free(filename);
+}
+
+/* e.g. if an option of the disk-buffer changes at reload */
+StaticParameterizedTest(gboolean *reliable, reliable_params, logqueue_disk,
+                        queue_restarted_before_the_sync_is_not_checked)
+{
+  gchar *filename = g_strdup_printf("restart_before_sync_%d.qf", *reliable);
+  DiskQueueOptions options;
+  LogQueue *queue = _create_queue(&options, *reliable, filename);
+  gboolean persistent;
+  start_grabbing_messages();
+
+  cr_assert(log_queue_disk_start(queue));
+  _push_message(queue, 0, NULL);
+  cr_assert(log_queue_disk_stop(queue, &persistent));
+
+  cr_assert(log_queue_disk_start(queue));
+  cr_assert(not(find_grabbed_message("was not stopped cleanly")));
+  cr_assert(eq(i64, log_queue_get_length(queue), 1));
+
+  _run_global_sync();
+  cr_assert(not(_is_marked_as_stopped_cleanly(filename)), "The file is marked while it is in use");
+
+  _destroy_queue(queue, &options);
+  g_free(filename);
+  stop_grabbing_messages();
+}
+
+Test(logqueue_disk, queue_with_fsync_is_marked_without_the_global_sync)
+{
+  const gchar *filename = "clean_stop_fsync.rqf";
+  DiskQueueOptions options;
+  LogQueue *queue = _create_queue(&options, TRUE, filename);
+  disk_queue_options_set_fsync(&options, TRUE);
+  gboolean persistent;
+
+  cr_assert(log_queue_disk_start(queue));
+  _push_message(queue, 0, NULL);
+  cr_assert(log_queue_disk_stop(queue, &persistent));
+  cr_assert(_is_marked_as_stopped_cleanly(filename));
+
+  _destroy_queue(queue, &options);
+}
+
+Test(logqueue_disk, queue_is_not_marked_if_the_global_sync_fails)
+{
+  const gchar *dir = "failed_sync", *moved_dir = "failed_sync_moved";
+  const gchar *filename = "failed_sync/queue.rqf";
+  DiskQueueOptions options;
+  gboolean persistent;
+  start_grabbing_messages();
+
+  cr_assert(eq(int, mkdir(dir, 0700), 0));
+  LogQueue *queue = _create_queue(&options, TRUE, filename);
+  cr_assert(log_queue_disk_start(queue));
+  _push_message(queue, 0, NULL);
+  cr_assert(log_queue_disk_stop(queue, &persistent));
+
+  cr_assert(eq(int, rename(dir, moved_dir), 0));
+  cr_assert(not(diskq_global_sync_run()));
+  assert_grabbed_log_contains("Error syncing disk-queue files");
+  cr_assert(eq(int, rename(moved_dir, dir), 0));
+
+  /* the failed sync does not count later either */
+  cr_assert(diskq_global_sync_run());
+  cr_assert(not(_is_marked_as_stopped_cleanly(filename)));
+
+  _destroy_queue(queue, &options);
+  rmdir(dir);
   stop_grabbing_messages();
 }
 

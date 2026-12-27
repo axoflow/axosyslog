@@ -16,7 +16,9 @@ modules_diskq_libsyslog_ng_disk_buffer_la_SOURCES = \
   modules/diskq/qdisk.h \
   modules/diskq/qdisk.c \
   modules/diskq/diskq-global-metrics.h \
-  modules/diskq/diskq-global-metrics.c
+  modules/diskq/diskq-global-metrics.c \
+  modules/diskq/diskq-global-sync.h \
+  modules/diskq/diskq-global-sync.c
 
 modules_diskq_libsyslog_ng_disk_buffer_la_CPPFLAGS = \
   $(AM_CPPFLAGS) \

@@ -273,7 +273,8 @@ _recover_and_check(const GString *header, const GString *records, const gchar *c
   cr_assert(qdisk_get_next_head_position(qdisk) == qdisk_get_writer_head(qdisk),
             "The length does not match the records, %s", context);
 
-  qdisk_stop(qdisk, NULL, NULL);
+  /* only close the file, its records would not be checked at the next start after a clean stop */
+  qdisk_unload_hdr(qdisk);
   qdisk_free(qdisk);
   _options_free(options);
   unlink(crashed_filename);

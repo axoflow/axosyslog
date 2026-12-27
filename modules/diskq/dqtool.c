@@ -30,6 +30,7 @@
 #include "logqueue-disk.h"
 #include "logqueue-disk-reliable.h"
 #include "logqueue-disk-non-reliable.h"
+#include "diskq-global-sync.h"
 #include "logmsg/logmsg-serialize.h"
 #include "scratch-buffers.h"
 #include "mainloop.h"
@@ -830,6 +831,8 @@ main(int argc, char *argv[])
   log_template_global_init();
   log_msg_global_init();
   gint result = modes[mode].main(argc, argv);
+  if (!diskq_global_sync_run())
+    result = 1;
   log_msg_global_deinit();
   scratch_buffers_allocator_deinit();
   scratch_buffers_global_deinit();

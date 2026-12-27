@@ -22,6 +22,7 @@
  */
 
 #include "qdisk.h"
+#include "diskq-global-sync.h"
 #include "logpipe.h"
 #include "messages.h"
 #include "serialize.h"
@@ -54,7 +55,7 @@
 
 #define PATH_QDISK              PATH_LOCALSTATEDIR
 
-#define QDISK_HDR_VERSION_CURRENT 3
+#define QDISK_HDR_VERSION_CURRENT 4
 
 #define QDISK_FILENAME_PREFIX "syslog-ng-"
 #define QDISK_FILENAME_IDX_FMT "%05d"
@@ -83,6 +84,10 @@ struct _QDisk
 
   /* number of messages missing from the file when it was loaded */
   gint64 lost_messages;
+  /* a record could not be read, see _check_records() */
+  gboolean damaged;
+  /* the file was stopped cleanly, but it is not marked yet, see diskq-global-sync.c */
+  gboolean stopped_by_this_process;
 
   /* fsync(yes) only: heads in the header that was last synced to the disk,
    * a power loss may take us back to these */
@@ -1104,7 +1109,10 @@ _try_reading_record_length(QDisk *self, gint64 position, guint32 *record_length)
   gssize bytes_read = _read_record_length_from_disk(self, position, &read_record_length);
 
   if (!_is_record_length_valid(self, bytes_read, read_record_length, position))
-    return FALSE;
+    {
+      self->damaged = TRUE;
+      return FALSE;
+    }
 
   *record_length = read_record_length;
   return TRUE;
@@ -1118,6 +1126,7 @@ _read_record_from_disk(QDisk *self, gint64 position, GString *record, guint32 re
   gssize bytes_read = pread(self->fd, record->str, record_length, position + sizeof(record_length));
   if (bytes_read != record_length)
     {
+      self->damaged = TRUE;
       msg_error("Error reading disk-queue file",
                 evt_tag_str("filename", self->filename),
                 evt_tag_str("error", bytes_read < 0 ? g_strerror(errno) : "short read"),
@@ -1490,7 +1499,8 @@ static inline gboolean
 _has_to_check_records(QDisk *self)
 {
   /* we do not know for sure where the file wraps with use_v1_wrap_condition */
-  return !self->options->read_only && !self->hdr->use_v1_wrap_condition;
+  return !self->options->read_only && !self->hdr->stopped_cleanly && !self->stopped_by_this_process &&
+         !self->hdr->use_v1_wrap_condition;
 }
 
 static gboolean
@@ -1761,6 +1771,12 @@ _upgrade_header(QDisk *self)
       self->hdr->capacity_bytes = self->options->capacity_bytes;
     }
 
+  if (self->hdr->version < 4)
+    {
+      /* an older version changed the file since this was set, but it only knows about the version */
+      self->hdr->stopped_cleanly = FALSE;
+    }
+
   self->hdr->version = QDISK_HDR_VERSION_CURRENT;
 }
 
@@ -1900,6 +1916,9 @@ _autodetect_capacity_bytes(QDisk *self)
  * it would be lost too.  To avoid that, follow the records from the backlog
  * head, which has to take us exactly to the write head.  If it does not, move
  * the write head back to the end of the last good record.
+ *
+ * This needs a read for each record in the queue, so it is only done if the
+ * queue was not stopped cleanly.
  */
 
 /* where the reader continues once it is at this position */
@@ -2055,7 +2074,7 @@ _check_records(QDisk *self)
     }
 
   gint64 stored_messages = self->hdr->length + self->hdr->backlog_len;
-  msg_info("Checking the messages of the disk-queue file",
+  msg_info("Disk-queue file was not stopped cleanly, checking its messages",
            evt_tag_str("filename", self->filename),
            evt_tag_long("number_of_messages", stored_messages));
 
@@ -2112,6 +2131,47 @@ _check_records(QDisk *self)
   self->hdr->length = chain.messages - chain.backlog_len;
 }
 
+static void
+_mark_file_in_use(QDisk *self)
+{
+  gboolean stopped_cleanly = self->hdr->stopped_cleanly;
+
+  self->hdr->stopped_cleanly = FALSE;
+
+  if (_is_fsync_enabled(self))
+    _sync_whole_file(self);
+  else if (stopped_cleanly)
+    diskq_global_sync_file_started(self->filename);
+}
+
+static void
+_mark_file_as_stopped_cleanly(QDisk *self)
+{
+  if (self->damaged)
+    return;
+
+  if (!_is_fsync_enabled(self))
+    diskq_global_sync_file_stopped(self->filename);
+  else if (_sync_records(self))
+    self->hdr->stopped_cleanly = TRUE;
+}
+
+/* The records must be on the disk by now.  The mark is not synced: if it is lost, the records are checked at the next
+ * start. */
+gboolean
+qdisk_mark_file_as_stopped_cleanly(const gchar *filename)
+{
+  const guint8 stopped_cleanly = TRUE;
+  gint fd = open(filename, O_LARGEFILE | O_CLOEXEC | O_RDWR);
+  if (fd < 0)
+    return FALSE;
+
+  gboolean success = pwrite(fd, &stopped_cleanly, sizeof(stopped_cleanly),
+                            offsetof(QDiskFileHeader, stopped_cleanly)) == sizeof(stopped_cleanly);
+  close(fd);
+  return success;
+}
+
 static gboolean
 _load_qdisk_file(QDisk *self, QDiskMemQLoadFunc func, gpointer user_data)
 {
@@ -2128,8 +2188,8 @@ _load_qdisk_file(QDisk *self, QDiskMemQLoadFunc func, gpointer user_data)
     _check_records(self);
 
   /* must precede the capacity change, which may truncate the file */
-  if (_is_fsync_enabled(self))
-    _sync_whole_file(self);
+  if (!self->options->read_only)
+    _mark_file_in_use(self);
 
   qdisk_update_capacity_bytes_if_needed(self);
 
@@ -2239,6 +2299,8 @@ qdisk_start(QDisk *self, QDiskMemQLoadFunc func, gpointer user_data)
   g_assert(self->filename);
 
   self->lost_messages = 0;
+  self->damaged = FALSE;
+  self->stopped_by_this_process = !self->options->read_only && diskq_global_sync_forget_stopped_file(self->filename);
 
   struct stat st;
   gboolean file_exists = stat(self->filename, &st) != -1;
@@ -2258,7 +2320,11 @@ qdisk_stop(QDisk *self, QDiskMemQSaveFunc func, gpointer user_data)
   gboolean result = TRUE;
 
   if (!self->options->read_only)
-    result = _save_state(self, func, user_data);
+    {
+      result = _save_state(self, func, user_data);
+      if (result)
+        _mark_file_as_stopped_cleanly(self);
+    }
 
   _close_file(self);
 
