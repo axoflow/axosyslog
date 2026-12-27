@@ -48,10 +48,17 @@ struct _FilterXScope
   /* the number of forks in progress on this scope, see filterx_eval_begin_fork() */
   guint16 forks;
   FilterXGenCounter generation;
+  /* we hold a reference to @msg; a new scope borrows the message of its
+   * parent, which outlives it and does not change while it exists */
+  guint16 owns_msg:1;
   LogMessage *msg;
   FilterXScope *parent_scope;
+  /* the nearest ancestor worth visiting when looking up a variable */
+  FilterXScope *lookup_parent;
 
   FilterXScopeVariableLayout *layout;
+  /* the variables we own, the borrowed ones and those moved to a descendant
+   * are not counted; may be higher but never lower than the real number */
   guint32 variables_used;
   guint32 variables_size;
   FilterXVariable variables[0];
@@ -120,6 +127,9 @@ filterx_scope_get_variable(FilterXScope *self, FilterXVariable *v)
 static inline void
 filterx_scope_set_variable(FilterXScope *self, FilterXVariable *v, FilterXObject **value, gboolean assignment)
 {
+  if (v->borrowed)
+    self->variables_used++;
+
   if (filterx_variable_is_floating(v))
     {
       G_STATIC_ASSERT(sizeof(v->generation) == sizeof(self->generation));
@@ -135,6 +145,9 @@ filterx_scope_set_variable(FilterXScope *self, FilterXVariable *v, FilterXObject
 static inline void
 filterx_scope_unset_variable(FilterXScope *self, FilterXVariable *v)
 {
+  if (v->borrowed)
+    self->variables_used++;
+
   if (filterx_variable_is_floating(v))
     filterx_variable_unset_value(v, self->generation);
   else
@@ -146,9 +159,10 @@ filterx_scope_set_message(FilterXScope *self, LogMessage *msg)
 {
   if (msg == self->msg)
     return;
-  if (self->msg)
+  if (self->msg && self->owns_msg)
     log_msg_unref(self->msg);
   self->msg = log_msg_ref(msg);
+  self->owns_msg = TRUE;
 }
 
 /*

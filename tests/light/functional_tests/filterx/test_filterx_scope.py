@@ -415,6 +415,34 @@ def test_declared_variables_are_retained_across_scopes_and_junctions(config, sys
     assert file_true.read_log() == "barka"
 
 
+def test_dedup_metrics_labels_in_an_abandoned_branch_is_ignored(config, syslog_ng):
+    (file_true, file_false, file_final) = create_config(
+        config, init_exprs=[
+            """
+                declare labels = metrics_labels();
+                labels["foo"] = "first";
+                labels["foo"] = "second";
+                declare len_before = len(labels);
+            """,
+        ], true_exprs=[
+            # nothing else is written here, the change must not reach the other branch
+            """
+                dedup_metrics_labels(labels);
+                false;
+            """,
+        ], false_exprs=[
+            """
+                $MSG = string(len(labels) == len_before);
+            """,
+        ],
+    )
+    syslog_ng.start(config)
+
+    assert "processed" not in file_true.get_stats()
+    assert file_false.get_stats()["processed"] == 1
+    assert file_false.read_log() == "true"
+
+
 def test_changes_in_abandoned_branches_are_ignored(config, syslog_ng):
     (file_true, file_false, file_final) = create_config(
         config, init_exprs=[

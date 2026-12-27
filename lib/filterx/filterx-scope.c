@@ -32,15 +32,28 @@ typedef enum _FilterXVariablePullMode
   FX_VAR_PULL_MOVE,
   /* take the variable but not its value: the caller is about to overwrite it */
   FX_VAR_PULL_WITHOUT_VALUE,
+  /* share the variable of the parent without a reference of our own: the
+   * scope of a read-only block, which never changes it, and the parent
+   * outlives the evaluation of the block */
+  FX_VAR_PULL_BORROW,
 } FilterXVariablePullMode;
 
 /* the variable of @handle in @self, NULL unless its slot is in use */
 static inline FilterXVariable *
 _get_variable_in_use(FilterXScope *self, FilterXVariableHandle handle)
 {
-  gint idx = filterx_scope_variable_layout_get_index(self->layout, handle);
+  /* cheap rejects before the binary search: most ancestors on a long path
+   * hold nothing, or nothing in the handle range of their layout */
+  if (!self->variables_used)
+    return NULL;
+  FilterXScopeVariableLayout *layout = self->layout;
+  if (handle < layout->handles[0] || handle > layout->handles[layout->num_variables - 1])
+    return NULL;
 
-  if (idx < 0 || !self->variables[idx].variable_type)
+  gint idx = filterx_scope_variable_layout_get_index(layout, handle);
+
+  /* a borrowed variable is owned by a parent scope, it is found there */
+  if (idx < 0 || !self->variables[idx].variable_type || self->variables[idx].borrowed)
     return NULL;
   return &self->variables[idx];
 }
@@ -50,6 +63,12 @@ _pull_variable_from_parent_scope(FilterXScope *self, FilterXVariablePullMode pul
                                  FilterXVariable *parent_variable, FilterXVariable *output)
 {
   *output = *parent_variable;
+  if (pull_mode == FX_VAR_PULL_BORROW)
+    {
+      output->borrowed = TRUE;
+      return output;
+    }
+
   self->variables_used++;
   switch (pull_mode)
     {
@@ -84,7 +103,7 @@ filterx_scope_pull_variable_from_parents(FilterXScope *self, FilterXVariableHand
 {
   gboolean crossed_fork_point = FALSE;
 
-  for (FilterXScope *scope = self->parent_scope; scope; scope = scope->parent_scope)
+  for (FilterXScope *scope = self->lookup_parent; scope; scope = scope->lookup_parent)
     {
       if (filterx_scope_is_fork_point(scope))
         crossed_fork_point = TRUE;
@@ -97,6 +116,10 @@ filterx_scope_pull_variable_from_parents(FilterXScope *self, FilterXVariableHand
             {
               FilterXVariablePullMode fork_pull_mode = for_overwrite ? FX_VAR_PULL_WITHOUT_VALUE : FX_VAR_PULL_COPY;
               FilterXVariablePullMode pull_mode = crossed_fork_point ? fork_pull_mode : FX_VAR_PULL_MOVE;
+              if (self->layout && self->layout->read_only)
+                pull_mode = FX_VAR_PULL_BORROW;
+              if (pull_mode == FX_VAR_PULL_MOVE)
+                scope->variables_used--;
               return _pull_variable_from_parent_scope(self, pull_mode, v, output);
             }
           else
@@ -156,7 +179,7 @@ filterx_scope_foreach_variable_readonly(FilterXScope *self, FilterXScopeForeachF
         {
           FilterXVariable *variable = &scope->variables[i];
 
-          if (!variable->variable_type || !variable->value)
+          if (!variable->variable_type || !variable->value || variable->borrowed)
             continue;
 
           /* NOTE: we validate against @self */
@@ -200,10 +223,13 @@ _filterx_scope_make_nvtable_backed_variables_direct(FilterXScope *self)
        scope && filterx_scope_is_dirty(scope) && !filterx_scope_is_fork_point(scope);
        scope = scope->parent_scope)
     {
+      if (!scope->variables_used)
+        continue;
+
       for (guint32 i = 0; i < scope->variables_size; i++)
         {
           FilterXVariable *v = &scope->variables[i];
-          if (!v->variable_type)
+          if (!v->variable_type || v->borrowed)
             continue;
 
           if (filterx_variable_is_message_tied(v) || filterx_variable_is_declared(v))
@@ -249,34 +275,30 @@ filterx_scope_sync(FilterXScope *self, LogMessage **pmsg, const LogPathOptions *
        scope && filterx_scope_is_dirty(scope) && !filterx_scope_is_fork_point(scope);
        scope = scope->parent_scope)
     {
-      for (guint32 i = 0; i < scope->variables_size; i++)
+      /* Floating variables are not synced, and they are in the slots after the
+       * message-tied ones.
+       *
+       * we could unset undeclared, floating values here as we are
+       * transitioning to the next filterx block.  But this is also
+       * addressed by the variable generation counter mechanism.  This
+       * means that we will unset those if some expr actually refers to
+       * it.  Also, we skip the entire sync exercise, unless we have
+       * message tied values, so we need to work even if floating
+       * variables are not synced.
+       *
+       * With that said, let's not clear these.
+       */
+      guint32 num_message_tied = scope->variables_used ? scope->layout->num_message_tied : 0;
+      for (guint32 i = 0; i < num_message_tied; i++)
         {
           FilterXVariable *v = &scope->variables[i];
-          if (!v->variable_type)
+          if (!v->variable_type || v->borrowed)
             continue;
 
-          /* we don't need to sync the value if:
-           *
-           *  1) this is a floating variable; OR
-           *
-           *  2) the value was extracted from the message but was not changed in
-           *     place (for mutable objects), and was not assigned to.
-           *
-           */
-          if (filterx_variable_is_floating(v))
-            {
-              /* we could unset undeclared, floating values here as we are
-               * transitioning to the next filterx block.  But this is also
-               * addressed by the variable generation counter mechanism.  This
-               * means that we will unset those if some expr actually refers to
-               * it.  Also, we skip the entire sync exercise, unless we have
-               * message tied values, so we need to work even if floating
-               * variables are not synced.
-               *
-               * With that said, let's not clear these.
-               */
-            }
-          else if (v->value == NULL)
+          /* we don't need to sync the value if it was extracted from the
+           * message but was not changed in place (for mutable objects), and
+           * was not assigned to. */
+          if (v->value == NULL)
             {
               if (log_msg_is_value_set(self->msg, filterx_variable_get_nv_handle(v)))
                 {
@@ -331,6 +353,18 @@ filterx_scope_get_alloc_size(FilterXScopeVariableLayout *layout)
   return sizeof(FilterXScope) + variables_size * sizeof(FilterXVariable);
 }
 
+/* The nearest scope from @scope upwards that a variable lookup has to visit:
+ * one that owns a variable, or a fork point, as crossing it matters.  This
+ * remains valid while a scope exists below: until then its ancestors don't
+ * get new variables, they can only lose them to their descendants. */
+static inline FilterXScope *
+_skip_scopes_without_variables(FilterXScope *scope)
+{
+  while (scope && !scope->variables_used && !filterx_scope_is_fork_point(scope))
+    scope = scope->lookup_parent;
+  return scope;
+}
+
 void
 filterx_scope_init_instance(FilterXScope *storage, gsize storage_size, FilterXScope *parent_scope,
                             FilterXScopeVariableLayout *layout)
@@ -346,21 +380,31 @@ filterx_scope_init_instance(FilterXScope *storage, gsize storage_size, FilterXSc
   if (parent_scope)
     {
       self->parent_scope = parent_scope;
+      self->lookup_parent = _skip_scopes_without_variables(parent_scope);
       self->generation = parent_scope->generation + 1;
       self->dirty = parent_scope->dirty;
       self->syncable = parent_scope->syncable;
-      self->msg = log_msg_ref(parent_scope->msg);
+      self->msg = parent_scope->msg;
     }
 }
 
 void
 filterx_scope_clear(FilterXScope *self)
 {
-  if (self->msg)
+  if (self->msg && self->owns_msg)
     log_msg_unref(self->msg);
 
-  for (guint32 i = 0; i < self->variables_size; i++)
-    filterx_variable_clear(&self->variables[i]);
+  /* the borrowed variables have nothing to release */
+  for (guint32 i = 0, owned = self->variables_used; owned && i < self->variables_size; i++)
+    {
+      FilterXVariable *variable = &self->variables[i];
+
+      if (!variable->variable_type || variable->borrowed)
+        continue;
+
+      owned--;
+      filterx_variable_clear(variable);
+    }
 }
 
 FilterXScope *
@@ -449,7 +493,15 @@ _new_dup_scope(FilterXScope *parent, FilterXScopeVariableLayout *layout, LogMess
 
   new_scope->owns_parent_and_layout = TRUE;
   if (msg)
-    filterx_scope_set_message(new_scope, msg);
+    {
+      filterx_scope_set_message(new_scope, msg);
+      /* the same message as the parent's: borrowed so far, but a dup lives on its own */
+      if (!new_scope->owns_msg)
+        {
+          log_msg_ref(msg);
+          new_scope->owns_msg = TRUE;
+        }
+    }
   return new_scope;
 }
 
@@ -466,7 +518,7 @@ _dup_ancestors(FilterXScope *self, LogMessage *msg, FilterXScopeValueSnapshotFun
         {
           FilterXVariable *variable = &scope->variables[i];
 
-          if (variable->variable_type &&
+          if (variable->variable_type && !variable->borrowed &&
               !_is_hidden_by_a_nearer_scope(self, scope, variable->handle) &&
               _variable_needs_dup(self, variable) &&
               filterx_variable_is_declared(variable))
