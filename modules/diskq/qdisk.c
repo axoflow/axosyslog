@@ -71,6 +71,9 @@
 
 #define DIRLOCK_FILENAME "syslog-ng-disk-buffer.dirlock"
 
+#define LOCK_TIMEOUT_SEC 5
+#define LOCK_RETRY_DELAY_USEC (100 * 1000)
+
 static GMutex filename_lock;
 
 struct _QDisk
@@ -1675,33 +1678,102 @@ _ensure_header_byte_order(QDisk *self)
     }
 }
 
-static gboolean
-_open_file(const gchar *filename, gboolean read_only, gint *fd)
+/*
+ * Everyone who changes a queue file has to lock it, so that two processes (another syslog-ng or dqtool) do not write it
+ * at the same time.  Reading does not need the lock: the metrics and dqtool may read the file of a live queue.
+ *
+ * The lock is released when the file is closed, even if the process is killed.
+ *
+ * Returns FALSE if another process has the lock.
+ */
+gboolean
+qdisk_lock_file(gint fd, const gchar *filename, gint timeout_sec)
 {
-  g_assert(filename);
+  gint64 deadline = g_get_monotonic_time() + timeout_sec * G_USEC_PER_SEC;
+  gboolean waiting = FALSE;
 
-  gint local_fd = open(filename, O_LARGEFILE | O_CLOEXEC | (read_only ? O_RDONLY : O_RDWR), 0600);
-  if (local_fd < 0)
+  while (flock(fd, LOCK_EX | LOCK_NB) < 0)
+    {
+      if (errno == EINTR)
+        continue;
+
+      if (errno != EWOULDBLOCK)
+        {
+          msg_warning("Cannot lock disk-queue file, make sure that it is not used by another process",
+                      evt_tag_str("filename", filename),
+                      evt_tag_error("error"));
+          return TRUE;
+        }
+
+      if (g_get_monotonic_time() >= deadline)
+        {
+          msg_error("Disk-queue file is locked by another process",
+                    evt_tag_str("filename", filename));
+          return FALSE;
+        }
+
+      if (!waiting)
+        {
+          msg_warning("Disk-queue file is locked by another process, waiting for it",
+                      evt_tag_str("filename", filename),
+                      evt_tag_int("timeout", timeout_sec));
+          waiting = TRUE;
+        }
+      g_usleep(LOCK_RETRY_DELAY_USEC);
+    }
+
+  return TRUE;
+}
+
+/* the previous owner of the lock may have moved or removed the file while we were waiting */
+static gboolean
+_is_file_still_there(const gchar *filename, const struct stat *opened)
+{
+  struct stat st;
+
+  return stat(filename, &st) == 0 && st.st_dev == opened->st_dev && st.st_ino == opened->st_ino;
+}
+
+static gboolean
+_open_file(QDisk *self)
+{
+  g_assert(self->filename);
+
+  gboolean read_only = self->options->read_only;
+  gint fd = open(self->filename, O_LARGEFILE | O_CLOEXEC | (read_only ? O_RDONLY : O_RDWR), 0600);
+  if (fd < 0)
     {
       msg_error("Error opening disk-queue file",
-                evt_tag_str("filename", filename),
+                evt_tag_str("filename", self->filename),
                 evt_tag_error("error"));
       return FALSE;
     }
 
+  if (!read_only && !qdisk_lock_file(fd, self->filename, LOCK_TIMEOUT_SEC))
+    goto error;
+
   struct stat st;
-  if (fstat(local_fd, &st) != 0)
+  if (fstat(fd, &st) != 0)
     {
       msg_error("Error loading disk-queue file. Cannot stat",
-                evt_tag_str("filename", filename),
-                evt_tag_error("fstat error"),
-                evt_tag_int("size", st.st_size));
-      close(local_fd);
-      return FALSE;
+                evt_tag_str("filename", self->filename),
+                evt_tag_error("fstat error"));
+      goto error;
     }
 
-  *fd = local_fd;
+  if (!_is_file_still_there(self->filename, &st))
+    {
+      msg_error("Error opening disk-queue file, it was moved or removed by another process",
+                evt_tag_str("filename", self->filename));
+      goto error;
+    }
+
+  self->fd = fd;
   return TRUE;
+
+error:
+  close(fd);
+  return FALSE;
 }
 
 static gboolean
@@ -2168,7 +2240,8 @@ qdisk_mark_file_as_stopped_cleanly(const gchar *filename)
   if (fd < 0)
     return FALSE;
 
-  gboolean success = pwrite(fd, &stopped_cleanly, sizeof(stopped_cleanly),
+  gboolean success = qdisk_lock_file(fd, filename, 0) &&
+                     pwrite(fd, &stopped_cleanly, sizeof(stopped_cleanly),
                             offsetof(QDiskFileHeader, stopped_cleanly)) == sizeof(stopped_cleanly);
   close(fd);
   return success;
@@ -2177,7 +2250,7 @@ qdisk_mark_file_as_stopped_cleanly(const gchar *filename)
 static gboolean
 _load_qdisk_file(QDisk *self, QDiskMemQLoadFunc func, gpointer user_data)
 {
-  if (!_open_file(self->filename, self->options->read_only, &self->fd))
+  if (!_open_file(self))
     goto error;
 
   if (!_load_state(self, func, user_data))
@@ -2232,7 +2305,7 @@ _create_qdisk_file(QDisk *self)
   if (!_create_file(self->filename))
     goto error;
 
-  if (!_open_file(self->filename, self->options->read_only, &self->fd))
+  if (!_open_file(self))
     goto error;
 
   if (!_init_qdisk_file(self))
@@ -2248,7 +2321,7 @@ error:
 static gboolean
 _init_qdisk_file_from_empty_file(QDisk *self)
 {
-  if (!_open_file(self->filename, self->options->read_only, &self->fd))
+  if (!_open_file(self))
     goto error;
 
   if (!_init_qdisk_file(self))
@@ -2271,7 +2344,7 @@ qdisk_load_hdr(QDisk *self)
   gboolean file_exists = stat(self->filename, &st) != -1;
   if (!file_exists || (st.st_size == 0))
     return FALSE;
-  if (!_open_file(self->filename, self->options->read_only, &self->fd))
+  if (!_open_file(self))
     goto error;
 
   if (!_load_header(self))

@@ -135,6 +135,7 @@ const gchar *qdisk_get_filename(QDisk *self);
 gint64 qdisk_get_file_size(QDisk *self);
 
 gboolean qdisk_mark_file_as_stopped_cleanly(const gchar *filename);
+gboolean qdisk_lock_file(gint fd, const gchar *filename, gint timeout_sec);
 gchar *qdisk_get_next_filename(const gchar *dir, gboolean reliable);
 gboolean qdisk_is_file_a_disk_buffer_file(const gchar *filename);
 gboolean qdisk_is_disk_buffer_file_reliable(const gchar *filename, gboolean *reliable);
