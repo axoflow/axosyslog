@@ -36,10 +36,18 @@ axosyslog-build autotools  # release/packaging build instead
   `ignore = dirty`); the tell-tale is `lib/ivykis/configure~` and
   `config.h.in~` backup files. Switching modes needs `--clean`, which also
   runs the ivykis recovery.
-- **Switching flavors needs `--clean` too** (e.g. `--monolithic`, `--no-cpp`,
-  `--llvm-static`, a different dbld `--image`): the wrapper reuses an existing
-  configure result otherwise. In dbld mode `--clean` also empties
+- **Switching flavors rebuilds the tree from scratch** (e.g. `--monolithic`,
+  `--no-cpp`, `--llvm-static`, `--optimize`, a different dbld `--image`): the
+  wrapper records the flavors next to the configure result and implies
+  `--clean` when they differ, or when a tree has no record. Every build has to
+  repeat the flavors it wants; a plain rebuild of an `--optimize` tree without
+  `--optimize` switches it back to `-O0`. In dbld mode `--clean` also empties
   `dbld/install/`, which `dbld/rules clean` leaves alone; a monolithic binary
   would otherwise dlopen the shared modules a previous dynamic build left
   there and abort on doubly registered protobuf extensions. The runtime data
   in `dbld/install/etc/` and `dbld/install/var/` is kept.
+- **autotools and dbld builds are `-O0`** (`--enable-debug`). Benchmarks and
+  profiles need `--optimize`, which configures with `--disable-debug` instead:
+  `-O2 -g -fno-omit-frame-pointer`, like a release build. `-O2` on top of
+  `--enable-debug` is not enough: `SYSLOG_NG_ENABLE_DEBUG` keeps asserts and
+  filterx allocator poisoning, a 64 KiB `memset` per message.
