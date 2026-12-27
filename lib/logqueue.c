@@ -88,6 +88,12 @@ log_queue_dropped_messages_inc(LogQueue *self)
   stats_counter_inc(self->metrics.shared.dropped_messages);
 }
 
+void
+log_queue_dropped_messages_add(LogQueue *self, gsize value)
+{
+  stats_counter_add(self->metrics.shared.dropped_messages, value);
+}
+
 /*
  * When this is called, it is assumed that the output thread is currently
  * not running (since this is the function that wakes it up), thus we can

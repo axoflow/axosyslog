@@ -351,8 +351,16 @@ _restart_diskq(LogQueueDisk *self)
 void
 log_queue_disk_restart_corrupted(LogQueueDisk *self)
 {
+  gsize queued_messages = stats_counter_get(self->super.metrics.owned.queued_messages);
+
   _restart_diskq(self);
   log_queue_queued_messages_reset(&self->super);
+
+  /* a non-reliable queue keeps the messages that are in the memory */
+  gsize kept_messages = stats_counter_get(self->super.metrics.owned.queued_messages);
+  if (queued_messages > kept_messages)
+    log_queue_dropped_messages_add(&self->super, queued_messages - kept_messages);
+
   log_queue_disk_update_disk_related_counters(self);
 }
 

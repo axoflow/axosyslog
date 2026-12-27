@@ -170,14 +170,15 @@ _damage_first_msg(LogQueue *queue)
 }
 
 static LogQueue *
-_create_queue(DiskQueueOptions *options, gboolean reliable, const gchar *filename)
+_create_queue_with_front_cache(DiskQueueOptions *options, gboolean reliable, const gchar *filename,
+                               gint front_cache_size)
 {
   memset(options, 0, sizeof(*options));
   disk_queue_options_set_default_options(options);
   disk_queue_options_reliable_set(options, reliable);
   disk_queue_options_capacity_bytes_set(options, MIN_CAPACITY_BYTES);
   disk_queue_options_flow_control_window_bytes_set(options, 4096);
-  disk_queue_options_front_cache_size_set(options, 0);
+  disk_queue_options_front_cache_size_set(options, front_cache_size);
 
   StatsClusterKeyBuilder *driver_sck_builder = stats_cluster_key_builder_new();
   StatsClusterKeyBuilder *queue_sck_builder = stats_cluster_key_builder_new();
@@ -189,6 +190,12 @@ _create_queue(DiskQueueOptions *options, gboolean reliable, const gchar *filenam
   stats_cluster_key_builder_free(driver_sck_builder);
   stats_cluster_key_builder_free(queue_sck_builder);
   return queue;
+}
+
+static LogQueue *
+_create_queue(DiskQueueOptions *options, gboolean reliable, const gchar *filename)
+{
+  return _create_queue_with_front_cache(options, reliable, filename, 0);
 }
 
 static void
@@ -277,6 +284,56 @@ StaticParameterizedTest(DamagedMessageParams *params, damaged_message_params, lo
 
   _destroy_queue(queue, &options);
   g_free(filename);
+}
+
+static gboolean reliable_params[] = { TRUE, FALSE };
+
+StaticParameterizedTest(gboolean *reliable, reliable_params, logqueue_disk,
+                        messages_of_a_corrupted_queue_are_counted_as_dropped)
+{
+  gchar *filename = g_strdup_printf("corrupted_queue_%d.qf", *reliable);
+  gchar *corrupted_filename = g_strdup_printf("%s.corrupted", filename);
+  DiskQueueOptions options;
+  LogQueue *queue = _create_queue(&options, *reliable, filename);
+
+  cr_assert(log_queue_disk_start(queue));
+  feed_some_messages(queue, 3);
+  _assert_counters(queue, 3, 0);
+  cr_assert(eq(int, truncate(filename, QDISK_RESERVED_SPACE), 0));
+
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT;
+  cr_assert(zero(ptr, log_queue_pop_head(queue, &path_options)));
+  _assert_file_exists(corrupted_filename);
+  _assert_counters(queue, 0, 3);
+
+  _destroy_queue(queue, &options);
+  unlink(corrupted_filename);
+  g_free(corrupted_filename);
+  g_free(filename);
+}
+
+/* the first message is in the memory, the file is found to be corrupted while popping it */
+Test(logqueue_disk, only_the_lost_message_is_counted_as_dropped_when_filling_the_front_cache)
+{
+  const gchar *filename = "front_cache.qf";
+  DiskQueueOptions options;
+  LogQueue *queue = _create_queue_with_front_cache(&options, FALSE, filename, 1);
+
+  cr_assert(log_queue_disk_start(queue));
+  feed_some_messages(queue, 2);
+  _assert_counters(queue, 2, 0);
+  cr_assert(eq(int, truncate(filename, QDISK_RESERVED_SPACE), 0));
+
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT;
+  LogMessage *msg = log_queue_pop_head(queue, &path_options);
+  cr_assert(not(zero(ptr, msg)));
+  log_msg_unref(msg);
+  _assert_file_exists("front_cache.qf.corrupted");
+  _assert_counters(queue, 0, 1);
+  cr_assert(zero(ptr, log_queue_pop_head(queue, &path_options)));
+
+  _destroy_queue(queue, &options);
+  unlink("front_cache.qf.corrupted");
 }
 
 static void
