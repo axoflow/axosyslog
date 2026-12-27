@@ -43,6 +43,8 @@ typedef struct _FilterXConfig
   /* handles of the variables that a declare statement names anywhere in
    * the configuration */
   GHashTable *declared_variables;
+  /* name -> FilterXNamedBody, the filterx "name" { ... }; definitions */
+  GHashTable *named_bodies;
 } FilterXConfig;
 
 FilterXConfig *filterx_config_get(GlobalConfig *cfg);

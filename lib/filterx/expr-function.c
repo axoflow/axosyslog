@@ -23,6 +23,7 @@
  */
 
 #include "filterx/expr-function.h"
+#include "filterx/filterx-named-body.h"
 #include "filterx/filterx-grammar.h"
 #include "filterx/filterx-globals.h"
 #include "filterx/filterx-eval.h"
@@ -734,6 +735,33 @@ _lookup_function(GlobalConfig *cfg, const gchar *function_name)
   return plugin_construct(p);
 }
 
+gboolean
+filterx_function_exists(GlobalConfig *cfg, const gchar *function_name)
+{
+  PluginContext *plugin_context = &cfg->plugin_context;
+
+  return filterx_builtin_function_exists(function_name) ||
+         plugin_is_plugin_available(plugin_context, LL_CONTEXT_FILTERX_FUNC, function_name) ||
+         plugin_is_plugin_available(plugin_context, LL_CONTEXT_FILTERX_SIMPLE_FUNC, function_name) ||
+         plugin_is_plugin_available(plugin_context, LL_CONTEXT_FILTERX_GEN_FUNC, function_name);
+}
+
+static FilterXExpr *
+_lookup_named_body(GlobalConfig *cfg, const gchar *function_name, FilterXFunctionArgs *args, GError **error)
+{
+  FilterXNamedBody *body = filterx_named_body_lookup(cfg, function_name);
+  if (!body)
+    return NULL;
+
+  if (filterx_function_args_len(args) > 0)
+    {
+      g_set_error(error, FILTERX_FUNCTION_ERROR, FILTERX_FUNCTION_ERROR_UNEXPECTED_ARGS,
+                  "FilterX bodies take no arguments");
+      return NULL;
+    }
+  return filterx_named_body_call_new(body);
+}
+
 /* NOTE: takes the reference of "args_list" */
 FilterXExpr *
 filterx_function_lookup(GlobalConfig *cfg, const gchar *function_name, GList *args_list, GError **error)
@@ -749,6 +777,13 @@ filterx_function_lookup(GlobalConfig *cfg, const gchar *function_name, GList *ar
   FilterXFunctionCtor ctor = _lookup_function(cfg, function_name);
   if (ctor)
     return ctor(args, error);
+
+  if (filterx_named_body_lookup(cfg, function_name))
+    {
+      FilterXExpr *call = _lookup_named_body(cfg, function_name, args, error);
+      filterx_function_args_free(args);
+      return call;
+    }
 
   filterx_function_args_free(args);
   g_set_error(error, FILTERX_FUNCTION_ERROR, FILTERX_FUNCTION_ERROR_FUNCTION_NOT_FOUND, "function not found");
