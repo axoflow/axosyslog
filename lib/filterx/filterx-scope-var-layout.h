@@ -30,6 +30,9 @@ typedef struct _FilterXScopeVariableLayout
 {
   FilterXVariableHandle *handles;
   guint32 num_variables;
+  /* the block never writes a variable (no FXE_WRITE): it borrows the
+   * variables of its parent scopes instead of pulling them */
+  gboolean read_only;
 } FilterXScopeVariableLayout;
 
 FilterXScopeVariableLayout *filterx_scope_variable_layout_new(FilterXExpr *root);

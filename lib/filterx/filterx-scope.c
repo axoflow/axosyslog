@@ -30,6 +30,10 @@ typedef enum _FilterXVariablePullMode
 {
   FX_VAR_PULL_COPY,
   FX_VAR_PULL_MOVE,
+  /* share the variable of the parent without a reference of our own: the
+   * scope of a read-only block, which never changes it, and the parent
+   * outlives the evaluation of the block */
+  FX_VAR_PULL_BORROW,
 } FilterXVariablePullMode;
 
 /* the variable of @handle in @self, NULL unless its slot is in use */
@@ -46,7 +50,8 @@ _get_variable_in_use(FilterXScope *self, FilterXVariableHandle handle)
 
   gint idx = filterx_scope_variable_layout_get_index(layout, handle);
 
-  if (idx < 0 || !self->variables[idx].variable_type)
+  /* a borrowed variable is owned by a parent scope, it is found there */
+  if (idx < 0 || !self->variables[idx].variable_type || self->variables[idx].borrowed)
     return NULL;
   return &self->variables[idx];
 }
@@ -73,6 +78,12 @@ _pull_variable_from_parent_scope(FilterXScope *self, FilterXVariablePullMode pul
 {
   *output = *parent_variable;
   self->variables_used++;
+  if (pull_mode == FX_VAR_PULL_BORROW)
+    {
+      output->borrowed = TRUE;
+      return output;
+    }
+
   if (output->value)
     {
       if (pull_mode == FX_VAR_PULL_COPY)
@@ -109,6 +120,8 @@ _search_and_pull_from_parent_scopes(FilterXScope *self, FilterXVariableHandle ha
           if (_validate_variable(self, v))
             {
               FilterXVariablePullMode pull_mode = crossed_fork_point ? FX_VAR_PULL_COPY : FX_VAR_PULL_MOVE;
+              if (self->layout && self->layout->read_only)
+                pull_mode = FX_VAR_PULL_BORROW;
               return _pull_variable_from_parent_scope(self, pull_mode, v, output);
             }
           else
@@ -184,7 +197,7 @@ filterx_scope_foreach_variable_readonly(FilterXScope *self, FilterXScopeForeachF
         {
           FilterXVariable *variable = &scope->variables[i];
 
-          if (!variable->variable_type || !variable->value)
+          if (!variable->variable_type || !variable->value || variable->borrowed)
             continue;
 
           /* NOTE: we validate against @self */
@@ -231,7 +244,7 @@ _filterx_scope_make_nvtable_backed_variables_direct(FilterXScope *self)
       for (guint32 i = 0; i < scope->variables_size; i++)
         {
           FilterXVariable *v = &scope->variables[i];
-          if (!v->variable_type)
+          if (!v->variable_type || v->borrowed)
             continue;
 
           if (filterx_variable_is_message_tied(v) || filterx_variable_is_declared(v))
@@ -280,7 +293,7 @@ filterx_scope_sync(FilterXScope *self, LogMessage **pmsg, const LogPathOptions *
       for (guint32 i = 0; i < scope->variables_size; i++)
         {
           FilterXVariable *v = &scope->variables[i];
-          if (!v->variable_type)
+          if (!v->variable_type || v->borrowed)
             continue;
 
           /* we don't need to sync the value if:
@@ -502,7 +515,7 @@ _dup_ancestors(FilterXScope *self, LogMessage *msg, FilterXScopeValueSnapshotFun
         {
           FilterXVariable *variable = &scope->variables[i];
 
-          if (variable->variable_type &&
+          if (variable->variable_type && !variable->borrowed &&
               !_is_hidden_by_a_nearer_scope(self, scope, variable->handle) &&
               _variable_needs_dup(self, variable) &&
               filterx_variable_is_declared(variable))
