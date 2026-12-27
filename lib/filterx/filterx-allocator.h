@@ -67,6 +67,7 @@ typedef struct _FilterXAllocatorPosition
 
 void filterx_allocator_save_position(FilterXAllocator *allocator, FilterXAllocatorPosition *pos);
 void filterx_allocator_restore_position(FilterXAllocator *allocator, FilterXAllocatorPosition *pos);
+void filterx_allocator_discard_position(FilterXAllocator *allocator, FilterXAllocatorPosition *pos);
 void filterx_allocator_empty(FilterXAllocator *allocator);
 
 gpointer filterx_allocator_malloc(FilterXAllocator *allocator, gsize size, gsize zero_size);
