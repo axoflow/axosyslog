@@ -486,7 +486,7 @@ filterx_scope_commit_frame(FilterXScope *self)
 
   gboolean same_block = self->layout == parent->layout;
 
-  for (guint32 i = 0; i < self->variables_size; i++)
+  for (guint32 i = 0, owned = self->variables_used; owned && i < self->variables_size; i++)
     {
       FilterXVariable *variable = &self->variables[i];
 
@@ -494,21 +494,23 @@ filterx_scope_commit_frame(FilterXScope *self)
       if (!variable->variable_type || variable->borrowed)
         continue;
 
-      if (same_block)
+      owned--;
+
+      gint parent_idx = i;
+      if (!same_block)
         {
-          _take_slot_in_parent(parent, i, variable);
-          continue;
+          /* the floating variables of another block are local to it */
+          if (filterx_variable_is_floating(variable) && !filterx_variable_is_declared(variable))
+            continue;
+
+          /* the layout of a block includes the variables of the bodies it
+           * calls, see filterx_scope_variable_layout_new() */
+          parent_idx = filterx_scope_variable_layout_get_index(parent->layout, variable->handle);
+          g_assert(parent_idx >= 0);
         }
 
-      /* the floating variables of another block are local to it */
-      if (filterx_variable_is_floating(variable) && !filterx_variable_is_declared(variable))
-        continue;
-
-      /* the layout of a block includes the variables of the bodies it
-       * calls, see filterx_scope_variable_layout_new() */
-      gint parent_idx = filterx_scope_variable_layout_get_index(parent->layout, variable->handle);
-      g_assert(parent_idx >= 0);
       _take_slot_in_parent(parent, parent_idx, variable);
+      self->variables_used--;
     }
 
   parent->dirty |= self->dirty;
