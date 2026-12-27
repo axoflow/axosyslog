@@ -25,6 +25,9 @@
 #include "pathutils.h"
 #include <sys/stat.h>
 #include <string.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 gboolean
 is_file_directory(const char *filename)
@@ -90,4 +93,23 @@ get_filename_extension(const gchar *filename)
     return NULL;
 
   return start_ext + 1;
+}
+
+/* Syncing a file does not cover its name: a file that was just created or
+ * renamed may be missing or have its old name after a power loss, unless its
+ * directory is synced too. */
+gboolean
+sync_directory_of_file(const gchar *filename)
+{
+  gchar *dir = g_path_get_dirname(filename);
+  gint fd = open(dir, O_RDONLY | O_CLOEXEC);
+  gboolean success = fd >= 0 && fsync(fd) == 0;
+  gint saved_errno = errno;
+
+  if (fd >= 0)
+    close(fd);
+  g_free(dir);
+
+  errno = saved_errno;
+  return success;
 }

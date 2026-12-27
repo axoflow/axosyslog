@@ -28,5 +28,7 @@
 
 gboolean g_fd_set_nonblock(int fd, gboolean enable);
 gboolean g_fd_set_cloexec(int fd, gboolean enable);
+gboolean g_fd_datasync(int fd);
+gboolean g_fd_sync_filesystem(int fd);
 
 #endif

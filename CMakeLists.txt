@@ -203,6 +203,8 @@ check_symbol_exists(strchrnul "string.h" SYSLOG_NG_HAVE_STRCHRNUL)
 check_symbol_exists(pread "unistd.h" SYSLOG_NG_HAVE_PREAD)
 check_symbol_exists(pwrite "unistd.h" SYSLOG_NG_HAVE_PWRITE)
 check_symbol_exists(posix_fallocate "fcntl.h" SYSLOG_NG_HAVE_POSIX_FALLOCATE)
+check_symbol_exists(fdatasync "unistd.h" SYSLOG_NG_HAVE_DECL_FDATASYNC)
+check_symbol_exists(syncfs "unistd.h" SYSLOG_NG_HAVE_DECL_SYNCFS)
 check_symbol_exists(timezone time.h SYSLOG_NG_HAVE_TIMEZONE)
 
 check_include_files(utmp.h SYSLOG_NG_HAVE_UTMP_H)
