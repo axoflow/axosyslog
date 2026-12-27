@@ -325,7 +325,7 @@ _function_free(FilterXExpr *s)
 }
 
 #if SYSLOG_NG_ENABLE_JIT
-/* Unconditional: FXE_WRITE means "writes to a variable", not "does not mutate an argument".
+/* Unconditional: FXE_WRITE does not tell which argument is changed, and an argument may have it as well.
  * Infer before opening, so an argument keeps the static type it had at the call.
  * A subclass installing its own infer_types replaces this hook and must then open what it
  * mutates itself. */

@@ -37,7 +37,8 @@ typedef enum
 {
   /* reads variables */
   FXE_READ=0,
-  /* writes to a variable */
+  /* writes to a variable: assigns it or changes its value in place.  A
+   * function that changes one of its arguments must have it, too. */
   FXE_WRITE=1 << 0,
   /* impacts the outside world, e.g. I/O, metrics, etc */
   FXE_WORLD=1 << 1,
