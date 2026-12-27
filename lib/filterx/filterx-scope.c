@@ -414,8 +414,17 @@ filterx_scope_clear(FilterXScope *self)
   if (self->msg && self->owns_msg)
     log_msg_unref(self->msg);
 
-  for (guint32 i = 0; i < self->variables_size; i++)
-    filterx_variable_clear(&self->variables[i]);
+  /* the borrowed variables have nothing to release */
+  for (guint32 i = 0, owned = self->variables_used; owned && i < self->variables_size; i++)
+    {
+      FilterXVariable *variable = &self->variables[i];
+
+      if (!variable->variable_type || variable->borrowed)
+        continue;
+
+      owned--;
+      filterx_variable_clear(variable);
+    }
 }
 
 FilterXScope *
