@@ -88,5 +88,22 @@ class DqToolDockerExecutor(DqToolExecutor):
 
         return CommandExecutor().run(command, stdout, stderr)
 
+    def _recover(self, disk_buffer_file: Path, stderr: Path, stdout: Path, instance_index: int, yes: bool, answer: str) -> typing.Dict[str, typing.Any]:
+        subprocess_Popen(["docker", "rm", "-f", f"dqtool_{instance_index}"], stdout=DEVNULL, stderr=DEVNULL).wait()
+
+        command = ["docker", "run", "--rm", "-i"]
+        command += ["--entrypoint", "dqtool"]
+        command += ["--name", f"dqtool_{instance_index}"]
+        command += ["--workdir", str(Path.cwd().absolute())]
+        command += ["-v", f"{Path.cwd().absolute()}:{Path.cwd().absolute()}"]
+        command += ["--user", f"{os.getuid()}:{os.getgid()}"]
+        command += ["-e", f"PUID={os.getuid()}", "-e", f"PGID={os.getgid()}"]
+        command += ["--network", "host"]
+
+        command += [self.__image_name]
+        command += ["recover", *(["--yes"] if yes else []), str(disk_buffer_file)]
+
+        return CommandExecutor().run(command, stdout, stderr, stdin_content=answer)
+
     def _copy(self) -> DqToolExecutor:
         return DqToolDockerExecutor(self.__image_name)

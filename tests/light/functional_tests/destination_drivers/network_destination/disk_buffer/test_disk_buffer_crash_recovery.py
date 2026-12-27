@@ -21,6 +21,7 @@
 #
 #############################################################################
 import os
+import re
 
 import pytest
 from axosyslog_light.common.blocking import wait_until_true
@@ -168,3 +169,58 @@ def test_dqtool_relocate_returns_an_error_if_the_file_is_in_use_or_cannot_be_mov
     assert result["exit_code"] == 0
     assert os.path.isfile(relocated_file)
     assert not os.path.exists(DISK_BUFFER_FILE)
+
+
+def test_dqtool_recover_changes_the_file_only_if_confirmed_and_not_in_use(config, syslog_ng, port_allocator, loggen, dqtool):
+    def read_file():
+        with open(DISK_BUFFER_FILE, "rb") as f:
+            return f.read()
+
+    stored = 100
+    _, network_source, http_destination = set_config_with_disk_buffer_values(config, port_allocator, reliable=True, capacity_bytes=1024 * 1024, front_cache_size=0)
+
+    syslog_ng.start(config)
+    loggen_send_messages(loggen, network_source, number=stored)
+    assert wait_until_true(lambda: output_events(config, "queued") == stored)
+
+    content = read_file()
+    result = dqtool.recover(DISK_BUFFER_FILE, yes=True)
+    assert result["exit_code"] == 1
+    assert "in use by another process" in result["stderr"]
+    assert read_file() == content
+
+    syslog_ng.kill()
+    os.truncate(DISK_BUFFER_FILE, os.path.getsize(DISK_BUFFER_FILE) * 6 // 10)
+
+    content = read_file()
+    for answer in ("", "\n", "n\n"):
+        result = dqtool.recover(DISK_BUFFER_FILE, answer=answer)
+        assert result["exit_code"] == 1
+        assert "Recovery is NOT read-only" in result["stdout"]
+        assert read_file() == content
+
+    result = dqtool.recover(DISK_BUFFER_FILE, answer="y\n")
+    assert result["exit_code"] == 0
+    kept, lost = map(int, re.search(r"messages kept: (\d+), lost: (\d+)", result["stdout"]).groups())
+    assert 50 <= kept <= 60
+    assert kept + lost == stored
+    assert read_file() != content
+
+    result = dqtool.recover(DISK_BUFFER_FILE, yes=True)
+    assert result["exit_code"] == 0
+    assert "nothing to recover" in result["stdout"]
+
+    # an older version may have changed the file since it was stopped cleanly
+    with open(DISK_BUFFER_FILE, "r+b") as f:
+        f.seek(4)
+        f.write(bytes([3]))
+    result = dqtool.recover(DISK_BUFFER_FILE, yes=True)
+    assert result["exit_code"] == 0
+    assert f"messages kept: {kept}, lost: 0" in result["stdout"]
+
+    http_destination.start_listener()
+    syslog_ng.start(config)
+    for number, line in enumerate(http_destination.read_logs(kept)):
+        assert seq(number) in line
+    assert wait_until_true(lambda: output_events(config, "queued") == 0)
+    assert output_events(config, "dropped") == 0

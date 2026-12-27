@@ -48,5 +48,9 @@ class DqToolLocalExecutor(DqToolExecutor):
         dqtool_relocate_cmd = [self.__binary_path, "relocate", "--all", "--persist", persist_file, "--new_path", new_dir]
         return CommandExecutor().run(dqtool_relocate_cmd, stdout, stderr)
 
+    def _recover(self, disk_buffer_file: Path, stderr: Path, stdout: Path, instance_index: int, yes: bool, answer: str) -> typing.Dict[str, typing.Any]:
+        dqtool_recover_cmd = [self.__binary_path, "recover", *(["--yes"] if yes else []), disk_buffer_file]
+        return CommandExecutor().run(dqtool_recover_cmd, stdout, stderr, stdin_content=answer)
+
     def _copy(self) -> DqToolExecutor:
         return DqToolLocalExecutor(self.__binary_path)

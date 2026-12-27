@@ -54,6 +54,7 @@ gboolean relocate_all;
 gboolean display_version;
 gboolean assign_help;
 gboolean truncate_confirm;
+gboolean recover_confirmed;
 
 static GOptionEntry cat_options[] =
 {
@@ -72,6 +73,15 @@ static GOptionEntry info_options[] =
 static GOptionEntry truncate_options[] =
 {
   { "force", 'f', 0, G_OPTION_ARG_NONE, &truncate_confirm },
+  { NULL, 0, 0, G_OPTION_ARG_NONE, NULL, NULL }
+};
+
+static GOptionEntry recover_options[] =
+{
+  {
+    "yes", 'y', 0, G_OPTION_ARG_NONE, &recover_confirmed,
+    "Change the files without asking for confirmation"
+  },
   { NULL, 0, 0, G_OPTION_ARG_NONE, NULL, NULL }
 };
 
@@ -245,6 +255,129 @@ dqtool_truncate(int argc, char *argv[])
       disk_queue_options_destroy(&options);
     }
 
+  return result;
+}
+
+static gboolean
+_read_header(const gchar *filename, QDiskFileHeader *header)
+{
+  FILE *f = fopen(filename, "rb");
+  if (!f)
+    {
+      fprintf(stderr, "Failed to open %s, reason: %s\n", filename, strerror(errno));
+      return FALSE;
+    }
+
+  gboolean success = fread(header, sizeof(*header), 1, f) == 1 &&
+                     (memcmp(header->magic, "SLRQ", 4) == 0 || memcmp(header->magic, "SLQF", 4) == 0);
+  fclose(f);
+
+  if (!success)
+    fprintf(stderr, "%s is not a disk-buffer file\n", filename);
+  return success;
+}
+
+static gboolean
+_confirm_recovery(const gchar *filename)
+{
+  printf("%s was not stopped cleanly.\n"
+         "\n"
+         "Recovery is NOT read-only, it CHANGES this file. If a part of the file is damaged, only the messages before\n"
+         "that part are kept, the rest cannot be read anymore. Copy the file first if you may need the original.\n"
+         "\n"
+         "Change %s? [y/N] ", filename, filename);
+  fflush(stdout);
+
+  gchar answer[16];
+  if (!fgets(answer, sizeof(answer), stdin))
+    {
+      printf("\n");
+      return FALSE;
+    }
+
+  g_strstrip(answer);
+  return g_ascii_strcasecmp(answer, "y") == 0 || g_ascii_strcasecmp(answer, "yes") == 0;
+}
+
+static gboolean
+_recover_queue(gchar *filename)
+{
+  LogQueue *lq;
+  DiskQueueOptions options = {0};
+  disk_queue_options_set_default_options(&options);
+
+  /* only change what is necessary */
+  options.truncate_size_ratio = 1;
+  options.prealloc = FALSE;
+
+  /* this checks the records, just like the start of syslog-ng */
+  gboolean success = open_queue(filename, &lq, &options, FALSE);
+  if (success)
+    {
+      QDisk *qdisk = ((LogQueueDisk *) lq)->qdisk;
+      gint64 kept = log_queue_get_length(lq) + qdisk_get_backlog_count(qdisk);
+      gint64 lost = qdisk_get_lost_messages(qdisk);
+
+      gboolean persistent;
+      success = log_queue_disk_stop(lq, &persistent);
+      log_queue_unref(lq);
+
+      if (success)
+        printf("%s has been recovered, messages kept: %" G_GINT64_FORMAT ", lost: %" G_GINT64_FORMAT "\n",
+               filename, kept, lost);
+    }
+
+  disk_queue_options_destroy(&options);
+  return success;
+}
+
+static gboolean
+_recover_file(gchar *filename)
+{
+  QDiskFileHeader header;
+
+  if (!_read_header(filename, &header) || _is_file_in_use(filename))
+    return FALSE;
+
+  /* older versions leave this set when they change the file */
+  if (header.version >= 4 && header.stopped_cleanly)
+    {
+      printf("%s was stopped cleanly, there is nothing to recover\n", filename);
+      return TRUE;
+    }
+
+  if (header.version < 2 || header.use_v1_wrap_condition)
+    {
+      fprintf(stderr, "%s cannot be recovered, it was written by an old version, its layout is not known exactly\n",
+              filename);
+      return FALSE;
+    }
+
+  /* the file is not locked while waiting for the answer, as syslog-ng would start a new one instead of this */
+  if (!recover_confirmed && !_confirm_recovery(filename))
+    {
+      fprintf(stderr, "%s was not changed\n", filename);
+      return FALSE;
+    }
+
+  return _recover_queue(filename);
+}
+
+static gint
+dqtool_recover(int argc, char *argv[])
+{
+  if (optind >= argc)
+    {
+      fprintf(stderr, "missing disk-buffer file\n");
+      return 1;
+    }
+
+  gint result = 0;
+  for (gint i = optind; i < argc; i++)
+    {
+      if (!_recover_file(argv[i]))
+        result = 1;
+    }
   return result;
 }
 
@@ -786,6 +919,11 @@ static struct
   { "relocate", relocate_options, "Relocate(rename) diskq file. Note that this option modifies the persist file.", dqtool_relocate },
   { "assign", assign_options, "Assign diskq file to the given persist file with the given persist name.", dqtool_assign },
   { "truncate", truncate_options, "Truncate unused space in abandoned disk queues", dqtool_truncate },
+  {
+    "recover", recover_options,
+    "Drop the damaged part of a disk queue file that was not stopped cleanly. Note that this modifies the file.",
+    dqtool_recover
+  },
   { NULL, NULL },
 };
 

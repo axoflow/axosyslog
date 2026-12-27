@@ -56,6 +56,9 @@ class DqToolExecutor(ABC):
     def relocate(self, persist_file: Path, new_dir: Path, stderr: Path, stdout: Path, instance_index: int) -> typing.Dict[str, typing.Any]:
         return self._relocate(persist_file, new_dir, stderr, stdout, instance_index)
 
+    def recover(self, disk_buffer_file: Path, stderr: Path, stdout: Path, instance_index: int, yes: bool, answer: str) -> typing.Dict[str, typing.Any]:
+        return self._recover(disk_buffer_file, stderr, stdout, instance_index, yes, answer)
+
     @abstractmethod
     def _copy(self) -> DqToolExecutor:
         pass
