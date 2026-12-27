@@ -453,8 +453,25 @@ filterx_scope_clear(FilterXScope *self)
   if (self->msg && self->owns_msg)
     log_msg_unref(self->msg);
 
-  for (guint32 i = 0; i < self->variables_size; i++)
-    filterx_variable_clear(&self->variables[i]);
+  /* the borrowed variables have nothing to release */
+  guint32 i, owned = self->variables_used;
+  for (i = 0; owned && i < self->variables_size; i++)
+    {
+      FilterXVariable *variable = &self->variables[i];
+
+      if (!variable->variable_type || variable->borrowed)
+        continue;
+
+      owned--;
+      filterx_variable_clear(variable);
+    }
+
+#if SYSLOG_NG_ENABLE_DEBUG
+  /* variables_used is exact: we found that many, and there is none after them */
+  g_assert(owned == 0);
+  for (; i < self->variables_size; i++)
+    g_assert(!self->variables[i].variable_type || self->variables[i].borrowed);
+#endif
 }
 
 FilterXScope *
