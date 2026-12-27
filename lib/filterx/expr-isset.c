@@ -22,13 +22,21 @@
 
 #include "filterx/expr-isset.h"
 #include "filterx/object-primitive.h"
+#include "filterx/filterx-eval.h"
 
 static FilterXObject *
 _eval_isset(FilterXExpr *s)
 {
   FilterXUnaryOp *self = (FilterXUnaryOp *) s;
 
-  return filterx_boolean_new(filterx_expr_is_set(self->operand));
+  gboolean is_set = filterx_expr_is_set(self->operand);
+  if (!is_set)
+    {
+      /* a missing value is a valid answer here, not an error */
+      filterx_eval_clear_errors();
+    }
+
+  return filterx_boolean_new(is_set);
 }
 
 FilterXExpr *
