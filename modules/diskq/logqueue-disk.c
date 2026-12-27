@@ -92,6 +92,8 @@ log_queue_disk_start(LogQueue *s)
   if (self->start(self))
     {
       log_queue_queued_messages_add(s, log_queue_get_length(s));
+      /* messages missing from the file after a power loss, found while loading it */
+      log_queue_dropped_messages_add(s, qdisk_get_lost_messages(self->qdisk));
       log_queue_disk_update_disk_related_counters(self);
       return TRUE;
     }

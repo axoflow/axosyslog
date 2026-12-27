@@ -81,6 +81,9 @@ struct _QDisk
   QDiskFileHeader *hdr;
   DiskQueueOptions *options;
 
+  /* number of messages missing from the file when it was loaded */
+  gint64 lost_messages;
+
   /* fsync(yes) only: heads in the header that was last synced to the disk,
    * a power loss may take us back to these */
   struct
@@ -94,6 +97,10 @@ struct _QDisk
   gpointer debug_hook_user_data;
 #endif
 };
+
+/* The header is updated through a mapping, so its fields must change in the
+ * order we have them in the code, even if we are killed between two of them. */
+#define _keep_order_of_updates() __asm__ __volatile__ ("" : : : "memory")
 
 /* see QDiskDebugHook in the header */
 #if SYSLOG_NG_ENABLE_DEBUG
@@ -115,12 +122,18 @@ _run_debug_hook(QDisk *self, const gchar *point)
   return FALSE;
 }
 
-#define QDISK_CRASH_POINT(self, point) ((void) _run_debug_hook(self, point))
+#define QDISK_CRASH_POINT(self, point) \
+  do \
+    { \
+      _keep_order_of_updates(); \
+      _run_debug_hook(self, point); \
+    } \
+  while (0)
 #define QDISK_FAIL_POINT(self, point) (!_run_debug_hook(self, point))
 
 #else
 
-#define QDISK_CRASH_POINT(self, point) ((void) 0)
+#define QDISK_CRASH_POINT(self, point) _keep_order_of_updates()
 #define QDISK_FAIL_POINT(self, point) (FALSE)
 
 #endif
@@ -1098,11 +1111,11 @@ _try_reading_record_length(QDisk *self, gint64 position, guint32 *record_length)
 }
 
 static inline gboolean
-_read_record_from_disk(QDisk *self, GString *record, guint32 record_length)
+_read_record_from_disk(QDisk *self, gint64 position, GString *record, guint32 record_length)
 {
   g_string_set_size(record, record_length);
 
-  gssize bytes_read = pread(self->fd, record->str, record_length, self->hdr->read_head + sizeof(record_length));
+  gssize bytes_read = pread(self->fd, record->str, record_length, position + sizeof(record_length));
   if (bytes_read != record_length)
     {
       msg_error("Error reading disk-queue file",
@@ -1164,10 +1177,21 @@ qdisk_peek_head(QDisk *self, GString *record)
   if (!_try_reading_record_length(self, self->hdr->read_head, &record_length))
     return FALSE;
 
-  if (!_read_record_from_disk(self, record, record_length))
+  if (!_read_record_from_disk(self, self->hdr->read_head, record, record_length))
     return FALSE;
 
   return TRUE;
+}
+
+/* The sum of the two lengths must not be less than the number of records in
+ * the file at any point, see _check_records(). */
+static inline void
+_move_message_to_backlog(QDisk *self)
+{
+  self->hdr->backlog_len++;
+  QDISK_CRASH_POINT(self, "backlog-header-partial");
+  self->hdr->length--;
+  QDISK_CRASH_POINT(self, "record-popped");
 }
 
 gboolean
@@ -1183,15 +1207,12 @@ qdisk_pop_head(QDisk *self, GString *record)
   if (!_try_reading_record_length(self, self->hdr->read_head, &record_length))
     return FALSE;
 
-  if (!_read_record_from_disk(self, record, record_length))
+  if (!_read_record_from_disk(self, self->hdr->read_head, record, record_length))
     return FALSE;
 
   _update_position_after_read(self, record_length, &self->hdr->read_head);
-  QDISK_CRASH_POINT(self, "pop-header-partial-1");
-  self->hdr->length--;
-  QDISK_CRASH_POINT(self, "pop-header-partial-2");
-  self->hdr->backlog_len++;
-  QDISK_CRASH_POINT(self, "record-popped");
+  QDISK_CRASH_POINT(self, "pop-header-partial");
+  _move_message_to_backlog(self);
 
   _maybe_apply_non_reliable_corrections(self);
   return TRUE;
@@ -1223,11 +1244,8 @@ qdisk_remove_head(QDisk *self)
 
   if (success)
     {
-      QDISK_CRASH_POINT(self, "remove-header-partial-1");
-      self->hdr->length--;
-      QDISK_CRASH_POINT(self, "remove-header-partial-2");
-      self->hdr->backlog_len++;
-      QDISK_CRASH_POINT(self, "record-removed");
+      QDISK_CRASH_POINT(self, "remove-header-partial");
+      _move_message_to_backlog(self);
       _maybe_apply_non_reliable_corrections(self);
     }
 
@@ -1274,11 +1292,12 @@ qdisk_rewind_backlog(QDisk *self, guint rewind_count)
         }
     }
 
-  self->hdr->backlog_len = number_of_messages_stay_in_backlog;
+  /* the order matters the same way as in _move_message_to_backlog() */
+  self->hdr->length = self->hdr->length + rewind_count;
   QDISK_CRASH_POINT(self, "rewind-header-partial-1");
   self->hdr->read_head = new_read_head;
   QDISK_CRASH_POINT(self, "rewind-header-partial-2");
-  self->hdr->length = self->hdr->length + rewind_count;
+  self->hdr->backlog_len = number_of_messages_stay_in_backlog;
   QDISK_CRASH_POINT(self, "backlog-rewound");
   return TRUE;
 }
@@ -1467,12 +1486,21 @@ _reset_queue_pointers(QDisk *self)
   _clear(self->hdr->flow_control_window_pos);
 };
 
+static inline gboolean
+_has_to_check_records(QDisk *self)
+{
+  /* we do not know for sure where the file wraps with use_v1_wrap_condition */
+  return !self->options->read_only && !self->hdr->use_v1_wrap_condition;
+}
+
 static gboolean
 qdisk_header_is_inconsistent(QDisk *self)
 {
-  return ((self->hdr->read_head < QDISK_RESERVED_SPACE) ||
-          (self->hdr->write_head < QDISK_RESERVED_SPACE) ||
-          (self->hdr->read_head == self->hdr->write_head && self->hdr->length != 0));
+  if (self->hdr->read_head < QDISK_RESERVED_SPACE || self->hdr->write_head < QDISK_RESERVED_SPACE)
+    return TRUE;
+
+  /* _check_records() fixes the length */
+  return !_has_to_check_records(self) && self->hdr->read_head == self->hdr->write_head && self->hdr->length != 0;
 }
 
 #define STRING_BUFFER_MEMORY_LIMIT (8 * 1024)
@@ -1860,15 +1888,228 @@ _autodetect_capacity_bytes(QDisk *self)
   return FALSE;
 }
 
-static gboolean
-_ensure_capacity_bytes(QDisk *self)
+/*
+ * Checking the records at load
+ *
+ * If the queue was not stopped cleanly, the file may be in the middle of an
+ * update.  After a power loss the header may even refer to records that did
+ * not reach the disk: the file is too short, or there are zeros or already
+ * processed records in their place.
+ *
+ * The reader cannot get over such a part of the file, so anything pushed after
+ * it would be lost too.  To avoid that, follow the records from the backlog
+ * head, which has to take us exactly to the write head.  If it does not, move
+ * the write head back to the end of the last good record.
+ */
+
+/* where the reader continues once it is at this position */
+static inline gint64
+_wrap_position(QDisk *self, gint64 position)
 {
-  if (self->hdr->capacity_bytes == -1 && !_autodetect_capacity_bytes(self))
+  if (position > self->hdr->write_head && _has_position_reached_max_size(self, position))
+    return QDISK_RESERVED_SPACE;
+
+  return position;
+}
+
+static gboolean
+_find_end_of_record(QDisk *self, gint64 position, gint64 file_size, gint64 *end)
+{
+  guint32 record_length;
+  if (_read_record_length_from_disk(self, position, &record_length) != sizeof(record_length))
     return FALSE;
 
-  qdisk_update_capacity_bytes_if_needed(self);
+  if (record_length == 0 || _is_record_length_reached_hard_limit(record_length))
+    return FALSE;
 
+  *end = position + sizeof(record_length) + record_length;
+  if (position < self->hdr->write_head && *end > self->hdr->write_head)
+    return FALSE;
+
+  return *end <= file_size;
+}
+
+static gboolean
+_deserialize_and_drop_message(SerializeArchive *sa, gpointer user_data)
+{
+  LogMessage *msg = log_msg_deserialize(sa);
+  if (!msg)
+    return FALSE;
+
+  log_msg_unref(msg);
   return TRUE;
+}
+
+/* The part of the record in its last disk block is missing, if it is all zeros.
+ * A string cut like this can still be deserialized. */
+static gboolean
+_is_last_block_missing(const GString *record, gint64 end)
+{
+  const gint block_size = 4096;
+  /* a record may have this many zeros at its end: the terminating NUL of a string and padding */
+  const gint max_padding = 8;
+
+  gsize len_in_last_block = MIN((gsize) (end % block_size), record->len);
+  if (len_in_last_block <= max_padding)
+    return FALSE;
+
+  for (gsize i = record->len - len_in_last_block; i < record->len; i++)
+    {
+      if (record->str[i])
+        return FALSE;
+    }
+  return TRUE;
+}
+
+static gboolean
+_is_record_content_valid(QDisk *self, gint64 position, gint64 end)
+{
+  GString *record = g_string_new(NULL);
+  GError *error = NULL;
+  gboolean valid = _read_record_from_disk(self, position, record, end - position - sizeof(guint32)) &&
+                   !_is_last_block_missing(record, end) &&
+                   qdisk_deserialize(record, _deserialize_and_drop_message, NULL, &error);
+
+  g_clear_error(&error);
+  g_string_free(record, TRUE);
+  return valid;
+}
+
+/* The lengths are first: if we are stopped after that, the file is empty, so the heads are reset at the next load.
+ * Otherwise we would follow old records from the backlog head. */
+static void
+_reset_heads(QDisk *self)
+{
+  self->hdr->length = 0;
+  QDISK_CRASH_POINT(self, "recovered-empty-header-partial-1");
+  self->hdr->backlog_len = 0;
+  QDISK_CRASH_POINT(self, "recovered-empty-header-partial-2");
+  self->hdr->read_head = QDISK_RESERVED_SPACE;
+  QDISK_CRASH_POINT(self, "recovered-empty-header-partial-3");
+  self->hdr->write_head = QDISK_RESERVED_SPACE;
+  QDISK_CRASH_POINT(self, "recovered-empty-header-partial-4");
+  self->hdr->backlog_head = QDISK_RESERVED_SPACE;
+}
+
+typedef struct _RecordChain
+{
+  gint64 messages;
+  gint64 end;
+
+  /* number of messages before the read head, -1 if the read head is not at a record */
+  gint64 backlog_len;
+
+  gint64 last_record;
+  gint64 last_record_end;
+  gboolean damaged;
+} RecordChain;
+
+static void
+_follow_records(QDisk *self, gint64 backlog_head, gint64 read_head, gint64 file_size, RecordChain *chain)
+{
+  *chain = (RecordChain)
+  {
+    .end = backlog_head, .backlog_len = -1
+  };
+
+  while (TRUE)
+    {
+      if (chain->end == read_head)
+        chain->backlog_len = chain->messages;
+
+      if (chain->end == self->hdr->write_head)
+        return;
+
+      gint64 record_end;
+      if (!_find_end_of_record(self, chain->end, file_size, &record_end))
+        {
+          chain->damaged = TRUE;
+          return;
+        }
+
+      chain->last_record = chain->end;
+      chain->last_record_end = record_end;
+      chain->end = _wrap_position(self, record_end);
+      chain->messages++;
+    }
+}
+
+static void
+_check_records(QDisk *self)
+{
+  if (qdisk_is_file_empty(self))
+    {
+      /* we may have been stopped while resetting the heads, or while pushing the first record, which is
+       * not acknowledged yet */
+      _reset_heads(self);
+      return;
+    }
+
+  struct stat st;
+  if (fstat(self->fd, &st) < 0)
+    {
+      msg_error("Error checking disk-queue file, cannot stat",
+                evt_tag_str("filename", self->filename),
+                evt_tag_error("error"));
+      return;
+    }
+
+  gint64 stored_messages = self->hdr->length + self->hdr->backlog_len;
+  msg_info("Checking the messages of the disk-queue file",
+           evt_tag_str("filename", self->filename),
+           evt_tag_long("number_of_messages", stored_messages));
+
+  gint64 backlog_head = _wrap_position(self, self->hdr->backlog_head);
+  gint64 read_head = _wrap_position(self, self->hdr->read_head);
+  RecordChain chain;
+  _follow_records(self, backlog_head, read_head, st.st_size, &chain);
+
+  if (chain.damaged)
+    {
+      gint64 damaged_position = chain.end;
+
+      if (chain.messages > 0 && !_is_record_content_valid(self, chain.last_record, chain.last_record_end))
+        {
+          /* the damaged part starts within this record */
+          chain.end = chain.last_record;
+          chain.messages--;
+        }
+
+      if (chain.backlog_len < 0 || chain.backlog_len > chain.messages)
+        {
+          read_head = chain.end;
+          chain.backlog_len = chain.messages;
+        }
+
+      self->lost_messages = MAX(stored_messages - chain.messages, 0);
+      msg_error("Disk-queue file is damaged, probably by a power loss, keeping the messages before the damaged part",
+                evt_tag_str("filename", self->filename),
+                evt_tag_long("offset", damaged_position),
+                evt_tag_long("kept_messages", chain.messages),
+                evt_tag_long("lost_messages", self->lost_messages));
+    }
+  else if (chain.backlog_len < 0)
+    {
+      /* we do not know what was processed, deliver everything again */
+      read_head = backlog_head;
+      chain.backlog_len = 0;
+    }
+
+  if (chain.messages == 0)
+    {
+      _reset_heads(self);
+      return;
+    }
+
+  self->hdr->backlog_head = backlog_head;
+  QDISK_CRASH_POINT(self, "recovered-header-partial-1");
+  self->hdr->read_head = read_head;
+  QDISK_CRASH_POINT(self, "recovered-header-partial-2");
+  self->hdr->write_head = chain.end;
+  QDISK_CRASH_POINT(self, "recovered-header-partial-3");
+  self->hdr->backlog_len = chain.backlog_len;
+  QDISK_CRASH_POINT(self, "recovered-header-partial-4");
+  self->hdr->length = chain.messages - chain.backlog_len;
 }
 
 static gboolean
@@ -1880,12 +2121,17 @@ _load_qdisk_file(QDisk *self, QDiskMemQLoadFunc func, gpointer user_data)
   if (!_load_state(self, func, user_data))
     goto error;
 
+  if (self->hdr->capacity_bytes == -1 && !_autodetect_capacity_bytes(self))
+    goto error;
+
+  if (_has_to_check_records(self))
+    _check_records(self);
+
   /* must precede the capacity change, which may truncate the file */
   if (_is_fsync_enabled(self))
     _sync_whole_file(self);
 
-  if (!_ensure_capacity_bytes(self))
-    goto error;
+  qdisk_update_capacity_bytes_if_needed(self);
 
   return TRUE;
 
@@ -1992,6 +2238,8 @@ qdisk_start(QDisk *self, QDiskMemQLoadFunc func, gpointer user_data)
   g_assert(!qdisk_started(self));
   g_assert(self->filename);
 
+  self->lost_messages = 0;
+
   struct stat st;
   gboolean file_exists = stat(self->filename, &st) != -1;
 
@@ -2056,6 +2304,12 @@ gint64
 qdisk_get_length(QDisk *self)
 {
   return self->hdr->length;
+}
+
+gint64
+qdisk_get_lost_messages(QDisk *self)
+{
+  return self->lost_messages;
 }
 
 gint64

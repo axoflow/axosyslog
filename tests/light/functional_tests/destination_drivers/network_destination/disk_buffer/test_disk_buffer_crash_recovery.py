@@ -102,6 +102,38 @@ def test_reliable_disk_buffer_replays_the_backlog_after_a_crash(config, syslog_n
     )
 
 
+def test_reliable_disk_buffer_keeps_the_messages_around_a_part_lost_in_a_power_loss(config, syslog_ng, port_allocator, loggen):
+    stored, sent_after_restart = 100, 50
+    _, network_source, http_destination = set_config_with_disk_buffer_values(config, port_allocator, reliable=True, capacity_bytes=1024 * 1024, front_cache_size=0)
+
+    syslog_ng.start(config)
+    loggen_send_messages(loggen, network_source, number=stored)
+    assert wait_until_true(lambda: output_events(config, "queued") == stored)
+    syslog_ng.kill()
+
+    # the header reached the disk, but the end of the file did not
+    os.truncate(DISK_BUFFER_FILE, os.path.getsize(DISK_BUFFER_FILE) * 6 // 10)
+
+    syslog_ng.start(config)
+    assert syslog_ng.wait_for_message_in_console_log(f"Disk-queue file is damaged, probably by a power loss, keeping the messages before the damaged part; filename='{DISK_BUFFER_FILE}'")
+    kept = int(output_events(config, "queued"))
+    assert 50 <= kept <= 60
+    assert output_events(config, "dropped") == stored - kept
+
+    loggen_send_messages(loggen, network_source, number=sent_after_restart)
+    assert wait_until_true(lambda: output_events(config, "queued") == kept + sent_after_restart)
+
+    http_destination.start_listener()
+    received = http_destination.read_logs(kept + sent_after_restart)
+    # loggen numbers each run from 0
+    for line, number in zip(received, [*range(kept), *range(sent_after_restart)]):
+        assert seq(number) in line
+
+    assert wait_until_true(lambda: output_events(config, "queued") == 0)
+    assert output_events(config, "dropped") == stored - kept
+    assert not os.path.exists(f"{DISK_BUFFER_FILE}.corrupted")
+
+
 def test_dqtool_returns_an_error_if_the_file_cannot_be_opened(dqtool):
     for command in (dqtool.cat, dqtool.info):
         result = command("./nonexistent.rqf")

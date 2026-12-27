@@ -34,6 +34,9 @@
  *
  *   - the header last synced or the current one, and
  *   - the records last synced or the current ones.
+ *
+ * The recovery may be interrupted too, so it is repeated from each state the
+ * header is in meanwhile.
  */
 
 #include <criterion/criterion.h>
@@ -73,11 +76,13 @@ typedef struct _CrashParams
   gboolean use_fsync;
   gdouble truncate_size_ratio;
   gboolean prealloc;
+  gboolean same_size;
 } CrashParams;
 
 static gchar *queue_filename;
 static gchar *crashed_filename;
 
+static gboolean same_size;
 static gboolean crash_at_points;
 static const gchar *failing_point;
 static GHashTable *reached_points;
@@ -95,8 +100,8 @@ _serialize_record(SerializeArchive *sa, gpointer user_data)
 {
   guint32 seq = *(guint32 *) user_data;
 
-  /* different sizes, so that old records do not line up with the new ones */
-  gsize len = 20000 + (seq * 7919) % 90000;
+  /* old records do not line up with the new ones if the sizes are different */
+  gsize len = same_size ? 50000 : 20000 + (seq * 7919) % 90000;
   gchar *payload = g_malloc(len);
   memset(payload, 'a' + seq % 26, len);
 
@@ -209,11 +214,26 @@ _read_queue_file(GString *header, GString *records)
   g_free(content);
 }
 
-static void
-_assert_recovery(const GString *header, const GString *records, const gchar *point, const gchar *state)
+static gboolean
+_save_header_during_recovery(QDisk *qdisk, const gchar *point, gpointer user_data)
 {
-  gchar *context = g_strdup_printf("crashed at: %s, file: %s", point, state);
+  GHashTable *headers = (GHashTable *) user_data;
+  GString *header = g_string_new(NULL);
+  g_string_set_size(header, QDISK_RESERVED_SPACE);
 
+  FILE *f = fopen(crashed_filename, "rb");
+  cr_assert(f);
+  cr_assert(eq(sz, fread(header->str, 1, header->len, f), header->len));
+  cr_assert(eq(int, fclose(f), 0));
+
+  g_hash_table_add(reached_points, (gpointer) point);
+  g_hash_table_insert(headers, header, (gpointer) point);
+  return TRUE;
+}
+
+static void
+_recover_and_check(const GString *header, const GString *records, const gchar *context, GHashTable *recovery_headers)
+{
   FILE *f = fopen(crashed_filename, "wb");
   cr_assert(f);
   cr_assert(eq(sz, fwrite(header->str, 1, header->len, f), header->len));
@@ -223,7 +243,10 @@ _assert_recovery(const GString *header, const GString *records, const gchar *poi
   const CrashParams params = { .truncate_size_ratio = 1 };
   DiskQueueOptions *options = _options_new(&params);
   QDisk *qdisk = qdisk_new(options, "TEST", crashed_filename);
+  if (recovery_headers)
+    qdisk_set_debug_hook(qdisk, _save_header_during_recovery, recovery_headers);
   cr_assert(qdisk_start(qdisk, NULL, NULL), "Cannot load the queue, %s", context);
+  qdisk_set_debug_hook(qdisk, NULL, NULL);
   cr_assert(qdisk_rewind_backlog(qdisk, qdisk_get_backlog_count(qdisk)));
 
   /* damage may only turn up later, so the records pushed after the restart must survive too */
@@ -254,6 +277,37 @@ _assert_recovery(const GString *header, const GString *records, const gchar *poi
   qdisk_free(qdisk);
   _options_free(options);
   unlink(crashed_filename);
+}
+
+static void
+_free_string(gpointer string)
+{
+  g_string_free((GString *) string, TRUE);
+}
+
+static void
+_assert_recovery(const GString *header, const GString *records, const gchar *point, const gchar *state)
+{
+  gchar *context = g_strdup_printf("crashed at: %s, file: %s", point, state);
+  GHashTable *recovery_headers = g_hash_table_new_full((GHashFunc) g_string_hash, (GEqualFunc) g_string_equal,
+                                                       _free_string, NULL);
+
+  _recover_and_check(header, records, context, recovery_headers);
+
+  GHashTableIter iter;
+  gpointer recovery_header, recovery_point;
+  g_hash_table_iter_init(&iter, recovery_headers);
+  while (g_hash_table_iter_next(&iter, &recovery_header, &recovery_point))
+    {
+      if (g_string_equal((const GString *) recovery_header, header))
+        continue;
+
+      gchar *recovery_context = g_strdup_printf("%s, crashed again at: %s", context, (const gchar *) recovery_point);
+      _recover_and_check((const GString *) recovery_header, records, recovery_context, NULL);
+      g_free(recovery_context);
+    }
+
+  g_hash_table_unref(recovery_headers);
   g_free(context);
 }
 
@@ -294,9 +348,7 @@ _debug_hook(QDisk *qdisk, const gchar *point, gpointer user_data)
   else if (strcmp(point, "header-synced") == 0)
     _read_queue_file(synced_header, NULL);
 
-  /* FIXME: a crash between the updates of two header fields leaves a length behind that does not match the
-   * records, which is not noticed when the file is loaded */
-  if (crash_at_points && !strstr(point, "-header-partial"))
+  if (crash_at_points)
     _assert_queue_survives_crash(qdisk, point);
 
   return g_strcmp0(point, failing_point) != 0;
@@ -372,10 +424,13 @@ static CrashParams crash_params[] =
   { .use_fsync = TRUE, .truncate_size_ratio = 0 },
   { .use_fsync = TRUE, .truncate_size_ratio = 0.1 },
   { .use_fsync = TRUE, .truncate_size_ratio = 1, .prealloc = TRUE },
+  { .use_fsync = FALSE, .truncate_size_ratio = 1, .same_size = TRUE },
+  { .use_fsync = TRUE, .truncate_size_ratio = 1, .same_size = TRUE },
 };
 
 StaticParameterizedTest(CrashParams *params, crash_params, qdisk_crash, pushed_records_survive)
 {
+  same_size = params->same_size;
   DiskQueueOptions *options = _options_new(params);
   QDisk *qdisk = _start_queue(options);
 
@@ -401,23 +456,28 @@ StaticParameterizedTest(CrashParams *params, crash_params, qdisk_crash, pushed_r
   cr_assert(was_full);
   _assert_reached("record-written");
   _assert_reached("record-pushed");
-  _assert_reached("write-head-wrapped-before-push");
   _assert_reached("write-head-wrapped-after-push");
   _assert_reached("record-popped");
-  _assert_reached("record-removed");
   _assert_reached("record-acked");
   _assert_reached("backlog-rewound");
   _assert_reached("empty-file-reset");
   _assert_reached("push-header-partial");
-  _assert_reached("pop-header-partial-1");
-  _assert_reached("pop-header-partial-2");
-  _assert_reached("remove-header-partial-1");
-  _assert_reached("remove-header-partial-2");
+  _assert_reached("pop-header-partial");
+  _assert_reached("remove-header-partial");
+  _assert_reached("backlog-header-partial");
   _assert_reached("ack-header-partial");
   _assert_reached("rewind-header-partial-1");
   _assert_reached("rewind-header-partial-2");
   _assert_reached("reset-header-partial-1");
   _assert_reached("reset-header-partial-2");
+  _assert_reached("recovered-header-partial-1");
+  _assert_reached("recovered-header-partial-2");
+  _assert_reached("recovered-header-partial-3");
+  _assert_reached("recovered-header-partial-4");
+  _assert_reached("recovered-empty-header-partial-1");
+  _assert_reached("recovered-empty-header-partial-2");
+  _assert_reached("recovered-empty-header-partial-3");
+  _assert_reached("recovered-empty-header-partial-4");
   if (params->use_fsync)
     {
       _assert_reached("records-synced");
@@ -425,6 +485,8 @@ StaticParameterizedTest(CrashParams *params, crash_params, qdisk_crash, pushed_r
     }
   if (params->truncate_size_ratio < 1)
     _assert_reached("file-truncated");
+  if (!params->same_size)
+    _assert_reached("write-head-wrapped-before-push");
 
   _stop_queue(qdisk);
   _options_free(options);

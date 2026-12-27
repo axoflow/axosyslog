@@ -28,6 +28,7 @@
 #include "libtest/parameterized.h"
 #include "test_diskq_tools.h"
 
+#include <stdlib.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -179,6 +180,8 @@ _create_queue_with_front_cache(DiskQueueOptions *options, gboolean reliable, con
   disk_queue_options_capacity_bytes_set(options, MIN_CAPACITY_BYTES);
   disk_queue_options_flow_control_window_bytes_set(options, 4096);
   disk_queue_options_front_cache_size_set(options, front_cache_size);
+  /* this is the default in the configuration, it leaves old records in the file */
+  disk_queue_options_set_truncate_size_ratio(options, 1);
 
   StatsClusterKeyBuilder *driver_sck_builder = stats_cluster_key_builder_new();
   StatsClusterKeyBuilder *queue_sck_builder = stats_cluster_key_builder_new();
@@ -334,6 +337,334 @@ Test(logqueue_disk, only_the_lost_message_is_counted_as_dropped_when_filling_the
 
   _destroy_queue(queue, &options);
   unlink("front_cache.qf.corrupted");
+}
+
+/*
+ * Power loss without fsync(yes): the header reached the disk, but some of the records did not.
+ *
+ * Whatever is there in place of the missing blocks, we have to get back the messages before them, and all
+ * messages pushed after the restart.
+ */
+
+typedef enum
+{
+  MISSING_FILE_IS_SHORT,
+  MISSING_ZEROS,
+  MISSING_OLD_RECORDS,
+} MissingBlocks;
+
+typedef struct _PowerLossParams
+{
+  gboolean reliable;
+  gboolean wrapped;
+  MissingBlocks missing;
+} PowerLossParams;
+
+static PowerLossParams power_loss_params[] =
+{
+  { .reliable = TRUE,  .wrapped = FALSE, .missing = MISSING_FILE_IS_SHORT },
+  { .reliable = TRUE,  .wrapped = FALSE, .missing = MISSING_ZEROS },
+  { .reliable = TRUE,  .wrapped = FALSE, .missing = MISSING_OLD_RECORDS },
+  { .reliable = TRUE,  .wrapped = TRUE,  .missing = MISSING_ZEROS },
+  { .reliable = TRUE,  .wrapped = TRUE,  .missing = MISSING_OLD_RECORDS },
+  { .reliable = FALSE, .wrapped = FALSE, .missing = MISSING_FILE_IS_SHORT },
+  { .reliable = FALSE, .wrapped = FALSE, .missing = MISSING_ZEROS },
+  { .reliable = FALSE, .wrapped = TRUE,  .missing = MISSING_OLD_RECORDS },
+};
+
+#define BLOCK_SIZE 4096
+#define FIRST_AFTER_RESTART 100000
+#define PUSHED_AFTER_RESTART 5
+
+typedef struct _StoredMessage
+{
+  gint id;
+  gint64 start;
+  gint64 end;
+} StoredMessage;
+
+static gchar *
+_format_message(gint id)
+{
+  /* different sizes, so that old records do not line up with the new ones */
+  GString *message = g_string_new(NULL);
+  g_string_printf(message, "%d:", id);
+  gsize len = message->len + 100 + (id * 7919) % 9000;
+  while (message->len < len)
+    g_string_append_c(message, 'a' + (id + message->len) % 26);
+
+  return g_string_free(message, FALSE);
+}
+
+static void
+_push_message(LogQueue *queue, gint id, GArray *stored)
+{
+  QDisk *qdisk = ((LogQueueDisk *) queue)->qdisk;
+  StoredMessage entry = { .id = id, .start = qdisk_get_next_tail_position(qdisk) };
+  gint64 length = qdisk_get_length(qdisk);
+
+  LogMessage *msg = log_msg_new_empty();
+  gchar *message = _format_message(id);
+  log_msg_set_value(msg, LM_V_MESSAGE, message, -1);
+  g_free(message);
+
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT;
+  path_options.ack_needed = FALSE;
+  log_queue_push_tail(queue, msg, &path_options);
+
+  cr_assert(eq(i64, qdisk_get_length(qdisk), length + 1), "The message is not in the disk-queue file");
+  if (stored)
+    g_array_append_val(stored, entry);
+}
+
+#define NO_MESSAGE -1
+#define PARTIAL_MESSAGE -2
+#define PLACEHOLDER -3
+
+/* returns the id of the message */
+static gint
+_pop_message(LogQueue *queue)
+{
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT;
+  LogMessage *msg = log_queue_pop_head(queue, &path_options);
+  if (!msg)
+    return NO_MESSAGE;
+
+  gint id = atoi(log_msg_get_value(msg, LM_V_MESSAGE, NULL));
+  gchar *expected = _format_message(id);
+  if (msg->flags & LF_INTERNAL)
+    id = PLACEHOLDER;
+  else if (strcmp(log_msg_get_value(msg, LM_V_MESSAGE, NULL), expected) != 0)
+    id = PARTIAL_MESSAGE;
+
+  g_free(expected);
+  log_msg_unref(msg);
+  return id;
+}
+
+static void
+_pop_and_ack_messages(LogQueue *queue, gint n)
+{
+  for (gint i = 0; i < n; i++)
+    {
+      cr_assert(ge(int, _pop_message(queue), 0));
+      log_queue_ack_backlog(queue, 1);
+    }
+}
+
+static GString *
+_read_file(const gchar *filename)
+{
+  gchar *content;
+  gsize len;
+
+  cr_assert(g_file_get_contents(filename, &content, &len, NULL));
+  GString *result = g_string_new_len(content, len);
+  g_free(content);
+  return result;
+}
+
+static GString *
+_lose_blocks(const GString *content, const GString *old_content, MissingBlocks missing, gint64 start, gint64 end)
+{
+  GString *damaged = g_string_new_len(content->str, content->len);
+
+  if (missing == MISSING_FILE_IS_SHORT)
+    g_string_truncate(damaged, start);
+  else if (missing == MISSING_ZEROS)
+    memset(damaged->str + start, 0, end - start);
+  else
+    memcpy(damaged->str + start, old_content->str + start, end - start);
+
+  return damaged;
+}
+
+/* messages [first_affected, first_affected + affected) are missing at least partially */
+static void
+_assert_messages_survive(const PowerLossParams *params, const GString *content, const gchar *filename,
+                         const GArray *stored, gint first_affected, gint affected, gboolean rewind_backlog)
+{
+  cr_assert(g_file_set_contents(filename, content->str, content->len, NULL));
+
+  DiskQueueOptions options;
+  LogQueue *queue = _create_queue(&options, params->reliable, filename);
+  gsize already_dropped = stats_counter_get(queue->metrics.shared.dropped_messages);
+  cr_assert(log_queue_disk_start(queue));
+  if (rewind_backlog)
+    log_queue_rewind_backlog_all(queue);
+
+  gint in_backlog = qdisk_get_backlog_count(((LogQueueDisk *) queue)->qdisk);
+  gint kept = log_queue_get_length(queue) + in_backlog;
+  _assert_counters(queue, kept - in_backlog, already_dropped + stored->len - kept);
+
+  /* We cannot always tell that a message is partial:
+   *   - its missing part may be filled with a part of an old one, and
+   *   - if this is the only one affected, then all records are in place.
+   */
+  gboolean partial_is_kept = (affected == 1 && kept == stored->len && params->missing != MISSING_FILE_IS_SHORT) ||
+                             (params->missing == MISSING_OLD_RECORDS && kept == first_affected + 1);
+  cr_assert(kept == first_affected || partial_is_kept,
+            "kept %d messages, the first affected is %d", kept, first_affected);
+
+  for (gint i = 0; i < PUSHED_AFTER_RESTART; i++)
+    _push_message(queue, FIRST_AFTER_RESTART + i, NULL);
+
+  gint popped = 0;
+  gint id = _pop_message(queue);
+  for (gint i = in_backlog; i < kept + PUSHED_AFTER_RESTART; i++)
+    {
+      if (partial_is_kept && i == first_affected)
+        {
+          /* we get a placeholder if it cannot be deserialized, but the load must have noticed that if other records
+           * are missing too */
+          cr_assert(id == PARTIAL_MESSAGE || (id == PLACEHOLDER && affected == 1), "unexpected message: %d", id);
+        }
+      else
+        {
+          gint expected = i < kept ? g_array_index(stored, StoredMessage, i).id : FIRST_AFTER_RESTART + i - kept;
+          cr_assert(eq(int, id, expected));
+        }
+
+      popped++;
+      id = _pop_message(queue);
+    }
+  cr_assert(eq(int, id, NO_MESSAGE));
+
+  log_queue_ack_backlog(queue, kept + PUSHED_AFTER_RESTART);
+  _assert_counters(queue, 0, already_dropped + stored->len + PUSHED_AFTER_RESTART - in_backlog - popped);
+  _destroy_queue(queue, &options);
+}
+
+/* The old records are valid from the beginning of the file, there is no way to tell that they are not the new ones. */
+static void
+_assert_new_messages_survive_old_records(const PowerLossParams *params, const GString *content, const gchar *filename,
+                                         const GArray *stored)
+{
+  cr_assert(g_file_set_contents(filename, content->str, content->len, NULL));
+
+  DiskQueueOptions options;
+  LogQueue *queue = _create_queue(&options, params->reliable, filename);
+  cr_assert(log_queue_disk_start(queue));
+  log_queue_rewind_backlog_all(queue);
+  cr_assert(le(i64, log_queue_get_length(queue), stored->len), "There are old messages after the write head");
+
+  for (gint i = 0; i < PUSHED_AFTER_RESTART; i++)
+    _push_message(queue, FIRST_AFTER_RESTART + i, NULL);
+
+  while (log_queue_get_length(queue) > PUSHED_AFTER_RESTART)
+    cr_assert(ne(int, _pop_message(queue), NO_MESSAGE));
+  for (gint i = 0; i < PUSHED_AFTER_RESTART; i++)
+    cr_assert(eq(int, _pop_message(queue), FIRST_AFTER_RESTART + i));
+
+  _destroy_queue(queue, &options);
+}
+
+StaticParameterizedTest(PowerLossParams *params, power_loss_params, logqueue_disk,
+                        messages_around_blocks_missing_after_a_power_loss_survive)
+{
+  start_grabbing_messages();
+
+  gchar *filename = g_strdup_printf("power_loss_%d_%d_%d.qf", params->reliable, params->wrapped, params->missing);
+  gchar *crashed_filename = g_strdup_printf("%s.crashed", filename);
+  DiskQueueOptions options;
+  LogQueue *queue = _create_queue(&options, params->reliable, filename);
+  QDisk *qdisk = ((LogQueueDisk *) queue)->qdisk;
+  GArray *stored = g_array_new(FALSE, FALSE, sizeof(StoredMessage));
+  gint id = 0;
+
+  unlink(filename);
+  cr_assert(log_queue_disk_start(queue));
+
+  /* leave old records everywhere in the file, the queue starts from the beginning once it is empty */
+  while (qdisk_get_writer_head(qdisk) < MIN_CAPACITY_BYTES - 60000)
+    _push_message(queue, id++, NULL);
+  GString *old_content = _read_file(filename);
+  _pop_and_ack_messages(queue, id);
+  cr_assert(eq(i64, qdisk_get_writer_head(qdisk), QDISK_RESERVED_SPACE));
+
+  if (params->wrapped)
+    {
+      gint before_wrap = 0;
+      for (; qdisk_get_writer_head(qdisk) < MIN_CAPACITY_BYTES - 200000; before_wrap++)
+        _push_message(queue, id++, NULL);
+      _pop_and_ack_messages(queue, before_wrap - 2);
+      while (qdisk_get_writer_head(qdisk) > 200000)
+        _push_message(queue, id++, stored);
+      _pop_and_ack_messages(queue, 2);
+      while (qdisk_get_writer_head(qdisk) < 150000)
+        _push_message(queue, id++, stored);
+    }
+  else
+    {
+      for (gint i = 0; i < 40; i++)
+        _push_message(queue, id++, stored);
+    }
+
+  if (params->reliable)
+    {
+      /* these are in the backlog, so they are still in the file */
+      for (gint i = 0; i < 3; i++)
+        _pop_message(queue);
+    }
+
+  gint64 write_head = qdisk_get_writer_head(qdisk);
+  GString *content = _read_file(filename);
+  _destroy_queue(queue, &options);
+
+  if (old_content->len < content->len)
+    g_string_set_size(old_content, content->len);
+
+  gint64 end_of_file = 0;
+  for (gint i = 0; i < stored->len; i++)
+    {
+      StoredMessage *entry = &g_array_index(stored, StoredMessage, i);
+      guint32 record_length;
+      memcpy(&record_length, content->str + entry->start, sizeof(record_length));
+      entry->end = entry->start + sizeof(record_length) + GUINT32_FROM_BE(record_length);
+      end_of_file = MAX(end_of_file, entry->end);
+    }
+
+  _assert_messages_survive(params, content, crashed_filename, stored, stored->len, 0, TRUE);
+  _assert_messages_survive(params, content, crashed_filename, stored, stored->len, 0, FALSE);
+
+  gint cases = 0;
+  for (gint64 start = QDISK_RESERVED_SPACE; start < end_of_file; start += BLOCK_SIZE)
+    {
+      gint64 end = start < write_head ? write_head : end_of_file;
+      gint first_affected = stored->len, affected = 0;
+      for (gint i = stored->len - 1; i >= 0; i--)
+        {
+          const StoredMessage *entry = &g_array_index(stored, StoredMessage, i);
+          if (entry->start < end && entry->end > start)
+            {
+              first_affected = i;
+              affected++;
+            }
+        }
+      if (affected == 0)
+        continue;
+
+      GString *damaged = _lose_blocks(content, old_content, params->missing, start, end);
+      if (params->missing == MISSING_OLD_RECORDS && start == QDISK_RESERVED_SPACE)
+        {
+          _assert_new_messages_survive_old_records(params, damaged, crashed_filename, stored);
+        }
+      else
+        {
+          _assert_messages_survive(params, damaged, crashed_filename, stored, first_affected, affected, TRUE);
+          _assert_messages_survive(params, damaged, crashed_filename, stored, first_affected, affected, FALSE);
+        }
+      g_string_free(damaged, TRUE);
+      cases++;
+    }
+  cr_assert(gt(int, cases, 30));
+
+  g_array_free(stored, TRUE);
+  g_string_free(content, TRUE);
+  g_string_free(old_content, TRUE);
+  g_free(crashed_filename);
+  g_free(filename);
+  stop_grabbing_messages();
 }
 
 static void
