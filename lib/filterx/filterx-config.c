@@ -34,6 +34,7 @@ filterx_config_free(ModuleConfig *s)
   FilterXConfig *self = (FilterXConfig *) s;
 
   filterx_env_unref(self->global_env);
+  g_hash_table_destroy(self->declared_variables);
   module_config_free_method(s);
 }
 
@@ -119,6 +120,7 @@ filterx_config_new(GlobalConfig *cfg)
   self->super.deinit = filterx_config_deinit;
   self->super.free_fn = filterx_config_free;
   self->global_env = filterx_env_new();
+  self->declared_variables = g_hash_table_new(g_direct_hash, g_direct_equal);
   self->enable_jit = -1;
   return self;
 }
@@ -151,4 +153,18 @@ filterx_config_freeze_object(GlobalConfig *cfg, FilterXObject **object)
     return;
   FilterXConfig *fxc = filterx_config_get(cfg);
   filterx_env_freeze_object(fxc->global_env, object);
+}
+
+void
+filterx_config_declare_variable(GlobalConfig *cfg, FilterXVariableHandle handle)
+{
+  FilterXConfig *fxc = filterx_config_get(cfg);
+  g_hash_table_add(fxc->declared_variables, GUINT_TO_POINTER(handle));
+}
+
+gboolean
+filterx_config_is_variable_declared(GlobalConfig *cfg, FilterXVariableHandle handle)
+{
+  FilterXConfig *fxc = filterx_config_get(cfg);
+  return g_hash_table_contains(fxc->declared_variables, GUINT_TO_POINTER(handle));
 }
