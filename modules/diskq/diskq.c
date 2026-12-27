@@ -166,7 +166,13 @@ _acquire_queue(LogDestDriver *dd, const gchar *persist_name, gint stats_level,
       const gchar *qfile_name = log_queue_disk_get_filename(queue);
       diskq_global_metrics_file_acquired(qfile_name);
       if (persist_name && qfile_name)
-        persist_state_alloc_string(cfg->state, persist_name, qfile_name, -1);
+        {
+          persist_state_alloc_string(cfg->state, persist_name, qfile_name, -1);
+
+          /* we would not find the messages in the queue file without this entry */
+          if (g_strcmp0(persist_qfile_name, qfile_name) != 0)
+            persist_state_sync_entry(cfg->state, persist_name);
+        }
     }
 
   g_free(persist_qfile_name);

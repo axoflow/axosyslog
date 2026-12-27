@@ -26,6 +26,7 @@
 #include "serialize.h"
 #include "messages.h"
 #include "fdhelpers.h"
+#include "pathutils.h"
 
 #include <sys/types.h>
 #include <unistd.h>
@@ -200,10 +201,39 @@ _create_store(PersistState *self)
 }
 
 static gboolean
+_sync_store(PersistState *self)
+{
+  if (!g_fd_datasync(self->fd))
+    {
+      msg_error("Error syncing persistent state file, recent changes may be lost at a power loss",
+                evt_tag_str("filename", self->committed_filename),
+                evt_tag_error("error"));
+      return FALSE;
+    }
+  return TRUE;
+}
+
+static gboolean
 _commit_store(PersistState *self)
 {
+  /* The new file must be on the disk before it replaces the old one,
+   * otherwise a power loss may leave us with an empty or partial file.
+   *
+   * We go on if this fails: without the rename everything we store from now
+   * on would be lost, even at a normal restart. */
+  _sync_store(self);
+
   /* NOTE: we don't need to remap the file in case it is renamed */
-  return rename(self->temp_filename, self->committed_filename) >= 0;
+  if (rename(self->temp_filename, self->committed_filename) < 0)
+    return FALSE;
+
+  self->committed = TRUE;
+
+  if (!sync_directory_of_file(self->committed_filename))
+    msg_warning("Error syncing the directory of persistent state file, the old file may return at a power loss",
+                evt_tag_str("filename", self->committed_filename),
+                evt_tag_error("error"));
+  return TRUE;
 }
 
 static gboolean
@@ -841,6 +871,31 @@ persist_state_remove_entry(PersistState *self, const gchar *key)
 
   _free_value(self, handle);
   return TRUE;
+}
+
+/*
+ * Wait until the entry is on the disk, so it survives a power loss.  Call this
+ * once the value is filled in, persist_state_alloc_entry() would be too early
+ * for that.
+ *
+ * This is for entries that rarely change but are expensive to lose.  It blocks
+ * for the duration of a disk write, so don't use it for values that are
+ * updated regularly, such as file positions.
+ *
+ * An entry is spread across the file (key store, key count, value), so this
+ * syncs all of it.  Before persist_state_commit() there is nothing to do, as
+ * that syncs everything stored until then.
+ */
+gboolean
+persist_state_sync_entry(PersistState *self, const gchar *persist_name)
+{
+  if (!persist_state_entry_exists(self, persist_name))
+    return FALSE;
+
+  if (!self->committed)
+    return TRUE;
+
+  return _sync_store(self);
 }
 
 typedef struct _PersistStateKeysForeachData

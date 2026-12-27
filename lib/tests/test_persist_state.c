@@ -329,6 +329,49 @@ Test(persist_state, test_values)
   cancel_and_destroy_persist_state(state);
 }
 
+Test(persist_state, test_persist_state_sync_entry)
+{
+  PersistState *state = clean_and_create_persist_state_for_test("test_sync_entry.persist");
+  gint fd = state->fd;
+
+  persist_state_alloc_string(state, "test", "value", -1);
+  cr_assert(not(persist_state_sync_entry(state, "missing")));
+
+  /* an invalid fd makes the sync fail, so we can tell if it was attempted */
+  state->fd = -1;
+  cr_assert(persist_state_sync_entry(state, "test"), "No sync is needed before persist_state_commit()");
+
+  state->fd = fd;
+  cr_assert(persist_state_commit(state));
+  cr_assert(persist_state_sync_entry(state, "test"));
+
+  state->fd = -1;
+  cr_assert(not(persist_state_sync_entry(state, "test")), "A failed sync must be reported");
+
+  state->fd = fd;
+  cancel_and_destroy_persist_state(state);
+}
+
+Test(persist_state, test_persist_state_commit_replaces_the_file_even_if_sync_fails)
+{
+  PersistState *state = clean_and_create_persist_state_for_test("test_commit_sync.persist");
+  gint fd = state->fd;
+
+  persist_state_alloc_string(state, "test", "value", -1);
+
+  state->fd = -1;
+  cr_assert(persist_state_commit(state));
+  state->fd = fd;
+  persist_state_free(state);
+
+  state = create_persist_state_for_test("test_commit_sync.persist");
+  gchar *value = persist_state_lookup_string(state, "test", NULL, NULL);
+  cr_assert(eq(str, value, "value"));
+  g_free(value);
+
+  cancel_and_destroy_persist_state(state);
+}
+
 Test(persist_state, test_persist_state_temp_file_cleanup_on_cancel)
 {
   PersistState *state = clean_and_create_persist_state_for_test("test_persist_state_temp_file_cleanup_on_cancel.persist");
