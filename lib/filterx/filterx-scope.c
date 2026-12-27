@@ -74,7 +74,14 @@ _pull_variable_from_parent_scope(FilterXScope *self, FilterXVariablePullMode pul
     {
     case FX_VAR_PULL_COPY:
       if (output->value)
-        output->value = filterx_object_copy(output->value);
+        {
+          output->value = filterx_object_copy(output->value);
+          /* a change made in place and not synced yet is a change of the
+           * copy too: the copy may replace the original, see
+           * filterx_scope_commit_frame() */
+          if (filterx_object_is_dirty(parent_variable->value))
+            filterx_object_set_dirty(output->value, TRUE);
+        }
       break;
     case FX_VAR_PULL_MOVE:
       /* move variable without creating refs/copies from a scope that won't be ever used */
@@ -179,14 +186,15 @@ filterx_scope_foreach_variable_readonly(FilterXScope *self, FilterXScopeForeachF
         {
           FilterXVariable *variable = &scope->variables[i];
 
-          if (!variable->variable_type || !variable->value || variable->borrowed)
+          if (!variable->variable_type || variable->borrowed)
+            continue;
+
+          /* the nearest scope wins, like in a lookup, even if the variable is unset or stale there */
+          if (!g_hash_table_add(already_found, GSIZE_TO_POINTER(variable->handle)))
             continue;
 
           /* NOTE: we validate against @self */
-          if (!filterx_scope_validate_variable(self, variable))
-            continue;
-
-          if (g_hash_table_contains(already_found, GSIZE_TO_POINTER(variable->handle)))
+          if (!variable->value || !filterx_scope_validate_variable(self, variable))
             continue;
 
           /* objects are not pulled into the current scope (not cloned), so this is a readonly view */
@@ -195,8 +203,6 @@ filterx_scope_foreach_variable_readonly(FilterXScope *self, FilterXScopeForeachF
               result = FALSE;
               goto exit;
             }
-
-          g_hash_table_add(already_found, GSIZE_TO_POINTER(variable->handle));
         }
     }
 
@@ -415,6 +421,80 @@ filterx_scope_new(FilterXScope *parent_scope, FilterXScopeVariableLayout *layout
 
   filterx_scope_init_instance(self, alloc_size, parent_scope, layout);
   return self;
+}
+
+gsize
+filterx_scope_get_frame_alloc_size(FilterXScope *parent_scope)
+{
+  return filterx_scope_get_alloc_size(parent_scope->layout);
+}
+
+void
+filterx_scope_begin_frame(FilterXScope *storage, gsize storage_size, FilterXScope *parent_scope)
+{
+  /* first, so that the new scope is created below a fork point */
+  filterx_scope_mark_fork_point(parent_scope);
+
+  filterx_scope_init_instance(storage, storage_size, parent_scope, parent_scope->layout);
+  storage->is_frame = TRUE;
+  /* the same block: floating variables of @parent_scope are not stale in
+   * the frame, and the ones set in the frame stay valid once committed */
+  storage->generation = parent_scope->generation;
+}
+
+/* @variable of a frame takes the slot @parent_idx of @parent: what an
+ * assignment in @parent would do */
+static void
+_take_slot_in_parent(FilterXScope *parent, gint parent_idx, FilterXVariable *variable)
+{
+  FilterXVariable *parent_slot = &parent->variables[parent_idx];
+
+  /* An ancestor of @parent may have the same variable, shadowed by @variable
+   * from now on.  A message-tied one has to be taken over from there, as
+   * filterx_scope_sync() would write it to the message, too.  A floating one
+   * is not synced, it stays where it is. */
+  if (!parent_slot->variable_type && filterx_variable_is_message_tied(variable))
+    filterx_scope_lookup_variable(parent, variable->handle, parent_idx);
+
+  if (!parent_slot->variable_type)
+    parent->variables_used++;
+
+  filterx_variable_clear(parent_slot);
+  *parent_slot = *variable;
+
+  variable->variable_type = FX_VAR_NONE;
+  variable->value = NULL;
+}
+
+void
+filterx_scope_commit_frame(FilterXScope *self)
+{
+  FilterXScope *parent = self->parent_scope;
+
+  /* the lookups below are those of @parent, past the fork point we made */
+  filterx_scope_unmark_fork_point(parent);
+
+  for (guint32 i = 0; i < self->variables_size; i++)
+    {
+      FilterXVariable *variable = &self->variables[i];
+
+      if (variable->variable_type)
+        _take_slot_in_parent(parent, i, variable);
+    }
+
+  parent->dirty |= self->dirty;
+  parent->syncable |= self->syncable;
+  if (self->msg != parent->msg)
+    filterx_scope_set_message(parent, self->msg);
+
+  filterx_scope_clear(self);
+}
+
+void
+filterx_scope_discard_frame(FilterXScope *self)
+{
+  filterx_scope_unmark_fork_point(self->parent_scope);
+  filterx_scope_clear(self);
 }
 
 /* the parent scope of a live scope is borrowed, see owns_parent_and_layout

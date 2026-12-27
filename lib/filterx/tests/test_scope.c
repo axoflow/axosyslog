@@ -174,6 +174,42 @@ Test(filterx_scope, test_scope_foreach_variable_with_parent_scope)
   filterx_scope_variable_layout_free(l);
 }
 
+static gboolean
+_count_foreach_calls(FilterXVariable *variable, gpointer user_data)
+{
+  (*(gint *) user_data)++;
+  return TRUE;
+}
+
+Test(filterx_scope, test_scope_foreach_variable_hides_the_variable_of_a_parent_scope_that_was_unset)
+{
+  FilterXVariableHandle handle = filterx_map_varname_to_handle("var", FX_VAR_DECLARED_FLOATING);
+  FilterXVariableHandle handles[] = { handle };
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+
+  FilterXScope *parent = filterx_scope_new(NULL, l);
+  FilterXVariable *v = filterx_scope_register_variable(parent, FX_VAR_DECLARED_FLOATING, handle, 0);
+  FilterXObject *o = filterx_boolean_new(TRUE);
+  filterx_scope_set_variable(parent, v, &o, TRUE);
+  filterx_object_unref(o);
+
+  /* a branch gets a copy, the parent keeps the original for the others */
+  filterx_scope_mark_fork_point(parent);
+  FilterXScope *branch = filterx_scope_new(parent, l);
+  filterx_scope_unset_variable(branch, filterx_scope_lookup_variable(branch, handle, 0));
+
+  gint num_variables = 0;
+  cr_assert(filterx_scope_foreach_variable_readonly(branch, _count_foreach_calls, &num_variables));
+  cr_assert(eq(int, num_variables, 0));
+
+  cr_assert(filterx_scope_foreach_variable_readonly(parent, _count_foreach_calls, &num_variables));
+  cr_assert(eq(int, num_variables, 1));
+
+  filterx_scope_free(branch);
+  filterx_scope_free(parent);
+  filterx_scope_variable_layout_free(l);
+}
+
 static FilterXObject *
 _snapshot_value_by_ref(FilterXObject *value)
 {

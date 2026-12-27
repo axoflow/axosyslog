@@ -57,6 +57,7 @@ static CfgLexerKeyword filterx_keywords[] =
   { "done",               KW_DONE },
   { "break",              KW_BREAK },
   { "dpath",              KW_DPATH },
+  { "atomic",             KW_ATOMIC },
 
   { CFG_KEYWORD_STOP },
 };
