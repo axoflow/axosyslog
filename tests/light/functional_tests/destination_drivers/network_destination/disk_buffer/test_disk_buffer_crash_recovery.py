@@ -20,9 +20,12 @@
 # COPYING for details.
 #
 #############################################################################
+import os
+
 from axosyslog_light.common.blocking import wait_until_true
 from helper_functions import get_metric
 from helper_functions import loggen_send_messages
+from helper_functions import set_config_with_disk_buffer_values
 
 BATCH_LINES = 100
 FLUSHED_BATCHES = 2
@@ -92,3 +95,32 @@ def test_reliable_disk_buffer_replays_the_backlog_after_a_crash(config, syslog_n
     assert syslog_ng.is_message_in_console_log(
         f"Reliable disk-buffer state; operation='save', filename='{DISK_BUFFER_FILE}', number_of_messages='0'",
     )
+
+
+def test_dqtool_returns_an_error_if_the_file_cannot_be_opened(dqtool):
+    for command in (dqtool.cat, dqtool.info):
+        result = command("./nonexistent.rqf")
+        assert result["exit_code"] == 1
+        assert "File not found" in result["stderr"]
+
+
+def test_dqtool_relocate_returns_an_error_if_the_file_cannot_be_moved(config, syslog_ng, port_allocator, dqtool):
+    set_config_with_disk_buffer_values(config, port_allocator, reliable=True, capacity_bytes=1024 * 1024, front_cache_size=0)
+    persist_file = syslog_ng.instance_paths.get_persist_path()
+    relocated_file = os.path.join("relocated", DISK_BUFFER_FILE)
+    # the file cannot replace a directory
+    os.makedirs(relocated_file)
+
+    syslog_ng.start(config)
+    syslog_ng.stop()
+
+    result = dqtool.relocate(persist_file, "relocated")
+    assert result["exit_code"] == 1
+    assert "Failed to move file" in result["stderr"]
+    assert os.path.isfile(DISK_BUFFER_FILE)
+
+    os.rmdir(relocated_file)
+    result = dqtool.relocate(persist_file, "relocated")
+    assert result["exit_code"] == 0
+    assert os.path.isfile(relocated_file)
+    assert not os.path.exists(DISK_BUFFER_FILE)

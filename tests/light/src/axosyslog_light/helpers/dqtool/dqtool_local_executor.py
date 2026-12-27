@@ -23,6 +23,7 @@
 #############################################################################
 from __future__ import annotations
 
+import typing
 from pathlib import Path
 
 from axosyslog_light.executors.command_executor import CommandExecutor
@@ -42,6 +43,10 @@ class DqToolLocalExecutor(DqToolExecutor):
     def _info(self, disk_buffer_file: Path, stderr: Path, stdout: Path, instance_index: int) -> Popen:
         dqtool_info_cmd = [self.__binary_path, "info", disk_buffer_file]
         return CommandExecutor().run(dqtool_info_cmd, stdout, stderr)
+
+    def _relocate(self, persist_file: Path, new_dir: Path, stderr: Path, stdout: Path, instance_index: int) -> typing.Dict[str, typing.Any]:
+        dqtool_relocate_cmd = [self.__binary_path, "relocate", "--all", "--persist", persist_file, "--new_path", new_dir]
+        return CommandExecutor().run(dqtool_relocate_cmd, stdout, stderr)
 
     def _copy(self) -> DqToolExecutor:
         return DqToolLocalExecutor(self.__binary_path)

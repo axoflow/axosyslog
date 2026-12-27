@@ -169,6 +169,7 @@ dqtool_truncate(int argc, char *argv[])
       return 1;
     }
 
+  gint result = 0;
   for (gint i = optind; i < argc; i++)
     {
       LogQueue *lq;
@@ -179,7 +180,11 @@ dqtool_truncate(int argc, char *argv[])
       off_t orig_size = get_file_size(argv[i]);
 
       if (!open_queue(argv[i], &lq, &options, FALSE))
-        continue;
+        {
+          disk_queue_options_destroy(&options);
+          result = 1;
+          continue;
+        }
 
       gboolean persistent;
       log_queue_disk_stop(lq, &persistent);
@@ -193,7 +198,7 @@ dqtool_truncate(int argc, char *argv[])
       disk_queue_options_destroy(&options);
     }
 
-  return 0;
+  return result;
 }
 
 static gint
@@ -206,6 +211,7 @@ dqtool_cat(int argc, char *argv[])
   DiskQueueOptions options = {0};
   disk_queue_options_set_default_options(&options);
   gint i;
+  gint result = 0;
 
   if (template_string)
     {
@@ -237,7 +243,10 @@ dqtool_cat(int argc, char *argv[])
       LogQueue *lq;
 
       if (!open_queue(argv[i], &lq, &options, TRUE))
-        continue;
+        {
+          result = 1;
+          continue;
+        }
 
       log_queue_rewind_backlog_all(lq);
 
@@ -259,28 +268,33 @@ dqtool_cat(int argc, char *argv[])
   log_template_unref(template);
   disk_queue_options_destroy(&options);
   g_string_free(msg, TRUE);
-  return 0;
+  return result;
 }
 
 static gint
 dqtool_info(int argc, char *argv[])
 {
   gint i;
+  gint result = 0;
+
   for (i = optind; i < argc; i++)
     {
       LogQueue *lq;
       DiskQueueOptions options = {0};
       disk_queue_options_set_default_options(&options);
 
-      if (!open_queue(argv[i], &lq, &options, TRUE))
-        continue;
+      if (open_queue(argv[i], &lq, &options, TRUE))
+        {
+          gboolean persistent;
+          log_queue_disk_stop(lq, &persistent);
+          log_queue_unref(lq);
+        }
+      else
+        result = 1;
 
-      gboolean persistent;
-      log_queue_disk_stop(lq, &persistent);
-      log_queue_unref(lq);
       disk_queue_options_destroy(&options);
     }
-  return 0;
+  return result;
 }
 
 static gboolean
@@ -492,11 +506,14 @@ exit:
   return result;
 }
 
-static void
+static gboolean
 _relocate_qfile(PersistState *state, const gchar *name)
 {
+  gboolean success = TRUE;
+
   if (_is_persist_entry_holds_diskq_file(state, name))
     {
+      success = FALSE;
       gchar *qfile = persist_state_lookup_string(state, name, NULL, NULL);
       printf("found qfile, key: %s, path: %s\n", name, qfile);
       gchar *base = g_path_get_basename(qfile);
@@ -511,6 +528,7 @@ _relocate_qfile(PersistState *state, const gchar *name)
         {
           printf("new qfile_path: %s\n", relocated_qfile);
           persist_state_alloc_string(state, name, relocated_qfile, -1);
+          success = TRUE;
         }
       else
         {
@@ -521,13 +539,19 @@ exit:
       g_free(qfile);
       g_free(relocated_qfile);
     }
+
+  return success;
 }
 
 static void
 _persist_foreach_relocate_all_qfiles(gchar *name, gint size, gpointer entry, gpointer userdata)
 {
-  PersistState *state = (PersistState *)userdata;
-  _relocate_qfile(state, name);
+  gpointer *args = (gpointer *)userdata;
+  PersistState *state = (PersistState *)args[0];
+  gboolean *success = (gboolean *)args[1];
+
+  if (!_relocate_qfile(state, name))
+    *success = FALSE;
 }
 
 static void
@@ -538,18 +562,31 @@ _persist_foreach_relocate_selected_qfiles(gchar *name, gint size, gpointer entry
   gint argc = GPOINTER_TO_INT(args[1]);
   const gchar **argv = (const gchar **)args[2];
   gint argc_start = GPOINTER_TO_INT(args[3]);
+  gboolean *success = (gboolean *)args[4];
   gchar *qfile = persist_state_lookup_string(state, name, NULL, NULL);
 
   for (gint i = argc_start; i < argc; i++)
     {
       if (!strcmp(qfile, argv[i]))
         {
-          _relocate_qfile(state, name);
+          if (!_relocate_qfile(state, name))
+            *success = FALSE;
           break;
         }
     }
 
   g_free(qfile);
+}
+
+static gboolean
+_save_and_free_persist_state(PersistState *state)
+{
+  gboolean success = persist_state_commit(state);
+  if (!success)
+    fprintf(stderr, "Failed to save persist file %s, reason: %s\n", persist_file_path, strerror(errno));
+
+  persist_state_free(state);
+  return success;
 }
 
 static gint
@@ -573,20 +610,22 @@ dqtool_relocate(int argc, char *argv[])
       return 1;
     }
 
+  gboolean success = TRUE;
   if (relocate_all)
     {
-      persist_state_foreach_entry(state, _persist_foreach_relocate_all_qfiles, state);
+      gpointer args[] = { state, &success };
+      persist_state_foreach_entry(state, _persist_foreach_relocate_all_qfiles, args);
     }
   else
     {
-      gpointer args[] = { state, GINT_TO_POINTER(argc), argv, GINT_TO_POINTER(optind) };
+      gpointer args[] = { state, GINT_TO_POINTER(argc), argv, GINT_TO_POINTER(optind), &success };
       persist_state_foreach_entry(state, _persist_foreach_relocate_selected_qfiles, args);
     }
 
-  persist_state_commit(state);
-  persist_state_free(state);
+  if (!_save_and_free_persist_state(state))
+    success = FALSE;
 
-  return 0;
+  return success ? 0 : 1;
 }
 
 static gboolean
@@ -650,10 +689,7 @@ dqtool_assign(int argc, char *argv[])
   persist_state_alloc_string(state, assign_persist_name, diskq_full_path, -1);
   g_free(diskq_full_path);
 
-  persist_state_commit(state);
-  persist_state_free(state);
-
-  return 0;
+  return _save_and_free_persist_state(state) ? 0 : 1;
 
 error:
   g_free(diskq_full_path);
@@ -791,13 +827,12 @@ main(int argc, char *argv[])
   scratch_buffers_allocator_init();
   log_template_global_init();
   log_msg_global_init();
-  modes[mode].main(argc, argv);
+  gint result = modes[mode].main(argc, argv);
   log_msg_global_deinit();
   scratch_buffers_allocator_deinit();
   scratch_buffers_global_deinit();
   stats_destroy();
   msg_deinit();
   main_loop_thread_resource_deinit();
-  return 0;
-
+  return result;
 }

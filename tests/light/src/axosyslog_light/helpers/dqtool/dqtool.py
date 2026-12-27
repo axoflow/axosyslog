@@ -58,3 +58,9 @@ class DqTool():
         self.dqtool_stdout_path = Path("dqtool_info_stdout_{}".format(instance_index))
         self.dqtool_stderr_path = Path("dqtool_info_stderr_{}".format(instance_index))
         return self.executor._info(disk_buffer_file, self.dqtool_stderr_path, self.dqtool_stdout_path, instance_index)
+
+    def relocate(self, persist_file: Path, new_dir: Path) -> typing.Dict[str, typing.Any]:
+        instance_index = DqTool.__get_new_instance_index()
+        self.dqtool_stdout_path = Path("dqtool_relocate_stdout_{}".format(instance_index))
+        self.dqtool_stderr_path = Path("dqtool_relocate_stderr_{}".format(instance_index))
+        return self.executor.relocate(persist_file, new_dir, self.dqtool_stderr_path, self.dqtool_stdout_path, instance_index)

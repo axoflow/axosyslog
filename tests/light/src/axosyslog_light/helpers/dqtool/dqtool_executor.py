@@ -53,6 +53,9 @@ class DqToolExecutor(ABC):
     def info(self, disk_buffer_file: Path, stderr: Path, stdout: Path, instance_index: int) -> Popen:
         return self._info(disk_buffer_file, stderr, stdout, instance_index)
 
+    def relocate(self, persist_file: Path, new_dir: Path, stderr: Path, stdout: Path, instance_index: int) -> typing.Dict[str, typing.Any]:
+        return self._relocate(persist_file, new_dir, stderr, stdout, instance_index)
+
     @abstractmethod
     def _copy(self) -> DqToolExecutor:
         pass
