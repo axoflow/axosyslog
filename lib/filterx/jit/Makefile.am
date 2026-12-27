@@ -26,6 +26,7 @@ filterx_bitcode_compile = \
 	$(DEFS) $(DEFAULT_INCLUDES) \
 	$(AM_CPPFLAGS) $(CPPFLAGS) \
 	$(filter-out -fsanitize=%,$(AM_CFLAGS) $(CFLAGS)) \
+	-DSYSLOG_NG_FILTERX_JIT_BITCODE=1 \
 	-emit-llvm -O3 --no-warnings -mno-outline-atomics
 
 # The bitcode gets inlined into JIT compiled code, so it has to match the
