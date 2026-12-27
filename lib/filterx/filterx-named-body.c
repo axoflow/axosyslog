@@ -37,6 +37,10 @@ struct _FilterXNamedBody
   gchar *name;
   FilterXExpr *block;
   FilterXScopeVariableLayout *layout;
+  /* the variables of layout a call may commit to its caller: the floating
+   * ones that are not declared are local to the body */
+  FilterXVariableHandle *committed_handles;
+  guint32 num_committed_handles;
   /* the number of initialized calls, the body is initialized while > 0 */
   gint init_count;
   gboolean initializing;
@@ -83,6 +87,7 @@ filterx_named_body_unref(FilterXNamedBody *self)
 
   g_assert(self->init_count == 0);
   filterx_scope_variable_layout_free(self->layout);
+  g_free(self->committed_handles);
   filterx_expr_unref(self->block);
   g_free(self->name);
   g_free(self);
@@ -145,6 +150,23 @@ _infer_body_types(FilterXNamedBody *self)
 #endif
 }
 
+static void
+_collect_committed_handles(FilterXNamedBody *self, GlobalConfig *cfg)
+{
+  g_free(self->committed_handles);
+  self->committed_handles = g_new(FilterXVariableHandle, self->layout->num_variables);
+  self->num_committed_handles = 0;
+
+  for (guint32 i = 0; i < self->layout->num_variables; i++)
+    {
+      FilterXVariableHandle handle = self->layout->handles[i];
+
+      if ((handle & FILTERX_HANDLE_FLOATING_BIT) && !filterx_config_is_variable_declared(cfg, handle))
+        continue;
+      self->committed_handles[self->num_committed_handles++] = handle;
+    }
+}
+
 /* the body is compiled when it is first called, as if it was a block of
  * its own */
 static gboolean
@@ -174,6 +196,8 @@ _named_body_init(FilterXNamedBody *self, GlobalConfig *cfg)
   _infer_body_types(self);
   filterx_scope_variable_layout_free(self->layout);
   self->layout = filterx_scope_variable_layout_new(self->block);
+  self->layout->read_only = !filterx_expr_has_effect(self->block, FXE_WRITE);
+  _collect_committed_handles(self, cfg);
   self->init_count = 1;
   return TRUE;
 }
@@ -326,6 +350,6 @@ filterx_named_body_call_get_committed_handles(FilterXExpr *s, guint32 *num_handl
   FilterXNamedBodyCall *self = (FilterXNamedBodyCall *) s;
 
   g_assert(filterx_expr_is_named_body_call(s));
-  *num_handles = self->body->layout->num_variables;
-  return self->body->layout->handles;
+  *num_handles = self->body->num_committed_handles;
+  return self->body->committed_handles;
 }

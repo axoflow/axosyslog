@@ -47,8 +47,7 @@ void filterx_named_body_unref(FilterXNamedBody *self);
 FilterXExpr *filterx_named_body_call_new(FilterXNamedBody *body);
 gboolean filterx_expr_is_named_body_call(FilterXExpr *expr);
 /* the variables a call may commit to its caller, their slots have to be in
- * the layout of the caller: those of the body, even though its floating ones
- * are only committed if they are declared; valid once the call is initialized */
+ * the layout of the caller; valid once the call is initialized */
 const FilterXVariableHandle *filterx_named_body_call_get_committed_handles(FilterXExpr *s, guint32 *num_handles);
 
 #endif
