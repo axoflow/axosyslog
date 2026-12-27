@@ -115,8 +115,6 @@ _simple_init(void)
   g_assert(filterx_builtin_simple_function_register("int", filterx_typecast_integer));
   g_assert(filterx_builtin_simple_function_register("double", filterx_typecast_double));
   g_assert(filterx_builtin_simple_function_register("metrics_labels", filterx_simple_function_metrics_labels));
-  g_assert(filterx_builtin_simple_function_register("dedup_metrics_labels",
-                                                    filterx_simple_function_dedup_metrics_labels));
   g_assert(filterx_builtin_simple_function_register("len", filterx_simple_function_len));
   g_assert(filterx_builtin_simple_function_register("lower", filterx_simple_function_lower));
   g_assert(filterx_builtin_simple_function_register("upper", filterx_simple_function_upper));
@@ -170,6 +168,7 @@ _ctors_init(void)
 {
   filterx_builtin_function_ctors_init_private(&filterx_builtin_function_ctors);
   g_assert(filterx_builtin_function_ctor_register("strptime", filterx_function_strptime_new));
+  g_assert(filterx_builtin_function_ctor_register("dedup_metrics_labels", filterx_function_dedup_metrics_labels_new));
   g_assert(filterx_builtin_function_ctor_register("istype", filterx_function_istype_new));
   g_assert(filterx_builtin_function_ctor_register("unset_empties", filterx_function_unset_empties_new));
   g_assert(filterx_builtin_function_ctor_register("set_fields", filterx_function_set_fields_new));
