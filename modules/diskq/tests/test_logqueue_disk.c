@@ -25,12 +25,14 @@
 #include <criterion/new/assert.h>
 #include "libtest/queue_utils_lib.h"
 #include "libtest/grab-logging.h"
+#include "libtest/parameterized.h"
 #include "test_diskq_tools.h"
 
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include "apphook.h"
+#include "hostname.h"
 
 #include "logqueue-disk.h"
 #include "logqueue-disk-reliable.h"
@@ -153,6 +155,128 @@ Test(logqueue_disk, restart_corrupted_reliable)
   unlink(corrupted3_filename);
 
   stop_grabbing_messages();
+}
+
+/* the length of the record is kept, but its content cannot be deserialized */
+static void
+_damage_first_msg(LogQueue *queue)
+{
+  const gchar damage[8] = { 0 };
+
+  gint fd = open(log_queue_disk_get_filename(queue), O_RDWR, 0600);
+  cr_assert(gt(int, fd, -1));
+  cr_assert(eq(i64, pwrite(fd, damage, sizeof(damage), QDISK_RESERVED_SPACE + sizeof(guint32)), sizeof(damage)));
+  close(fd);
+}
+
+static LogQueue *
+_create_queue(DiskQueueOptions *options, gboolean reliable, const gchar *filename)
+{
+  memset(options, 0, sizeof(*options));
+  disk_queue_options_set_default_options(options);
+  disk_queue_options_reliable_set(options, reliable);
+  disk_queue_options_capacity_bytes_set(options, MIN_CAPACITY_BYTES);
+  disk_queue_options_flow_control_window_bytes_set(options, 4096);
+  disk_queue_options_front_cache_size_set(options, 0);
+
+  StatsClusterKeyBuilder *driver_sck_builder = stats_cluster_key_builder_new();
+  StatsClusterKeyBuilder *queue_sck_builder = stats_cluster_key_builder_new();
+  LogQueue *queue = reliable
+                    ? log_queue_disk_reliable_new(options, filename, filename, STATS_LEVEL0, driver_sck_builder,
+                                                  queue_sck_builder)
+                    : log_queue_disk_non_reliable_new(options, filename, filename, STATS_LEVEL0, driver_sck_builder,
+                                                      queue_sck_builder);
+  stats_cluster_key_builder_free(driver_sck_builder);
+  stats_cluster_key_builder_free(queue_sck_builder);
+  return queue;
+}
+
+static void
+_destroy_queue(LogQueue *queue, DiskQueueOptions *options)
+{
+  gchar *filename = g_strdup(log_queue_disk_get_filename(queue));
+  gboolean persistent;
+
+  log_queue_disk_stop(queue, &persistent);
+  log_queue_unref(queue);
+  disk_queue_options_destroy(options);
+  unlink(filename);
+  g_free(filename);
+}
+
+static void
+_assert_counters(LogQueue *queue, gsize queued, gsize dropped)
+{
+  cr_assert(eq(sz, stats_counter_get(queue->metrics.shared.queued_messages), queued));
+  cr_assert(eq(sz, stats_counter_get(queue->metrics.owned.queued_messages), queued));
+  cr_assert(eq(sz, stats_counter_get(queue->metrics.shared.dropped_messages), dropped));
+}
+
+static void
+_assert_damaged_counter(LogQueue *queue, gsize damaged)
+{
+  cr_assert(eq(sz, stats_counter_get(((LogQueueDisk *) queue)->metrics.damaged_events), damaged));
+}
+
+typedef struct _DamagedMessageParams
+{
+  gboolean reliable;
+  gboolean peek;
+} DamagedMessageParams;
+
+static DamagedMessageParams damaged_message_params[] =
+{
+  { .reliable = TRUE, .peek = FALSE },
+  { .reliable = TRUE, .peek = TRUE },
+  { .reliable = FALSE, .peek = FALSE },
+  { .reliable = FALSE, .peek = TRUE },
+};
+
+static void
+_assert_placeholder(LogMessage *msg, const gchar *filename)
+{
+  cr_assert(not(zero(ptr, msg)));
+  gchar *expected = g_strdup_printf("filename='%s', offset='%d'", filename, QDISK_RESERVED_SPACE);
+  const gchar *text = log_msg_get_value(msg, LM_V_MESSAGE, NULL);
+  cr_assert(strstr(text, "damaged") && strstr(text, expected), "unexpected message: %s", text);
+  cr_assert(eq(str, (gchar *) log_msg_get_value(msg, LM_V_PROGRAM, NULL), "syslog-ng"));
+  cr_assert(eq(str, (gchar *) log_msg_get_value(msg, LM_V_HOST, NULL), (gchar *) get_local_hostname_short()));
+  g_free(expected);
+  log_msg_unref(msg);
+}
+
+StaticParameterizedTest(DamagedMessageParams *params, damaged_message_params, logqueue_disk,
+                        placeholder_is_returned_for_a_message_that_cannot_be_deserialized, .timeout = 10)
+{
+  gchar *filename = g_strdup_printf("damaged_message_%d_%d.qf", params->reliable, params->peek);
+  DiskQueueOptions options;
+  LogQueue *queue = _create_queue(&options, params->reliable, filename);
+
+  cr_assert(log_queue_disk_start(queue));
+  feed_some_messages(queue, 2);
+  _damage_first_msg(queue);
+
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT;
+  if (params->peek)
+    {
+      _assert_placeholder(log_queue_peek_head(queue), filename);
+      _assert_counters(queue, 2, 0);
+      _assert_damaged_counter(queue, 0);
+    }
+  _assert_placeholder(log_queue_pop_head(queue, &path_options), filename);
+  _assert_counters(queue, 1, 0);
+
+  LogMessage *msg = log_queue_pop_head(queue, &path_options);
+  cr_assert(not(zero(ptr, msg)));
+  cr_assert(eq(int, msg->flags & LF_INTERNAL, 0));
+  log_msg_unref(msg);
+  cr_assert(zero(ptr, log_queue_pop_head(queue, &path_options)));
+
+  _assert_counters(queue, 0, 0);
+  _assert_damaged_counter(queue, 1);
+
+  _destroy_queue(queue, &options);
+  g_free(filename);
 }
 
 static void

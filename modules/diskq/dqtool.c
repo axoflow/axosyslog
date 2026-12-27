@@ -35,6 +35,7 @@
 #include "mainloop.h"
 #include "pathutils.h"
 #include "persist-state.h"
+#include "hostname.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -822,6 +823,7 @@ main(int argc, char *argv[])
 
   main_loop_thread_resource_init();
   msg_init(TRUE);
+  hostname_global_init();
   stats_init();
   scratch_buffers_global_init();
   scratch_buffers_allocator_init();
@@ -832,6 +834,7 @@ main(int argc, char *argv[])
   scratch_buffers_allocator_deinit();
   scratch_buffers_global_deinit();
   stats_destroy();
+  hostname_global_deinit();
   msg_deinit();
   main_loop_thread_resource_deinit();
   return result;
