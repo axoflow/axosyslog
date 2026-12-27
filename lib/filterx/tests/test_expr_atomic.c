@@ -496,6 +496,41 @@ Test(expr_atomic, committed_unset_hides_the_variable_of_an_earlier_block)
   filterx_scope_free(owner);
 }
 
+Test(expr_atomic, committed_frame_of_a_read_only_block_leaves_the_borrowed_variables_alone)
+{
+  FilterXVariableHandle handles[] =
+  {
+    filterx_map_varname_to_handle("declared1", FX_VAR_DECLARED_FLOATING),
+    filterx_map_varname_to_handle("declared2", FX_VAR_DECLARED_FLOATING),
+  };
+  test_layout = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+  test_layout->read_only = TRUE;
+
+  FilterXScope *block = filterx_scope_new(NULL, test_layout);
+  FilterXVariable *v = filterx_scope_register_variable(block, FX_VAR_DECLARED_FLOATING, test_layout->handles[0], 0);
+  FilterXObject *value = filterx_string_new("value", -1);
+  filterx_scope_set_variable(block, v, &value, TRUE);
+  guint32 ref_cnt = value->ref_cnt;
+
+  gsize size = filterx_scope_get_frame_alloc_size(block, NULL);
+  FilterXScope *frame = g_alloca(size);
+  filterx_scope_begin_frame(frame, size, block, NULL);
+  v = _lookup_first(frame);
+  cr_assert(v->borrowed);
+  filterx_scope_register_variable(frame, FX_VAR_DECLARED_FLOATING, test_layout->handles[1], 1);
+  filterx_scope_commit_frame(frame);
+
+  v = _lookup_first(block);
+  cr_assert_not(v->borrowed);
+  cr_assert_eq(filterx_variable_borrow_value(v), value);
+  cr_assert_eq(value->ref_cnt, ref_cnt);
+  /* that of the frame was new, so it is committed */
+  cr_assert_eq(block->variables_used, 2);
+
+  filterx_object_unref(value);
+  filterx_scope_free(block);
+}
+
 static void
 setup(void)
 {

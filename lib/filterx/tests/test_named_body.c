@@ -59,7 +59,7 @@ static FilterXExpr *
 _declare_str(const gchar *name, const gchar *value)
 {
   FilterXExpr *var = _var(name);
-  filterx_variable_expr_declare(var);
+  filterx_variable_expr_declare(var, configuration);
   return filterx_assign_new(var, filterx_literal_new(filterx_string_new(value, -1)));
 }
 

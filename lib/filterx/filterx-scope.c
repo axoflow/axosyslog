@@ -464,9 +464,9 @@ _take_slot_in_parent(FilterXScope *parent, gint parent_idx, FilterXVariable *var
    * filterx_scope_sync() would write it to the message, too.  A floating one
    * is not synced, it stays where it is. */
   if (!parent_slot->variable_type && filterx_variable_is_message_tied(variable))
-    filterx_scope_lookup_variable(parent, variable->handle, parent_idx);
+    filterx_scope_lookup_variable_for_overwrite(parent, variable->handle, parent_idx);
 
-  if (!parent_slot->variable_type)
+  if (!parent_slot->variable_type || parent_slot->borrowed)
     parent->variables_used++;
 
   filterx_variable_clear(parent_slot);
@@ -490,7 +490,8 @@ filterx_scope_commit_frame(FilterXScope *self)
     {
       FilterXVariable *variable = &self->variables[i];
 
-      if (!variable->variable_type)
+      /* a borrowed variable is unchanged, and it may be that of @parent */
+      if (!variable->variable_type || variable->borrowed)
         continue;
 
       if (same_block)
