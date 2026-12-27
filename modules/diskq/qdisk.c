@@ -31,6 +31,8 @@
 #include "compat/lfs.h"
 #include "scratch-buffers.h"
 #include "str-utils.h"
+#include "fdhelpers.h"
+#include "pathutils.h"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -78,6 +80,14 @@ struct _QDisk
   gint64 cached_file_size;
   QDiskFileHeader *hdr;
   DiskQueueOptions *options;
+
+  /* fsync(yes) only: heads in the header that was last synced to the disk,
+   * a power loss may take us back to these */
+  struct
+  {
+    gint64 backlog_head;
+    gint64 write_head;
+  } synced;
 
 #if SYSLOG_NG_ENABLE_DEBUG
   QDiskDebugHook debug_hook;
@@ -149,6 +159,114 @@ pwrite_strict(gint fd, const void *buf, size_t count, off_t offset)
   return result;
 }
 
+
+/*
+ * fsync(yes)
+ *
+ * The kernel writes the header and the records back in any order, so after a
+ * power loss we may find the header last synced with newer records or a newer
+ * header with the records last synced.  Both have to be usable, therefore:
+ *
+ *   - a record is synced before the header starts to refer to it, and
+ *   - the header is synced before we overwrite or truncate anything that the
+ *     header on the disk still refers to.
+ */
+
+static inline gboolean
+_is_fsync_enabled(QDisk *self)
+{
+  return self->options->use_fsync && !self->options->read_only;
+}
+
+static inline void
+_forget_synced_header(QDisk *self)
+{
+  /* the header on the disk may refer to anything */
+  self->synced.backlog_head = QDISK_RESERVED_SPACE;
+  self->synced.write_head = G_MAXINT64;
+
+  /* A failed sync may leave the page of the header clean, without writing it to the disk.  Make it dirty again,
+   * otherwise the next msync() has nothing to write, and succeeds. */
+  volatile gint64 *write_head = &self->hdr->write_head;
+  *write_head = *write_head;
+}
+
+static gboolean
+_sync_records(QDisk *self)
+{
+  if (QDISK_FAIL_POINT(self, "sync-records") || !g_fd_datasync(self->fd))
+    {
+      msg_error("Error syncing disk-queue file",
+                evt_tag_str("filename", self->filename),
+                evt_tag_error("error"));
+      _forget_synced_header(self);
+      return FALSE;
+    }
+
+  /* the records are on the disk, the header may or may not be */
+  QDISK_CRASH_POINT(self, "records-synced");
+  return TRUE;
+}
+
+static gboolean
+_sync_header(QDisk *self)
+{
+  if (QDISK_FAIL_POINT(self, "sync-header") || msync((void *) self->hdr, sizeof(QDiskFileHeader), MS_SYNC) < 0)
+    {
+      msg_error("Error syncing the header of disk-queue file",
+                evt_tag_str("filename", self->filename),
+                evt_tag_error("error"));
+      _forget_synced_header(self);
+      return FALSE;
+    }
+
+  self->synced.backlog_head = self->hdr->backlog_head;
+  self->synced.write_head = self->hdr->write_head;
+  QDISK_CRASH_POINT(self, "header-synced");
+  return TRUE;
+}
+
+static inline gboolean
+_does_synced_header_refer_to(QDisk *self, gint64 start, gint64 end)
+{
+  if (self->synced.backlog_head == self->synced.write_head)
+    return FALSE;
+
+  if (self->synced.backlog_head < self->synced.write_head)
+    return start < self->synced.write_head && end > self->synced.backlog_head;
+
+  return start < self->synced.write_head || end > self->synced.backlog_head;
+}
+
+static gboolean
+_sync_header_if_range_is_referenced(QDisk *self, gint64 start, gint64 end)
+{
+  if (!_does_synced_header_refer_to(self, start, end))
+    return TRUE;
+
+  return _sync_header(self);
+}
+
+static void
+_sync_directory(QDisk *self)
+{
+  if (!sync_directory_of_file(self->filename))
+    msg_warning("Error syncing the directory of disk-queue file, a new file may disappear at a power loss",
+                evt_tag_str("filename", self->filename),
+                evt_tag_error("error"));
+}
+
+/* Failures are not fatal here: the header is synced again before the first
+ * push, which fails if the error persists. */
+static void
+_sync_whole_file(QDisk *self)
+{
+  _forget_synced_header(self);
+
+  if (_sync_records(self))
+    _sync_header(self);
+  _sync_directory(self);
+}
 
 static inline gboolean
 _has_position_reached_max_size(QDisk *self, gint64 position)
@@ -437,6 +555,9 @@ _possible_size_reduction_reaches_truncate_threshold(QDisk *self, gint64 expected
 static void
 _truncate_file(QDisk *self, gint64 expected_size)
 {
+  if (_is_fsync_enabled(self) && !_sync_header_if_range_is_referenced(self, expected_size, G_MAXINT64))
+    return;
+
   msg_debug("Truncating queue file", evt_tag_str("filename", self->filename), evt_tag_long("new size", expected_size));
 
   if (!QDISK_FAIL_POINT(self, "truncate-file") && ftruncate(self->fd, (off_t) expected_size) == 0)
@@ -828,6 +949,10 @@ qdisk_push_tail(QDisk *self, GString *record)
 
   gint64 record_position = self->hdr->write_head;
 
+  if (_is_fsync_enabled(self) &&
+      !_sync_header_if_range_is_referenced(self, record_position, record_position + record->len))
+    return FALSE;
+
   if (QDISK_FAIL_POINT(self, "write-record") ||
       !pwrite_strict(self->fd, record->str, record->len, record_position))
     {
@@ -839,6 +964,10 @@ qdisk_push_tail(QDisk *self, GString *record)
   /* the header does not refer to the record yet */
   QDISK_CRASH_POINT(self, "record-written");
 
+  if (_is_fsync_enabled(self) && !_sync_records(self))
+    return FALSE;
+
+  /* keep these together, truncating the file below may sync the header */
   self->hdr->write_head = record_position + record->len;
   QDISK_CRASH_POINT(self, "push-header-partial");
   self->hdr->length++;
@@ -893,6 +1022,16 @@ qdisk_push_tail(QDisk *self, GString *record)
           QDISK_CRASH_POINT(self, "write-head-wrapped-after-push");
         }
     }
+
+  if (_is_fsync_enabled(self) && !_sync_header(self))
+    {
+      self->hdr->write_head = record_position;
+      QDISK_CRASH_POINT(self, "rollback-header-partial");
+      self->hdr->length--;
+      QDISK_CRASH_POINT(self, "record-rolled-back");
+      return FALSE;
+    }
+
   return TRUE;
 }
 
@@ -1741,6 +1880,10 @@ _load_qdisk_file(QDisk *self, QDiskMemQLoadFunc func, gpointer user_data)
   if (!_load_state(self, func, user_data))
     goto error;
 
+  /* must precede the capacity change, which may truncate the file */
+  if (_is_fsync_enabled(self))
+    _sync_whole_file(self);
+
   if (!_ensure_capacity_bytes(self))
     goto error;
 
@@ -1759,6 +1902,9 @@ _init_qdisk_file(QDisk *self)
 
   if (self->options->prealloc && !_preallocate_qdisk_file(self, self->options->capacity_bytes))
     return FALSE;
+
+  if (_is_fsync_enabled(self))
+    _sync_whole_file(self);
 
   return TRUE;
 }
@@ -1977,7 +2123,13 @@ qdisk_free(QDisk *self)
 void
 qdisk_set_options(QDisk *self, DiskQueueOptions *options)
 {
+  gboolean was_fsync_enabled = _is_fsync_enabled(self);
+
   self->options = options;
+
+  /* the records that are already in the file were not synced */
+  if (qdisk_started(self) && _is_fsync_enabled(self) && !was_fsync_enabled)
+    _sync_whole_file(self);
 }
 
 gboolean

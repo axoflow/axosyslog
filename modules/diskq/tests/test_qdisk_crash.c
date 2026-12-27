@@ -27,6 +27,13 @@
  *
  * If only syslog-ng crashes, everything written so far is kept by the kernel,
  * so a copy of the file is what we would find after the restart.
+ *
+ * At a power loss only the parts synced with fsync(yes) are guaranteed to be on
+ * the disk.  Anything written since then may or may not be there, so we try
+ * every combination of
+ *
+ *   - the header last synced or the current one, and
+ *   - the records last synced or the current ones.
  */
 
 #include <criterion/criterion.h>
@@ -41,11 +48,29 @@
 
 #include <unistd.h>
 
+Test(qdisk_crash, fsync_is_turned_off_for_non_reliable_queues)
+{
+  DiskQueueOptions options = {0};
+
+  disk_queue_options_set_default_options(&options);
+  disk_queue_options_reliable_set(&options, TRUE);
+  disk_queue_options_set_fsync(&options, TRUE);
+  disk_queue_options_check_plugin_settings(&options);
+  cr_assert(options.use_fsync);
+
+  disk_queue_options_reliable_set(&options, FALSE);
+  disk_queue_options_check_plugin_settings(&options);
+  cr_assert(not(options.use_fsync));
+
+  disk_queue_options_destroy(&options);
+}
+
 /* the crash points are only compiled in with --enable-debug */
 #if SYSLOG_NG_ENABLE_DEBUG
 
 typedef struct _CrashParams
 {
+  gboolean use_fsync;
   gdouble truncate_size_ratio;
   gboolean prealloc;
 } CrashParams;
@@ -56,6 +81,9 @@ static gchar *crashed_filename;
 static gboolean crash_at_points;
 static const gchar *failing_point;
 static GHashTable *reached_points;
+
+static GString *synced_header;
+static GString *synced_records;
 
 /* sequence numbers: [first_unacked, next_seq) must survive, the first in_backlog of them are popped */
 static guint32 first_unacked;
@@ -147,6 +175,7 @@ _options_new(const CrashParams *params)
   disk_queue_options_reliable_set(options, TRUE);
   disk_queue_options_set_truncate_size_ratio(options, params->truncate_size_ratio);
   disk_queue_options_set_prealloc(options, params->prealloc);
+  disk_queue_options_set_fsync(options, params->use_fsync);
   return options;
 }
 
@@ -181,9 +210,9 @@ _read_queue_file(GString *header, GString *records)
 }
 
 static void
-_assert_recovery(const GString *header, const GString *records, const gchar *point)
+_assert_recovery(const GString *header, const GString *records, const gchar *point, const gchar *state)
 {
-  gchar *context = g_strdup_printf("crashed at: %s", point);
+  gchar *context = g_strdup_printf("crashed at: %s, file: %s", point, state);
 
   FILE *f = fopen(crashed_filename, "wb");
   cr_assert(f);
@@ -235,7 +264,20 @@ _assert_queue_survives_crash(QDisk *qdisk, const gchar *point)
   GString *records = g_string_new(NULL);
   _read_queue_file(header, records);
 
-  _assert_recovery(header, records, point);
+  _assert_recovery(header, records, point, "current header, current records");
+
+  if (qdisk_get_options(qdisk)->use_fsync)
+    {
+      gboolean header_differs = !g_string_equal(header, synced_header);
+      gboolean records_differ = !g_string_equal(records, synced_records);
+
+      if (header_differs)
+        _assert_recovery(synced_header, records, point, "synced header, current records");
+      if (records_differ)
+        _assert_recovery(header, synced_records, point, "current header, synced records");
+      if (header_differs && records_differ)
+        _assert_recovery(synced_header, synced_records, point, "synced header, synced records");
+    }
 
   g_string_free(header, TRUE);
   g_string_free(records, TRUE);
@@ -245,6 +287,12 @@ static gboolean
 _debug_hook(QDisk *qdisk, const gchar *point, gpointer user_data)
 {
   g_hash_table_add(reached_points, (gpointer) point);
+
+  /* do not rely on this syncing the header, which is only modified through a mapping */
+  if (strcmp(point, "records-synced") == 0)
+    _read_queue_file(NULL, synced_records);
+  else if (strcmp(point, "header-synced") == 0)
+    _read_queue_file(synced_header, NULL);
 
   /* FIXME: a crash between the updates of two header fields leaves a length behind that does not match the
    * records, which is not noticed when the file is loaded */
@@ -318,10 +366,12 @@ _assert_reached(const gchar *point)
 
 static CrashParams crash_params[] =
 {
-  { .truncate_size_ratio = 1 },
-  { .truncate_size_ratio = 0 },
-  { .truncate_size_ratio = 0.1 },
-  { .truncate_size_ratio = 1, .prealloc = TRUE },
+  { .use_fsync = FALSE, .truncate_size_ratio = 1 },
+  { .use_fsync = FALSE, .truncate_size_ratio = 0 },
+  { .use_fsync = TRUE, .truncate_size_ratio = 1 },
+  { .use_fsync = TRUE, .truncate_size_ratio = 0 },
+  { .use_fsync = TRUE, .truncate_size_ratio = 0.1 },
+  { .use_fsync = TRUE, .truncate_size_ratio = 1, .prealloc = TRUE },
 };
 
 StaticParameterizedTest(CrashParams *params, crash_params, qdisk_crash, pushed_records_survive)
@@ -368,6 +418,11 @@ StaticParameterizedTest(CrashParams *params, crash_params, qdisk_crash, pushed_r
   _assert_reached("rewind-header-partial-2");
   _assert_reached("reset-header-partial-1");
   _assert_reached("reset-header-partial-2");
+  if (params->use_fsync)
+    {
+      _assert_reached("records-synced");
+      _assert_reached("header-synced");
+    }
   if (params->truncate_size_ratio < 1)
     _assert_reached("file-truncated");
 
@@ -375,11 +430,55 @@ StaticParameterizedTest(CrashParams *params, crash_params, qdisk_crash, pushed_r
   _options_free(options);
 }
 
-static const gchar *push_fail_points[] = { "write-record" };
+Test(qdisk_crash, records_are_synced_when_fsync_is_turned_on)
+{
+  const CrashParams params = { .use_fsync = FALSE, .truncate_size_ratio = 1 };
+  const CrashParams fsync_params = { .use_fsync = TRUE, .truncate_size_ratio = 1 };
+  DiskQueueOptions *options = _options_new(&params);
+  DiskQueueOptions *fsync_options = _options_new(&fsync_params);
+  QDisk *qdisk = _start_queue(options);
+
+  _read_queue_file(synced_header, synced_records);
+  for (gint i = 0; i < 3; i++)
+    cr_assert(_push_next(qdisk));
+
+  /* the records were not synced so far, a power loss in the middle of this may damage the queue */
+  crash_at_points = FALSE;
+  qdisk_set_options(qdisk, fsync_options);
+  crash_at_points = TRUE;
+
+  _assert_queue_survives_crash(qdisk, "fsync turned on");
+
+  _stop_queue(qdisk);
+  _options_free(options);
+  _options_free(fsync_options);
+}
+
+Test(qdisk_crash, records_are_not_synced_again_if_fsync_was_already_on)
+{
+  const CrashParams params = { .use_fsync = TRUE, .truncate_size_ratio = 1 };
+  DiskQueueOptions *options = _options_new(&params);
+  DiskQueueOptions *new_options = _options_new(&params);
+  QDisk *qdisk = _start_queue(options);
+
+  cr_assert(_push_next(qdisk));
+  _assert_reached("records-synced");
+  _assert_reached("header-synced");
+
+  g_hash_table_remove_all(reached_points);
+  qdisk_set_options(qdisk, new_options);
+  cr_assert(eq(int, g_hash_table_size(reached_points), 0), "The file was synced again");
+
+  _stop_queue(qdisk);
+  _options_free(options);
+  _options_free(new_options);
+}
+
+static const gchar *push_fail_points[] = { "write-record", "sync-records", "sync-header" };
 
 StaticParameterizedTest(const gchar **fail_point, push_fail_points, qdisk_crash, failed_push_is_not_accepted)
 {
-  const CrashParams params = { .truncate_size_ratio = 1 };
+  const CrashParams params = { .use_fsync = TRUE, .truncate_size_ratio = 1 };
   DiskQueueOptions *options = _options_new(&params);
   QDisk *qdisk = _start_queue(options);
 
@@ -408,6 +507,8 @@ _setup_crash_tests(void)
   /* the tests run in parallel, in separate processes */
   queue_filename = g_strdup_printf("test_qdisk_crash_%d.rqf", (gint) getpid());
   crashed_filename = g_strdup_printf("test_qdisk_crash_%d_crashed.rqf", (gint) getpid());
+  synced_header = g_string_new(NULL);
+  synced_records = g_string_new(NULL);
   reached_points = g_hash_table_new(g_str_hash, g_str_equal);
 }
 
@@ -417,6 +518,8 @@ _teardown_crash_tests(void)
   unlink(queue_filename);
   g_free(queue_filename);
   g_free(crashed_filename);
+  g_string_free(synced_header, TRUE);
+  g_string_free(synced_records, TRUE);
   g_hash_table_unref(reached_points);
 }
 

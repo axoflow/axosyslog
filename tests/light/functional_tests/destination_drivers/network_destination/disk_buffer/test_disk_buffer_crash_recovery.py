@@ -22,6 +22,7 @@
 #############################################################################
 import os
 
+import pytest
 from axosyslog_light.common.blocking import wait_until_true
 from helper_functions import get_metric
 from helper_functions import loggen_send_messages
@@ -48,7 +49,8 @@ def output_events(config, result):
     return get_metric(config, "syslogng_output_events_total", labels={"result": result})
 
 
-def test_reliable_disk_buffer_replays_the_backlog_after_a_crash(config, syslog_ng, port_allocator, loggen):
+@pytest.mark.parametrize("fsync", ["no", "yes"])
+def test_reliable_disk_buffer_replays_the_backlog_after_a_crash(config, syslog_ng, port_allocator, loggen, fsync):
     config.update_global_options(stats_level=2)
     network_source = config.create_network_source(ip="localhost", port=port_allocator())
     http_destination = config.create_http_destination(
@@ -56,7 +58,7 @@ def test_reliable_disk_buffer_replays_the_backlog_after_a_crash(config, syslog_n
         body=config.stringify("${MSG}"),
         batch_lines=BATCH_LINES,
         batch_timeout=BATCH_TIMEOUT_MSEC,
-        disk_buffer={"reliable": "yes", "dir": "'.'", "capacity-bytes": "1MiB"},
+        disk_buffer={"reliable": "yes", "dir": "'.'", "capacity-bytes": "1MiB", "fsync": fsync},
     )
     config.create_logpath(statements=[network_source, http_destination])
 
@@ -65,6 +67,9 @@ def test_reliable_disk_buffer_replays_the_backlog_after_a_crash(config, syslog_n
     loggen_send_messages(loggen, network_source, number=FIRST_RUN)
     full_batches = http_destination.read_logs(FLUSHED_BATCHES)
     assert [len(body.splitlines()) for body in full_batches] == [BATCH_LINES] * FLUSHED_BATCHES
+
+    # nothing is queued for a moment before the last messages arrive, so make sure that all of them did
+    assert wait_until_true(lambda: get_metric(config, "syslogng_disk_queue_processed_events_total") == FIRST_RUN)
 
     # everything left the queue, the full batches were acked, the rest sits in the backlog
     assert wait_until_true(lambda: output_events(config, "delivered") == FLUSHED_BATCHES * BATCH_LINES)
