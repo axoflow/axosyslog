@@ -72,9 +72,11 @@ _validate_variable(FilterXScope *self, FilterXVariable *variable)
   return TRUE;
 }
 
+/* @parent_variable is of @parent_scope, an ancestor of @self */
 static FilterXVariable *
 _pull_variable_from_parent_scope(FilterXScope *self, FilterXVariablePullMode pull_mode,
-                                 FilterXVariable *parent_variable, FilterXVariable *output)
+                                 FilterXScope *parent_scope, FilterXVariable *parent_variable,
+                                 FilterXVariable *output)
 {
   *output = *parent_variable;
   if (pull_mode == FX_VAR_PULL_BORROW)
@@ -96,7 +98,10 @@ _pull_variable_from_parent_scope(FilterXScope *self, FilterXVariablePullMode pul
     }
 
   if (pull_mode == FX_VAR_PULL_MOVE)
-    parent_variable->variable_type = FX_VAR_NONE;
+    {
+      parent_variable->variable_type = FX_VAR_NONE;
+      parent_scope->variables_used--;
+    }
 
   msg_trace("Filterx scope, pulling scope variable",
             evt_tag_str("variable", log_msg_get_value_name((filterx_variable_get_nv_handle(output)), NULL)));
@@ -108,7 +113,7 @@ _search_and_pull_from_parent_scopes(FilterXScope *self, FilterXVariableHandle ha
 {
   gboolean crossed_fork_point = FALSE;
 
-  for (FilterXScope *scope = self->parent_scope; scope; scope = scope->parent_scope)
+  for (FilterXScope *scope = self->lookup_parent; scope; scope = scope->lookup_parent)
     {
       if (filterx_scope_is_fork_point(scope))
         crossed_fork_point = TRUE;
@@ -122,7 +127,7 @@ _search_and_pull_from_parent_scopes(FilterXScope *self, FilterXVariableHandle ha
               FilterXVariablePullMode pull_mode = crossed_fork_point ? FX_VAR_PULL_COPY : FX_VAR_PULL_MOVE;
               if (self->layout && self->layout->read_only)
                 pull_mode = FX_VAR_PULL_BORROW;
-              return _pull_variable_from_parent_scope(self, pull_mode, v, output);
+              return _pull_variable_from_parent_scope(self, pull_mode, scope, v, output);
             }
           else
             msg_trace("Filterx scope, not pulling stale scope variable",
@@ -150,7 +155,7 @@ filterx_scope_take_borrowed_variable(FilterXScope *self, FilterXVariable *variab
   gboolean crossed_fork_point = FALSE;
 
   g_assert(variable->borrowed);
-  for (FilterXScope *scope = self->parent_scope; scope; scope = scope->parent_scope)
+  for (FilterXScope *scope = self->lookup_parent; scope; scope = scope->lookup_parent)
     {
       if (filterx_scope_is_fork_point(scope))
         crossed_fork_point = TRUE;
@@ -159,7 +164,7 @@ filterx_scope_take_borrowed_variable(FilterXScope *self, FilterXVariable *variab
       if (v)
         {
           FilterXVariablePullMode pull_mode = crossed_fork_point ? FX_VAR_PULL_COPY : FX_VAR_PULL_MOVE;
-          _pull_variable_from_parent_scope(self, pull_mode, v, variable);
+          _pull_variable_from_parent_scope(self, pull_mode, scope, v, variable);
           return;
         }
     }
@@ -197,8 +202,11 @@ filterx_scope_register_variable(FilterXScope *self, FilterXVariableType variable
   g_assert(scope_var_idx >= 0 && scope_var_idx < self->variables_size);
 
   FilterXVariable *v = &self->variables[scope_var_idx];
+
+  /* a stale variable of ours that is registered again is counted already */
+  if (!v->variable_type || v->borrowed)
+    self->variables_used++;
   filterx_variable_init_instance(v, variable_type, handle);
-  self->variables_used++;
 
   /* the scope needs to be synced with the message if it holds a
    * message-tied variable (e.g.  $MSG) */
@@ -405,6 +413,18 @@ filterx_scope_get_alloc_size(FilterXScopeVariableLayout *layout)
   return sizeof(FilterXScope) + variables_size * sizeof(FilterXVariable);
 }
 
+/* The nearest scope from @scope upwards that a variable lookup has to visit:
+ * one that owns a variable, or a fork point, as crossing it matters.  This
+ * remains valid while a scope exists below: until then its ancestors don't
+ * get new variables, they can only lose them to their descendants. */
+static inline FilterXScope *
+_skip_scopes_without_variables(FilterXScope *scope)
+{
+  while (scope && !scope->variables_used && !filterx_scope_is_fork_point(scope))
+    scope = scope->lookup_parent;
+  return scope;
+}
+
 void
 filterx_scope_init_instance(FilterXScope *storage, gsize storage_size, FilterXScope *parent_scope,
                             FilterXScopeVariableLayout *layout)
@@ -420,6 +440,7 @@ filterx_scope_init_instance(FilterXScope *storage, gsize storage_size, FilterXSc
   if (parent_scope)
     {
       self->parent_scope = parent_scope;
+      self->lookup_parent = _skip_scopes_without_variables(parent_scope);
       self->generation = parent_scope->generation + 1;
       self->dirty = parent_scope->dirty;
       self->syncable = parent_scope->syncable;

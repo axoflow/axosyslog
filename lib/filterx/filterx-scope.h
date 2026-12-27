@@ -51,8 +51,12 @@ struct _FilterXScope
   FilterXGenCounter generation;
   LogMessage *msg;
   FilterXScope *parent_scope;
+  /* the nearest ancestor worth visiting when looking up a variable */
+  FilterXScope *lookup_parent;
 
   FilterXScopeVariableLayout *layout;
+  /* the number of variables we own: not the borrowed ones, and not those
+   * that were moved to a descendant */
   guint32 variables_used;
   guint32 variables_size;
   FilterXVariable variables[0];
