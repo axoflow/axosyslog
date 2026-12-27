@@ -72,6 +72,7 @@ FilterXVariable *filterx_scope_lookup_variable(FilterXScope *self, FilterXVariab
 FilterXVariable *filterx_scope_register_variable(FilterXScope *self,
                                                  FilterXVariableType variable_type,
                                                  FilterXVariableHandle handle, gint scope_var_idx);
+void filterx_scope_take_borrowed_variable(FilterXScope *self, FilterXVariable *variable);
 
 /* variables and their objects must not be modified */
 gboolean filterx_scope_foreach_variable_readonly(FilterXScope *self, FilterXScopeForeachFunc func, gpointer user_data);
@@ -120,6 +121,9 @@ filterx_scope_get_variable(FilterXScope *self, FilterXVariable *v)
 static inline void
 filterx_scope_set_variable(FilterXScope *self, FilterXVariable *v, FilterXObject **value, gboolean assignment)
 {
+  if (G_UNLIKELY(v->borrowed))
+    filterx_scope_take_borrowed_variable(self, v);
+
   if (filterx_variable_is_floating(v))
     {
       G_STATIC_ASSERT(sizeof(v->generation) == sizeof(self->generation));
@@ -135,6 +139,9 @@ filterx_scope_set_variable(FilterXScope *self, FilterXVariable *v, FilterXObject
 static inline void
 filterx_scope_unset_variable(FilterXScope *self, FilterXVariable *v)
 {
+  if (G_UNLIKELY(v->borrowed))
+    filterx_scope_take_borrowed_variable(self, v);
+
   if (filterx_variable_is_floating(v))
     filterx_variable_unset_value(v, self->generation);
   else
