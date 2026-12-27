@@ -282,6 +282,9 @@ _filterx_scope_make_nvtable_backed_variables_direct(FilterXScope *self)
        scope && filterx_scope_is_dirty(scope) && !filterx_scope_is_fork_point(scope);
        scope = scope->parent_scope)
     {
+      if (!scope->variables_used)
+        continue;
+
       for (guint32 i = 0; i < scope->variables_size; i++)
         {
           FilterXVariable *v = &scope->variables[i];
@@ -331,34 +334,30 @@ filterx_scope_sync(FilterXScope *self, LogMessage **pmsg, const LogPathOptions *
        scope && filterx_scope_is_dirty(scope) && !filterx_scope_is_fork_point(scope);
        scope = scope->parent_scope)
     {
-      for (guint32 i = 0; i < scope->variables_size; i++)
+      /* Floating variables are not synced, and they are in the slots after the
+       * message-tied ones.
+       *
+       * we could unset undeclared, floating values here as we are
+       * transitioning to the next filterx block.  But this is also
+       * addressed by the variable generation counter mechanism.  This
+       * means that we will unset those if some expr actually refers to
+       * it.  Also, we skip the entire sync exercise, unless we have
+       * message tied values, so we need to work even if floating
+       * variables are not synced.
+       *
+       * With that said, let's not clear these.
+       */
+      guint32 num_message_tied = scope->variables_used ? scope->layout->num_message_tied : 0;
+      for (guint32 i = 0; i < num_message_tied; i++)
         {
           FilterXVariable *v = &scope->variables[i];
           if (!v->variable_type || v->borrowed)
             continue;
 
-          /* we don't need to sync the value if:
-           *
-           *  1) this is a floating variable; OR
-           *
-           *  2) the value was extracted from the message but was not changed in
-           *     place (for mutable objects), and was not assigned to.
-           *
-           */
-          if (filterx_variable_is_floating(v))
-            {
-              /* we could unset undeclared, floating values here as we are
-               * transitioning to the next filterx block.  But this is also
-               * addressed by the variable generation counter mechanism.  This
-               * means that we will unset those if some expr actually refers to
-               * it.  Also, we skip the entire sync exercise, unless we have
-               * message tied values, so we need to work even if floating
-               * variables are not synced.
-               *
-               * With that said, let's not clear these.
-               */
-            }
-          else if (v->value == NULL)
+          /* we don't need to sync the value if it was extracted from the
+           * message but was not changed in place (for mutable objects), and
+           * was not assigned to. */
+          if (v->value == NULL)
             {
               if (log_msg_is_value_set(self->msg, filterx_variable_get_nv_handle(v)))
                 {

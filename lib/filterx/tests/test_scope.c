@@ -996,6 +996,26 @@ Test(filterx_scope, test_scope_dup_takes_a_borrowed_variable_from_its_owner)
   filterx_scope_free(dup);
 }
 
+Test(filterx_scope, test_layout_has_the_message_tied_variables_in_its_first_slots)
+{
+  FilterXVariableHandle handles[] =
+  {
+    filterx_map_varname_to_handle("floating1", FX_VAR_FLOATING),
+    filterx_map_varname_to_handle("$tied1", FX_VAR_MESSAGE_TIED),
+    filterx_map_varname_to_handle("declared1", FX_VAR_DECLARED_FLOATING),
+    filterx_map_varname_to_handle("$tied2", FX_VAR_MESSAGE_TIED),
+  };
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new_from_handles(handles, G_N_ELEMENTS(handles));
+
+  cr_assert(eq(u32, l->num_message_tied, 2));
+  cr_assert(ge(sz, filterx_scope_variable_layout_get_index(l, handles[0]), 2));
+  cr_assert(lt(sz, filterx_scope_variable_layout_get_index(l, handles[1]), 2));
+  cr_assert(ge(sz, filterx_scope_variable_layout_get_index(l, handles[2]), 2));
+  cr_assert(lt(sz, filterx_scope_variable_layout_get_index(l, handles[3]), 2));
+
+  filterx_scope_variable_layout_free(l);
+}
+
 static void
 setup(void)
 {

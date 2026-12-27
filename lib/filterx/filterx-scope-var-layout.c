@@ -62,6 +62,17 @@ _compare_handles(gconstpointer a, gconstpointer b)
 }
 
 static void
+_sort_handles(FilterXScopeVariableLayout *self)
+{
+  /* scope variable lookup requires sorted array */
+  qsort(self->handles, self->num_variables, sizeof(FilterXVariableHandle), _compare_handles);
+
+  while (self->num_message_tied < self->num_variables &&
+         !(self->handles[self->num_message_tied] & FILTERX_HANDLE_FLOATING_BIT))
+    self->num_message_tied++;
+}
+
+static void
 _build_layout(FilterXScopeVariableLayout *self, LayoutBuilder *b)
 {
   self->num_variables = g_hash_table_size(b->handles_seen);
@@ -78,8 +89,7 @@ _build_layout(FilterXScopeVariableLayout *self, LayoutBuilder *b)
   while (g_hash_table_iter_next(&iter, &key, NULL))
     self->handles[i++] = (FilterXVariableHandle) GPOINTER_TO_UINT(key);
 
-  /* scope variable lookup requires sorted array */
-  qsort(self->handles, self->num_variables, sizeof(FilterXVariableHandle), _compare_handles);
+  _sort_handles(self);
 
   GHashTable *handle_to_idx = g_hash_table_new(g_direct_hash, g_direct_equal);
 
@@ -140,7 +150,7 @@ filterx_scope_variable_layout_new_from_handles(FilterXVariableHandle *handles, g
   self->handles = g_new(FilterXVariableHandle, self->num_variables);
   memcpy(self->handles, handles, self->num_variables * sizeof(FilterXVariableHandle));
 
-  qsort(self->handles, self->num_variables, sizeof(FilterXVariableHandle), _compare_handles);
+  _sort_handles(self);
 
   return self;
 }
