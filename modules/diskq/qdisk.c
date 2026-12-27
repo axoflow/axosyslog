@@ -1428,6 +1428,7 @@ _load_queue(QDisk *self,
                         evt_tag_long("num_of_messages", q_count),
                         evt_tag_long("invalid_index", i),
                         evt_tag_int("lost_messages", q_count - i));
+              self->lost_messages += q_count - i;
               log_msg_unref(msg);
               break;
             }
@@ -2100,12 +2101,13 @@ _check_records(QDisk *self)
           chain.backlog_len = chain.messages;
         }
 
-      self->lost_messages = MAX(stored_messages - chain.messages, 0);
+      gint64 lost_messages = MAX(stored_messages - chain.messages, 0);
+      self->lost_messages += lost_messages;
       msg_error("Disk-queue file is damaged, probably by a power loss, keeping the messages before the damaged part",
                 evt_tag_str("filename", self->filename),
                 evt_tag_long("offset", damaged_position),
                 evt_tag_long("kept_messages", chain.messages),
-                evt_tag_long("lost_messages", self->lost_messages));
+                evt_tag_long("lost_messages", lost_messages));
     }
   else if (chain.backlog_len < 0)
     {

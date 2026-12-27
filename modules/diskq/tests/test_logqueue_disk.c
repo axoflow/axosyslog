@@ -181,8 +181,9 @@ _create_queue_with_front_cache(DiskQueueOptions *options, gboolean reliable, con
   disk_queue_options_capacity_bytes_set(options, MIN_CAPACITY_BYTES);
   disk_queue_options_flow_control_window_bytes_set(options, 4096);
   disk_queue_options_front_cache_size_set(options, front_cache_size);
-  /* this is the default in the configuration, it leaves old records in the file */
+  /* these are the defaults in the configuration, the file is not truncated, so old records are left in it */
   disk_queue_options_set_truncate_size_ratio(options, 1);
+  disk_queue_options_set_prealloc(options, FALSE);
 
   StatsClusterKeyBuilder *driver_sck_builder = stats_cluster_key_builder_new();
   StatsClusterKeyBuilder *queue_sck_builder = stats_cluster_key_builder_new();
@@ -829,6 +830,35 @@ Test(logqueue_disk, queue_is_not_marked_if_the_global_sync_fails)
   _destroy_queue(queue, &options);
   rmdir(dir);
   stop_grabbing_messages();
+}
+
+/* a non-reliable queue saves the messages it has in the memory at stop */
+Test(logqueue_disk, saved_memory_queue_lost_in_a_power_loss_is_counted_as_dropped)
+{
+  const gchar *filename = "memory_queue.qf";
+  unlink(filename);
+
+  DiskQueueOptions options;
+  LogQueue *queue = _create_queue(&options, FALSE, filename);
+  ((LogQueueDiskNonReliable *) queue)->front_cache.limit = 100;
+  gboolean persistent;
+
+  cr_assert(log_queue_disk_start(queue));
+  feed_some_messages(queue, 10);
+  cr_assert(eq(i64, qdisk_get_length(((LogQueueDisk *) queue)->qdisk), 0), "The messages are not in the memory");
+  cr_assert(log_queue_disk_stop(queue, &persistent));
+
+  struct stat st;
+  cr_assert(eq(int, stat(filename, &st), 0));
+  cr_assert(eq(int, truncate(filename, QDISK_RESERVED_SPACE + (st.st_size - QDISK_RESERVED_SPACE) / 2), 0));
+
+  cr_assert(log_queue_disk_start(queue));
+  gint64 kept = log_queue_get_length(queue);
+  cr_assert(gt(i64, kept, 0));
+  cr_assert(lt(i64, kept, 10));
+  _assert_counters(queue, kept, 10 - kept);
+
+  _destroy_queue(queue, &options);
 }
 
 static void
