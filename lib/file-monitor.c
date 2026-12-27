@@ -32,6 +32,11 @@
 #include <iv_inotify.h>
 #endif
 
+#ifdef __APPLE__
+#define st_mtim st_mtimespec
+#define st_ctim st_ctimespec
+#endif
+
 #define FILE_MONITOR_POLL_FREQ (15 * 60)
 
 typedef struct _FileMonitorCallbackListItem
@@ -48,7 +53,7 @@ struct _FileMonitor
 
   const gchar *file_name;
   struct iv_timer poll_timer;
-  time_t last_mtime;
+  struct stat last_st;
 
 #if SYSLOG_NG_HAVE_INOTIFY
   gboolean in_started;
@@ -107,6 +112,19 @@ _run_callbacks(FileMonitor *self, const FileMonitorEvent *event)
     }
 }
 
+/* mtime is not enough in itself: two changes may get the same one if they are
+ * within the timestamp granularity of the kernel, or if it was set explicitly
+ * (e.g. cp -p).  It may also go backwards, when an older file is restored. */
+static gboolean
+_is_same_version(const struct stat *a, const struct stat *b)
+{
+  return a->st_dev == b->st_dev
+         && a->st_ino == b->st_ino
+         && a->st_size == b->st_size
+         && timespec_diff_nsec(&a->st_mtim, &b->st_mtim) == 0
+         && timespec_diff_nsec(&a->st_ctim, &b->st_ctim) == 0;
+}
+
 static void
 _run_callbacks_if_file_was_modified(FileMonitor *self)
 {
@@ -126,11 +144,11 @@ _run_callbacks_if_file_was_modified(FileMonitor *self)
 
   event.st = st;
 
-  if (self->last_mtime >= st.st_mtime)
+  if (_is_same_version(&self->last_st, &st))
     return;
 
 callbacks:
-  self->last_mtime = st.st_mtime;
+  self->last_st = st;
 
   /* this should be the last line of this method, callbacks may trigger a reload and free FileMonitor */
   _run_callbacks(self, &event);
