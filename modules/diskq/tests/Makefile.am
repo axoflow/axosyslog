@@ -8,6 +8,7 @@ modules_diskq_tests_TESTS = \
   modules/diskq/tests/test_diskq_truncate \
   modules/diskq/tests/test_reliable_backlog \
   modules/diskq/tests/test_qdisk \
+  modules/diskq/tests/test_qdisk_crash \
   modules/diskq/tests/test_logqueue_disk \
   modules/diskq/tests/test_diskq_counters
 
@@ -54,6 +55,12 @@ modules_diskq_tests_test_qdisk_LDADD = $(DISKQ_TEST_LD_ADD)
 modules_diskq_tests_test_qdisk_SOURCES = \
 	modules/diskq/tests/test_qdisk.c \
 	modules/diskq/tests/test_diskq_tools.h
+
+modules_diskq_tests_test_qdisk_crash_CFLAGS = $(DISKQ_TEST_C_FLAGS)
+modules_diskq_tests_test_qdisk_crash_LDFLAGS = $(DISKQ_TEST_LD_FLAGS)
+modules_diskq_tests_test_qdisk_crash_LDADD = $(DISKQ_TEST_LD_ADD)
+modules_diskq_tests_test_qdisk_crash_SOURCES = \
+	modules/diskq/tests/test_qdisk_crash.c
 
 modules_diskq_tests_test_logqueue_disk_CFLAGS = $(DISKQ_TEST_C_FLAGS)
 modules_diskq_tests_test_logqueue_disk_LDFLAGS = $(DISKQ_TEST_LD_FLAGS)

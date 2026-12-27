@@ -75,6 +75,22 @@ typedef gboolean (*QDiskMemQSaveFunc)(QDiskMemoryQueueType type, LogMessage **pm
 
 typedef struct _QDisk QDisk;
 
+#if SYSLOG_NG_ENABLE_DEBUG
+/*
+ * Called at the debug points of qdisk.c, which mark
+ *
+ *   - crash points: the queue file is in an intermediate state, and has to be
+ *     usable even if we do not get any further, and
+ *   - fail points: the next operation fails with EIO if this returns FALSE.
+ *
+ * Each point has its own name, so that a test can tell which ones it reached.
+ * The ones that split the update of the header have "-header-partial" in it.
+ */
+typedef gboolean (*QDiskDebugHook)(QDisk *self, const gchar *point, gpointer user_data);
+
+void qdisk_set_debug_hook(QDisk *self, QDiskDebugHook hook, gpointer user_data);
+#endif
+
 QDisk *qdisk_new(DiskQueueOptions *options, const gchar *file_id, const gchar *filename);
 
 gboolean qdisk_is_space_avail(QDisk *self, gint at_least);

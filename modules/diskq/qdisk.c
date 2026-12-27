@@ -78,7 +78,42 @@ struct _QDisk
   gint64 cached_file_size;
   QDiskFileHeader *hdr;
   DiskQueueOptions *options;
+
+#if SYSLOG_NG_ENABLE_DEBUG
+  QDiskDebugHook debug_hook;
+  gpointer debug_hook_user_data;
+#endif
 };
+
+/* see QDiskDebugHook in the header */
+#if SYSLOG_NG_ENABLE_DEBUG
+
+void
+qdisk_set_debug_hook(QDisk *self, QDiskDebugHook hook, gpointer user_data)
+{
+  self->debug_hook = hook;
+  self->debug_hook_user_data = user_data;
+}
+
+static gboolean
+_run_debug_hook(QDisk *self, const gchar *point)
+{
+  if (!self->debug_hook || self->debug_hook(self, point, self->debug_hook_user_data))
+    return TRUE;
+
+  errno = EIO;
+  return FALSE;
+}
+
+#define QDISK_CRASH_POINT(self, point) ((void) _run_debug_hook(self, point))
+#define QDISK_FAIL_POINT(self, point) (!_run_debug_hook(self, point))
+
+#else
+
+#define QDISK_CRASH_POINT(self, point) ((void) 0)
+#define QDISK_FAIL_POINT(self, point) (FALSE)
+
+#endif
 
 #define QDISK_ERROR qdisk_error_quark()
 #define QDISK_ERROR_SERIALIZE 0
@@ -404,8 +439,9 @@ _truncate_file(QDisk *self, gint64 expected_size)
 {
   msg_debug("Truncating queue file", evt_tag_str("filename", self->filename), evt_tag_long("new size", expected_size));
 
-  if (ftruncate(self->fd, (off_t) expected_size) == 0)
+  if (!QDISK_FAIL_POINT(self, "truncate-file") && ftruncate(self->fd, (off_t) expected_size) == 0)
     {
+      QDISK_CRASH_POINT(self, "file-truncated");
       self->cached_file_size = expected_size;
       return;
     }
@@ -784,20 +820,29 @@ qdisk_push_tail(QDisk *self, GString *record)
        * then check the available space compared to the new position.
        */
       self->hdr->write_head = QDISK_RESERVED_SPACE;
+      QDISK_CRASH_POINT(self, "write-head-wrapped-before-push");
     }
 
   if (!qdisk_is_space_avail(self, record->len))
     return FALSE;
 
-  if (!pwrite_strict(self->fd, record->str, record->len, self->hdr->write_head))
+  gint64 record_position = self->hdr->write_head;
+
+  if (QDISK_FAIL_POINT(self, "write-record") ||
+      !pwrite_strict(self->fd, record->str, record->len, record_position))
     {
       msg_error("Error writing disk-queue file",
                 evt_tag_error("error"));
       return FALSE;
     }
 
-  self->hdr->write_head = self->hdr->write_head + record->len;
+  /* the header does not refer to the record yet */
+  QDISK_CRASH_POINT(self, "record-written");
 
+  self->hdr->write_head = record_position + record->len;
+  QDISK_CRASH_POINT(self, "push-header-partial");
+  self->hdr->length++;
+  QDISK_CRASH_POINT(self, "record-pushed");
 
   /* NOTE: we only wrap around if the read head is before the write,
    * otherwise we'd truncate the data the read head is still processing, e.g.
@@ -845,9 +890,9 @@ qdisk_push_tail(QDisk *self, GString *record)
            * capacity_bytes.
            */
           self->hdr->write_head = QDISK_RESERVED_SPACE;
+          QDISK_CRASH_POINT(self, "write-head-wrapped-after-push");
         }
     }
-  self->hdr->length++;
   return TRUE;
 }
 
@@ -1003,8 +1048,11 @@ qdisk_pop_head(QDisk *self, GString *record)
     return FALSE;
 
   _update_position_after_read(self, record_length, &self->hdr->read_head);
+  QDISK_CRASH_POINT(self, "pop-header-partial-1");
   self->hdr->length--;
+  QDISK_CRASH_POINT(self, "pop-header-partial-2");
   self->hdr->backlog_len++;
+  QDISK_CRASH_POINT(self, "record-popped");
 
   _maybe_apply_non_reliable_corrections(self);
   return TRUE;
@@ -1036,8 +1084,11 @@ qdisk_remove_head(QDisk *self)
 
   if (success)
     {
+      QDISK_CRASH_POINT(self, "remove-header-partial-1");
       self->hdr->length--;
+      QDISK_CRASH_POINT(self, "remove-header-partial-2");
       self->hdr->backlog_len++;
+      QDISK_CRASH_POINT(self, "record-removed");
       _maybe_apply_non_reliable_corrections(self);
     }
 
@@ -1056,7 +1107,9 @@ qdisk_ack_backlog(QDisk *self)
       return FALSE;
     }
 
+  QDISK_CRASH_POINT(self, "ack-header-partial");
   self->hdr->backlog_len--;
+  QDISK_CRASH_POINT(self, "record-acked");
   if (G_UNLIKELY(_is_capacity_bytes_change_pending(self)))
     _apply_pending_capacity_bytes_change(self);
   return TRUE;
@@ -1083,8 +1136,11 @@ qdisk_rewind_backlog(QDisk *self, guint rewind_count)
     }
 
   self->hdr->backlog_len = number_of_messages_stay_in_backlog;
+  QDISK_CRASH_POINT(self, "rewind-header-partial-1");
   self->hdr->read_head = new_read_head;
+  QDISK_CRASH_POINT(self, "rewind-header-partial-2");
   self->hdr->length = self->hdr->length + rewind_count;
+  QDISK_CRASH_POINT(self, "backlog-rewound");
   return TRUE;
 }
 
@@ -1822,8 +1878,11 @@ qdisk_reset_file_if_empty(QDisk *self)
     return;
 
   self->hdr->read_head = QDISK_RESERVED_SPACE;
+  QDISK_CRASH_POINT(self, "reset-header-partial-1");
   self->hdr->write_head = QDISK_RESERVED_SPACE;
+  QDISK_CRASH_POINT(self, "reset-header-partial-2");
   self->hdr->backlog_head = QDISK_RESERVED_SPACE;
+  QDISK_CRASH_POINT(self, "empty-file-reset");
 
   _maybe_truncate_file(self, QDISK_RESERVED_SPACE);
   self->hdr->use_v1_wrap_condition = FALSE;
