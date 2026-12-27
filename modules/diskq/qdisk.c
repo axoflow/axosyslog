@@ -89,6 +89,8 @@ struct _QDisk
   gint64 lost_messages;
   /* a record could not be read, see _check_records() */
   gboolean damaged;
+  /* the file could not be opened, as another process has it locked */
+  gboolean in_use;
   /* the file was stopped cleanly, but it is not marked yet, see diskq-global-sync.c */
   gboolean stopped_by_this_process;
 
@@ -1735,7 +1737,7 @@ _is_file_still_there(const gchar *filename, const struct stat *opened)
 }
 
 static gboolean
-_open_file(QDisk *self)
+_open_file(QDisk *self, gint lock_timeout_sec)
 {
   g_assert(self->filename);
 
@@ -1749,8 +1751,11 @@ _open_file(QDisk *self)
       return FALSE;
     }
 
-  if (!read_only && !qdisk_lock_file(fd, self->filename, LOCK_TIMEOUT_SEC))
-    goto error;
+  if (!read_only && !qdisk_lock_file(fd, self->filename, lock_timeout_sec))
+    {
+      self->in_use = TRUE;
+      goto error;
+    }
 
   struct stat st;
   if (fstat(fd, &st) != 0)
@@ -2250,7 +2255,7 @@ qdisk_mark_file_as_stopped_cleanly(const gchar *filename)
 static gboolean
 _load_qdisk_file(QDisk *self, QDiskMemQLoadFunc func, gpointer user_data)
 {
-  if (!_open_file(self))
+  if (!_open_file(self, LOCK_TIMEOUT_SEC))
     goto error;
 
   if (!_load_state(self, func, user_data))
@@ -2305,7 +2310,7 @@ _create_qdisk_file(QDisk *self)
   if (!_create_file(self->filename))
     goto error;
 
-  if (!_open_file(self))
+  if (!_open_file(self, LOCK_TIMEOUT_SEC))
     goto error;
 
   if (!_init_qdisk_file(self))
@@ -2321,7 +2326,8 @@ error:
 static gboolean
 _init_qdisk_file_from_empty_file(QDisk *self)
 {
-  if (!_open_file(self))
+  /* this is a new file, there is nothing to wait for, the caller can use another one */
+  if (!_open_file(self, 0))
     goto error;
 
   if (!_init_qdisk_file(self))
@@ -2344,7 +2350,7 @@ qdisk_load_hdr(QDisk *self)
   gboolean file_exists = stat(self->filename, &st) != -1;
   if (!file_exists || (st.st_size == 0))
     return FALSE;
-  if (!_open_file(self))
+  if (!_open_file(self, LOCK_TIMEOUT_SEC))
     goto error;
 
   if (!_load_header(self))
@@ -2375,6 +2381,7 @@ qdisk_start(QDisk *self, QDiskMemQLoadFunc func, gpointer user_data)
 
   self->lost_messages = 0;
   self->damaged = FALSE;
+  self->in_use = FALSE;
   self->stopped_by_this_process = !self->options->read_only && diskq_global_sync_forget_stopped_file(self->filename);
 
   struct stat st;
@@ -2445,6 +2452,13 @@ gint64
 qdisk_get_length(QDisk *self)
 {
   return self->hdr->length;
+}
+
+/* qdisk_start() failed because of another process */
+gboolean
+qdisk_is_in_use(QDisk *self)
+{
+  return self->in_use;
 }
 
 gint64

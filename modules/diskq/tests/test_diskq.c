@@ -581,6 +581,8 @@ Test(diskq, test_no_next_filename_in_acquire)
 #define QUEUE_PERSIST_NAME "test_queue"
 
 /* these have to follow the naming scheme of the queue files */
+#define LOCKED_NEW_FILE "syslog-ng-91001.rqf"
+#define SECOND_NEW_FILE "syslog-ng-91002.rqf"
 #define LOCKED_OLD_FILE "syslog-ng-92001.rqf"
 #define REPLACEMENT_FILE "syslog-ng-92002.rqf"
 #define UNLOCKED_FILE "syslog-ng-93001.rqf"
@@ -671,6 +673,24 @@ static gdouble
 _seconds_since(gint64 start)
 {
   return (gdouble) (g_get_monotonic_time() - start) / G_USEC_PER_SEC;
+}
+
+Test(diskq, another_name_is_used_if_the_new_file_is_locked)
+{
+  LogDestDriver *driver = _lock_test_init("lock_test_new.persist");
+  _add_next_filename(LOCKED_NEW_FILE);
+  _add_next_filename(SECOND_NEW_FILE);
+  gint fd = _lock_as_another_process(LOCKED_NEW_FILE);
+
+  gint64 start = g_get_monotonic_time();
+  LogQueue *queue = _acquire_queue(driver);
+  cr_assert(lt(dbl, _seconds_since(start), 3.0), "There is no need to wait for a new file");
+  cr_assert_str_eq(log_queue_disk_get_filename(queue), SECOND_NEW_FILE);
+
+  close(fd);
+  _lock_test_deinit(driver, "lock_test_new.persist");
+  unlink(LOCKED_NEW_FILE);
+  unlink(SECOND_NEW_FILE);
 }
 
 Test(diskq, new_file_is_started_if_the_old_one_is_locked_for_too_long, .timeout = 30)

@@ -123,6 +123,7 @@ gboolean qdisk_is_compatible(QDisk *self, DiskQueueOptions *options);
 DiskQueueOptions *qdisk_get_options(QDisk *self);
 gint64 qdisk_get_length(QDisk *self);
 gint64 qdisk_get_lost_messages(QDisk *self);
+gboolean qdisk_is_in_use(QDisk *self);
 gint64 qdisk_get_hdr_total_length(QDisk *self);
 gint64 qdisk_get_maximum_size(QDisk *self);
 gint64 qdisk_get_writer_head(QDisk *self);
