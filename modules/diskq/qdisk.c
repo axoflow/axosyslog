@@ -163,7 +163,7 @@ _create_file(const gchar *filename)
       return FALSE;
     }
 
-  gint fd = open(filename, O_RDWR | O_LARGEFILE | O_CREAT, 0600);
+  gint fd = open(filename, O_RDWR | O_LARGEFILE | O_CREAT | O_CLOEXEC, 0600);
   if (fd < 0)
     {
       msg_error("Error creating disk-queue file",
@@ -192,7 +192,7 @@ _grab_dirlock(const gchar *dir, gint *fd)
 
   g_mutex_lock(&filename_lock);
 
-  *fd = open(dirlock_file_path, O_RDWR | O_CREAT, 0600);
+  *fd = open(dirlock_file_path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
   if (*fd < 0)
     {
       msg_error("Failed to open disk-buffer dirlock file",
@@ -1154,7 +1154,7 @@ exit:
 static FILE *
 _create_stream(QDisk *self, gint64 offset)
 {
-  int fd_copy = dup(self->fd);
+  int fd_copy = fcntl(self->fd, F_DUPFD_CLOEXEC, 0);
   FILE *f = fdopen(fd_copy, "r");
   if (!f)
     {
@@ -1446,7 +1446,7 @@ _open_file(const gchar *filename, gboolean read_only, gint *fd)
 {
   g_assert(filename);
 
-  gint local_fd = open(filename, O_LARGEFILE | (read_only ? O_RDONLY : O_RDWR), 0600);
+  gint local_fd = open(filename, O_LARGEFILE | O_CLOEXEC | (read_only ? O_RDONLY : O_RDWR), 0600);
   if (local_fd < 0)
     {
       msg_error("Error opening disk-queue file",
