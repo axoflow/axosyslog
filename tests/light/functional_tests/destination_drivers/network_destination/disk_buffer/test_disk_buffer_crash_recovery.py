@@ -141,7 +141,7 @@ def test_dqtool_returns_an_error_if_the_file_cannot_be_opened(dqtool):
         assert "File not found" in result["stderr"]
 
 
-def test_dqtool_relocate_returns_an_error_if_the_file_cannot_be_moved(config, syslog_ng, port_allocator, dqtool):
+def test_dqtool_relocate_returns_an_error_if_the_file_is_in_use_or_cannot_be_moved(config, syslog_ng, port_allocator, dqtool):
     set_config_with_disk_buffer_values(config, port_allocator, reliable=True, capacity_bytes=1024 * 1024, front_cache_size=0)
     persist_file = syslog_ng.instance_paths.get_persist_path()
     relocated_file = os.path.join("relocated", DISK_BUFFER_FILE)
@@ -149,6 +149,13 @@ def test_dqtool_relocate_returns_an_error_if_the_file_cannot_be_moved(config, sy
     os.makedirs(relocated_file)
 
     syslog_ng.start(config)
+    persist_inode = os.stat(persist_file).st_ino
+    result = dqtool.relocate(persist_file, "relocated")
+    assert result["exit_code"] == 1
+    assert "in use by another process" in result["stderr"]
+    assert os.path.isfile(DISK_BUFFER_FILE)
+    # syslog-ng would go on with the old file if it was replaced
+    assert os.stat(persist_file).st_ino == persist_inode
     syslog_ng.stop()
 
     result = dqtool.relocate(persist_file, "relocated")

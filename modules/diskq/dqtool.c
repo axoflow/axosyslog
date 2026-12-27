@@ -44,6 +44,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <errno.h>
 
 gchar *template_string;
 gchar *new_diskq_path;
@@ -151,6 +152,44 @@ open_queue(char *filename, LogQueue **lq, DiskQueueOptions *options, gboolean re
   return TRUE;
 }
 
+/*
+ * syslog-ng keeps its queue files locked, changing them while it is running would ruin them.  Commands that only read
+ * the file work on a live queue, so they do not need this.
+ *
+ * Returns the descriptor that holds the lock, or -1 if the file must not be changed.
+ */
+static gint
+_lock_file(const gchar *filename)
+{
+  gint fd = open(filename, O_RDWR | O_CLOEXEC);
+  if (fd < 0)
+    {
+      fprintf(stderr, "Failed to open %s, reason: %s\n", filename, strerror(errno));
+      return -1;
+    }
+
+  if (!qdisk_lock_file(fd, filename, 0))
+    {
+      fprintf(stderr, "%s is in use by another process, probably by syslog-ng, refusing to change it\n", filename);
+      close(fd);
+      return -1;
+    }
+
+  return fd;
+}
+
+/* the queue locks the file for itself when it is opened, this is to tell it early, without waiting for the lock */
+static gboolean
+_is_file_in_use(const gchar *filename)
+{
+  gint fd = _lock_file(filename);
+  if (fd < 0)
+    return TRUE;
+
+  close(fd);
+  return FALSE;
+}
+
 static inline off_t
 get_file_size(const char *path)
 {
@@ -174,6 +213,12 @@ dqtool_truncate(int argc, char *argv[])
   gint result = 0;
   for (gint i = optind; i < argc; i++)
     {
+      if (_is_file_in_use(argv[i]))
+        {
+          result = 1;
+          continue;
+        }
+
       LogQueue *lq;
       DiskQueueOptions options = {0};
       disk_queue_options_set_default_options(&options);
@@ -509,7 +554,7 @@ exit:
 }
 
 static gboolean
-_relocate_qfile(PersistState *state, const gchar *name)
+_relocate_qfile(PersistState *state, const gchar *name, gboolean *relocated)
 {
   gboolean success = TRUE;
 
@@ -526,16 +571,22 @@ _relocate_qfile(PersistState *state, const gchar *name)
           goto exit;
         }
 
+      gint lock_fd = _lock_file(qfile);
+      if (lock_fd < 0)
+        goto exit;
+
       if (_move_file(qfile, relocated_qfile))
         {
           printf("new qfile_path: %s\n", relocated_qfile);
           persist_state_alloc_string(state, name, relocated_qfile, -1);
+          *relocated = TRUE;
           success = TRUE;
         }
       else
         {
           fprintf(stderr, "Failed to move file to new qfile_path: %s\n", relocated_qfile);
         }
+      close(lock_fd);
 exit:
       g_free(base);
       g_free(qfile);
@@ -551,8 +602,9 @@ _persist_foreach_relocate_all_qfiles(gchar *name, gint size, gpointer entry, gpo
   gpointer *args = (gpointer *)userdata;
   PersistState *state = (PersistState *)args[0];
   gboolean *success = (gboolean *)args[1];
+  gboolean *relocated = (gboolean *)args[2];
 
-  if (!_relocate_qfile(state, name))
+  if (!_relocate_qfile(state, name, relocated))
     *success = FALSE;
 }
 
@@ -565,13 +617,14 @@ _persist_foreach_relocate_selected_qfiles(gchar *name, gint size, gpointer entry
   const gchar **argv = (const gchar **)args[2];
   gint argc_start = GPOINTER_TO_INT(args[3]);
   gboolean *success = (gboolean *)args[4];
+  gboolean *relocated = (gboolean *)args[5];
   gchar *qfile = persist_state_lookup_string(state, name, NULL, NULL);
 
   for (gint i = argc_start; i < argc; i++)
     {
       if (!strcmp(qfile, argv[i]))
         {
-          if (!_relocate_qfile(state, name))
+          if (!_relocate_qfile(state, name, relocated))
             *success = FALSE;
           break;
         }
@@ -613,18 +666,23 @@ dqtool_relocate(int argc, char *argv[])
     }
 
   gboolean success = TRUE;
+  gboolean relocated = FALSE;
   if (relocate_all)
     {
-      gpointer args[] = { state, &success };
+      gpointer args[] = { state, &success, &relocated };
       persist_state_foreach_entry(state, _persist_foreach_relocate_all_qfiles, args);
     }
   else
     {
-      gpointer args[] = { state, GINT_TO_POINTER(argc), argv, GINT_TO_POINTER(optind), &success };
+      gpointer args[] = { state, GINT_TO_POINTER(argc), argv, GINT_TO_POINTER(optind), &success, &relocated };
       persist_state_foreach_entry(state, _persist_foreach_relocate_selected_qfiles, args);
     }
 
-  if (!_save_and_free_persist_state(state))
+  /* Saving the persist file replaces it.  A running syslog-ng would go on with the old one, and lose everything it
+   * stores there. */
+  if (!relocated)
+    persist_state_free(state);
+  else if (!_save_and_free_persist_state(state))
     success = FALSE;
 
   return success ? 0 : 1;
