@@ -51,8 +51,12 @@ struct _FilterXScope
   guint16 owns_msg:1;
   LogMessage *msg;
   FilterXScope *parent_scope;
+  /* the nearest ancestor worth visiting when looking up a variable */
+  FilterXScope *lookup_parent;
 
   FilterXScopeVariableLayout *layout;
+  /* the variables we own, the borrowed ones and those moved to a descendant
+   * are not counted; may be higher but never lower than the real number */
   guint32 variables_used;
   guint32 variables_size;
   FilterXVariable variables[0];
@@ -120,6 +124,9 @@ filterx_scope_get_variable(FilterXScope *self, FilterXVariable *v)
 static inline void
 filterx_scope_set_variable(FilterXScope *self, FilterXVariable *v, FilterXObject **value, gboolean assignment)
 {
+  if (v->borrowed)
+    self->variables_used++;
+
   if (filterx_variable_is_floating(v))
     {
       G_STATIC_ASSERT(sizeof(v->generation) == sizeof(self->generation));
@@ -135,6 +142,9 @@ filterx_scope_set_variable(FilterXScope *self, FilterXVariable *v, FilterXObject
 static inline void
 filterx_scope_unset_variable(FilterXScope *self, FilterXVariable *v)
 {
+  if (v->borrowed)
+    self->variables_used++;
+
   if (filterx_variable_is_floating(v))
     filterx_variable_unset_value(v, self->generation);
   else

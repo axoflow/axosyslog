@@ -77,13 +77,13 @@ _pull_variable_from_parent_scope(FilterXScope *self, FilterXVariablePullMode pul
                                  FilterXVariable *parent_variable, FilterXVariable *output)
 {
   *output = *parent_variable;
-  self->variables_used++;
   if (pull_mode == FX_VAR_PULL_BORROW)
     {
       output->borrowed = TRUE;
       return output;
     }
 
+  self->variables_used++;
   if (output->value)
     {
       if (pull_mode == FX_VAR_PULL_COPY)
@@ -108,7 +108,7 @@ _search_and_pull_from_parent_scopes(FilterXScope *self, FilterXVariableHandle ha
 {
   gboolean crossed_fork_point = FALSE;
 
-  for (FilterXScope *scope = self->parent_scope; scope; scope = scope->parent_scope)
+  for (FilterXScope *scope = self->lookup_parent; scope; scope = scope->lookup_parent)
     {
       if (filterx_scope_is_fork_point(scope))
         crossed_fork_point = TRUE;
@@ -122,6 +122,8 @@ _search_and_pull_from_parent_scopes(FilterXScope *self, FilterXVariableHandle ha
               FilterXVariablePullMode pull_mode = crossed_fork_point ? FX_VAR_PULL_COPY : FX_VAR_PULL_MOVE;
               if (self->layout && self->layout->read_only)
                 pull_mode = FX_VAR_PULL_BORROW;
+              if (pull_mode == FX_VAR_PULL_MOVE)
+                scope->variables_used--;
               return _pull_variable_from_parent_scope(self, pull_mode, v, output);
             }
           else
@@ -372,6 +374,18 @@ filterx_scope_get_alloc_size(FilterXScopeVariableLayout *layout)
   return sizeof(FilterXScope) + variables_size * sizeof(FilterXVariable);
 }
 
+/* The nearest scope from @scope upwards that a variable lookup has to visit:
+ * one that owns a variable, or a fork point, as crossing it matters.  This
+ * remains valid while a scope exists below: until then its ancestors don't
+ * get new variables, they can only lose them to their descendants. */
+static inline FilterXScope *
+_skip_scopes_without_variables(FilterXScope *scope)
+{
+  while (scope && !scope->variables_used && !filterx_scope_is_fork_point(scope))
+    scope = scope->lookup_parent;
+  return scope;
+}
+
 void
 filterx_scope_init_instance(FilterXScope *storage, gsize storage_size, FilterXScope *parent_scope,
                             FilterXScopeVariableLayout *layout)
@@ -387,6 +401,7 @@ filterx_scope_init_instance(FilterXScope *storage, gsize storage_size, FilterXSc
   if (parent_scope)
     {
       self->parent_scope = parent_scope;
+      self->lookup_parent = _skip_scopes_without_variables(parent_scope);
       self->generation = parent_scope->generation + 1;
       self->dirty = parent_scope->dirty;
       self->syncable = parent_scope->syncable;
