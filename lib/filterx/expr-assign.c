@@ -109,17 +109,12 @@ _compile_assign_to_lhs(FilterXAssign *self, FilterXJIT *jit)
   FilterXIRValue block = filterx_jit_ir_get_current_block(jit);
 
   FilterXIRValue value = filterx_expr_compile_or_eval(self->super.rhs, jit);
+  FilterXIRSequence rhs_seq = LLVMGetInsertBlock(ir);
 
-  FilterXIRSequence rhs_null = filterx_jit_ir_create_sequence(jit, "assign_rhs_null", block);
   FilterXIRSequence assign = filterx_jit_ir_create_sequence(jit, "assign_value", block);
   FilterXIRSequence finish = filterx_jit_ir_create_sequence(jit, "assign_finish", block);
 
-  LLVMBuildCondBr(ir, LLVMBuildIsNull(ir, value, "rhs_is_null"), rhs_null, assign);
-
-  filterx_jit_ir_add_sequence_to_block(jit, rhs_null, block);
-  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, rhs_null);
-  fx_jit_emit_eval_push_error_static_info(jit, "Failed to assign value", "Failed to evaluate right hand side");
-  LLVMBuildBr(ir, finish);
+  LLVMBuildCondBr(ir, LLVMBuildIsNull(ir, value, "rhs_is_null"), finish, assign);
 
   filterx_jit_ir_add_sequence_to_block(jit, assign, block);
   filterx_jit_ir_set_insert_point_to_sequence_tail(jit, assign);
@@ -132,7 +127,7 @@ _compile_assign_to_lhs(FilterXAssign *self, FilterXJIT *jit)
   filterx_jit_ir_set_insert_point_to_sequence_tail(jit, finish);
   FilterXIRValue result = LLVMBuildPhi(ir, ffi->ptr_ty, "assign_result");
   FilterXIRValue incoming_values[] = { LLVMConstNull(ffi->ptr_ty), assigned };
-  FilterXIRSequence incoming_blocks[] = { rhs_null, assigned_seq };
+  FilterXIRSequence incoming_blocks[] = { rhs_seq, assigned_seq };
   LLVMAddIncoming(result, incoming_values, incoming_blocks, 2);
   return result;
 }

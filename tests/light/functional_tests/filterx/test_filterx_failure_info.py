@@ -224,3 +224,8 @@ def test_plus_assign_fails_when_the_result_cannot_be_stored(syslog_ng, config):
     errors = _get_errors_of_failing_block(syslog_ng, config, '$PRIORITY += "x";')
     assert len(errors) == 1
     assert "Macro based variable cannot be changed" in errors[0]
+
+
+def test_assignment_adds_no_error_to_a_failed_right_hand_side(syslog_ng, config):
+    errors = _get_errors_of_failing_block(syslog_ng, config, "b = nonexisting;")
+    assert errors == ['No such variable: "nonexisting"']
