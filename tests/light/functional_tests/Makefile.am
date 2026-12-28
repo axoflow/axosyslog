@@ -17,6 +17,7 @@ EXTRA_DIST += \
 	tests/light/functional_tests/destination_drivers/clickhouse_destination/test_clickhouse_schema_options.py \
 	tests/light/functional_tests/destination_drivers/clickhouse_destination/test_clickhouse_tls.py \
 	tests/light/functional_tests/destination_drivers/example_destination/test_example_destination.py \
+	tests/light/functional_tests/destination_drivers/file_destination/test_file_destination_soft_flow_control.py \
 	tests/light/functional_tests/destination_drivers/google_destination/test_google_destination.py \
 	tests/light/functional_tests/destination_drivers/network_destination/disk_buffer/test_disk_buffer_capacity_change.py \
 	tests/light/functional_tests/destination_drivers/network_destination/disk_buffer/test_disk_buffer_crash_recovery.py \
