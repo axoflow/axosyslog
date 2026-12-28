@@ -1,0 +1,67 @@
+name: Disk-buffer crash files
+
+on:
+  pull_request:
+    # The queue file is written and recovered by modules/diskq, the rest is what
+    # it uses from lib/ to sync the file and to serialize the messages.
+    paths:
+      - 'modules/diskq/**'
+      - 'lib/fdhelpers.*'
+      - 'lib/serialize.*'
+      - 'lib/logmsg/*serialize*'
+      - '.github/workflows/diskq-crash-files.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  crash-files:
+    name: Recover the queue from crash files
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout AxoSyslog source
+        uses: actions/checkout@v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set ENV variables
+        run: |
+          . .github/workflows/gh-tools.sh
+
+          # the crash points are only compiled in with --enable-debug
+          CONFIGURE_OPTS="
+            --prefix=/install
+            --enable-debug
+            --disable-all-modules
+            --enable-ipv6
+            --disable-java
+            --disable-java-modules
+          "
+          MAKE_ARGS="-j $(nproc)"
+          DEFAULT_IMAGE=devshell
+          gh_export CONFIGURE_OPTS MAKE_ARGS DEFAULT_IMAGE
+
+      - name: Get the devshell image
+        run: dbld/rules cache-image-devshell
+
+      - name: Build
+        run: |
+          dbld/rules bootstrap
+          dbld/rules make-all
+
+      - name: Create and check the crash files
+        run: dbld/rules make-check-qdisk-crash-files
+
+      - name: "Artifact: files that cannot be used"
+        uses: actions/upload-artifact@v7.0.1
+        if: failure()
+        with:
+          name: qdisk-crash-files
+          path: dbld/build/modules/diskq/tests/qdisk-crash-files
+          if-no-files-found: ignore
