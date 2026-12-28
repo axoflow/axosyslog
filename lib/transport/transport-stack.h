@@ -195,6 +195,18 @@ void log_transport_stack_move(LogTransportStack *self, LogTransportStack *other)
 void log_transport_stack_shutdown(LogTransportStack *self);
 void log_transport_stack_register_stats(LogTransportStack *self, StatsClusterKeyBuilder *kb);
 
+/* To be used by LogProto implementations that run TLS from the first byte: the
+ * transport mapper leaves starting TLS to them, so even if tls() was
+ * specified, the active transport is still the plain socket. */
+static inline gboolean
+log_transport_stack_start_tls_if_configured(LogTransportStack *self)
+{
+  if (self->active_transport == LOG_TRANSPORT_TLS || !self->transport_factories[LOG_TRANSPORT_TLS])
+    return TRUE;
+
+  return log_transport_stack_switch(self, LOG_TRANSPORT_TLS);
+}
+
 void log_transport_stack_init(LogTransportStack *self, LogTransport *initial_transport);
 void log_transport_stack_deinit(LogTransportStack *self);
 

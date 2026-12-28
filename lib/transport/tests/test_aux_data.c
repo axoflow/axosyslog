@@ -134,6 +134,22 @@ Test(aux_data, test_aux_data_can_be_extended_after_copy_and_move)
   log_transport_aux_data_destroy(&aux_moved);
 }
 
+Test(aux_data, test_aux_data_rcptid_is_copied_and_moved)
+{
+  LogTransportAuxData aux_copy = {0};
+  LogTransportAuxData aux_moved = {0};
+
+  log_transport_aux_data_set_rcptid(aux, 0xD4EB0F59, 42);
+  log_transport_aux_data_copy(&aux_copy, aux);
+  log_transport_aux_data_move(&aux_moved, &aux_copy);
+  cr_assert(eq(u32, aux_moved.host_id, 0xD4EB0F59));
+  cr_assert(eq(u64, aux_moved.rcptid, 42));
+  cr_assert(eq(u64, aux_copy.rcptid, 0));
+
+  log_transport_aux_data_destroy(&aux_copy);
+  log_transport_aux_data_destroy(&aux_moved);
+}
+
 Test(aux_data, test_aux_data_copy_separates_the_copies)
 {
   LogTransportAuxData aux_copy = {0};

@@ -103,6 +103,12 @@ log_reader_idle_timeout(void *cookie)
   LogReader *self = (LogReader *) cookie;
 
   g_assert(!self->io_job.working);
+  if (log_proto_server_handle_timeout(self->proto))
+    {
+      log_reader_update_watches(self);
+      return;
+    }
+
   msg_notice("Source timeout has elapsed, closing connection",
              evt_tag_int("fd", log_proto_server_get_fd(self->proto)));
 
@@ -534,6 +540,14 @@ log_reader_post_message(LogReader *self, LogMessage *msg, LogTransportAuxData *a
            * that instead of the one we generated */
           msg->timestamps[LM_TS_RECVD].ut_sec = aux->timestamp.tv_sec;
           msg->timestamps[LM_TS_RECVD].ut_usec = aux->timestamp.tv_nsec / 1000;
+        }
+
+      if (aux->rcptid)
+        {
+          /* Keep the $UNIQID of the message.  The two belong together, as the
+           * rcptid is only unique within a host. */
+          msg->host_id = aux->host_id;
+          msg->rcptid = aux->rcptid;
         }
     }
   log_transport_aux_data_foreach(aux, _add_aux_nvpair, msg);

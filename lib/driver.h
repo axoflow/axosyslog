@@ -172,6 +172,9 @@ struct _LogDestDriver
 
   gint log_fifo_size;
   gint throttle;
+
+  /* in milliseconds */
+  gint64 delay;
   StatsCounterItem *queued_global_messages;
 
   /* messages rejected while unreachable on a destination-failover path */

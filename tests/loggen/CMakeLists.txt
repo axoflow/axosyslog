@@ -53,6 +53,8 @@ set(LOGGEN_SOURCE
     file_reader.h
     logline_generator.c
     logline_generator.h
+    relay_header_generator.c
+    relay_header_generator.h
     ${PROJECT_SOURCE_DIR}/lib/reloc.c
     ${PROJECT_SOURCE_DIR}/lib/cache.c
     )

@@ -39,6 +39,9 @@ def map_transport(transport):
         "proxied-tls-passthrough": NetworkIO.Transport.PROXIED_TLS_PASSTHROUGH,
         "altp": NetworkIO.Transport.TCP,
         "lumberjack": NetworkIO.Transport.TCP,
+        "relay": NetworkIO.Transport.TCP,
+        "relay-tcp": NetworkIO.Transport.TCP,
+        "relay-udp": NetworkIO.Transport.UDP,
     }
     transport = transport.replace("_", "-").replace("'", "").replace('"', "").lower()
     # a transport may carry its own option block, e.g. altp(tls-policy(optional))

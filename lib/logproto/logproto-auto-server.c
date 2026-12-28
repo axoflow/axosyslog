@@ -26,6 +26,7 @@
 #include "transport/logtransport.h"
 #include "transport/transport-factory-tls.h"
 #include "stats/stats-cluster-key-builder.h"
+#include "logmsg/logmsg.h"
 #include "messages.h"
 #include "str-utils.h"
 
@@ -70,6 +71,24 @@ _is_frame_octet_count(const gchar *detect_buffer, gsize detect_buffer_len)
   return LPAS_NEED_MORE_DATA;
 }
 
+/* saved as the aux data of the connection, which is added to all of its messages */
+static void
+_save_transport_name(LogProtoAutoServer *self, gboolean framed)
+{
+  const LogProtoTransportNames *names = self->super.options->transport_names;
+  const gchar *name;
+
+  if (!names)
+    return;
+
+  if (framed)
+    name = self->tls_detected ? names->framed_tls : names->framed_tcp;
+  else
+    name = self->tls_detected ? names->text_tls : names->text_tcp;
+
+  log_transport_aux_data_add_nv_pair(&self->super.transport_stack.aux_data, LM_V_TRANSPORT, name, -1);
+}
+
 static LogProtoServer *
 _construct_detected_proto(LogProtoAutoServer *self, const gchar *detect_buffer, gsize detect_buffer_len)
 {
@@ -82,6 +101,7 @@ _construct_detected_proto(LogProtoAutoServer *self, const gchar *detect_buffer, 
     case LPAS_SUCCESS:
       msg_debug("Auto-detected octet-counted-framing, using framed protocol",
                 evt_tag_int("fd", fd));
+      _save_transport_name(self, TRUE);
       return log_proto_framed_server_new(NULL, self->super.options, self->kb);
     default:
       break;
@@ -98,6 +118,7 @@ _construct_detected_proto(LogProtoAutoServer *self, const gchar *detect_buffer, 
                 evt_tag_int("fd", fd),
                 evt_tag_mem("detect_buffer", detect_buffer, detect_buffer_len));
     }
+  _save_transport_name(self, FALSE);
   return log_proto_text_server_new(NULL, self->super.options);
 }
 

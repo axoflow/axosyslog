@@ -57,6 +57,8 @@ tests_loggen_loggen_SOURCES	=	\
 	tests/loggen/file_reader.h \
 	tests/loggen/logline_generator.c \
 	tests/loggen/logline_generator.h \
+	tests/loggen/relay_header_generator.c \
+	tests/loggen/relay_header_generator.h \
 	lib/reloc.c \
 	lib/cache.c \
 	lib/compat/glib.c

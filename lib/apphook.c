@@ -49,6 +49,8 @@
 #include "multi-line/multi-line-factory.h"
 #include "filterx/filterx-globals.h"
 #include "transport/transport-globals.h"
+#include "logproto/relay-header.h"
+#include "logproto/relay-stream.h"
 
 #include <iv.h>
 #include <iv_work.h>
@@ -244,6 +246,8 @@ app_startup(void)
   multi_line_global_init();
   filterx_global_init();
   log_transport_global_init();
+  relay_header_global_init();
+  relay_stream_global_init();
 }
 
 void
@@ -272,6 +276,7 @@ app_shutdown(void)
   msg_stats_deinit();
   run_application_hook(AH_SHUTDOWN);
 
+  relay_stream_global_deinit();
   log_transport_global_deinit();
   filterx_global_deinit();
   multi_line_global_deinit();

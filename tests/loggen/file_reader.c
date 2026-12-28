@@ -355,7 +355,7 @@ calc_linelen(const char *buf, int buflen)
 }
 
 int
-read_next_message_from_file(char *buf, int buflen, int syslog_proto, int thread_index)
+read_next_message_from_file(char *buf, int buflen, int syslog_proto, int framing, int thread_index)
 {
   static int lineno = 0;
   int linelen;
@@ -414,9 +414,10 @@ read_next_message_from_file(char *buf, int buflen, int syslog_proto, int thread_
   if (syslog_proto)
     {
       char tmp[11];
+      int frame_len = framing ? 10 : 0;
       tslen = get_now_timestamp(stamp, sizeof(stamp));
 
-      linelen = snprintf(buf + 10, buflen - 10, "<%s>%s %.*s %s %s %s %s %s \xEF\xBB\xBF%s",
+      linelen = snprintf(buf + frame_len, buflen - frame_len, "<%s>%s %.*s %s %s %s %s %s \xEF\xBB\xBF%s",
                          parsed_elements.pri,
                          parsed_elements.ver,
                          tslen, stamp,
@@ -426,9 +427,12 @@ read_next_message_from_file(char *buf, int buflen, int syslog_proto, int thread_
                          parsed_elements.msgid[0] ? parsed_elements.msgid : "-",
                          parsed_elements.sdata[0] ? parsed_elements.sdata : "-",
                          parsed_elements.message);
-      snprintf(tmp, sizeof(tmp), "%09d ", linelen);
-      memcpy(buf, tmp, 10);
-      linelen += 10;
+      if (framing)
+        {
+          snprintf(tmp, sizeof(tmp), "%09d ", linelen);
+          memcpy(buf, tmp, 10);
+        }
+      linelen += frame_len;
     }
   else
     {

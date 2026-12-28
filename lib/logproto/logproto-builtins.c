@@ -26,6 +26,10 @@
 #include "logproto-framed-client.h"
 #include "logproto-framed-server.h"
 #include "logproto-auto-server.h"
+#include "logproto-relay-client.h"
+#include "logproto-relay-dgram-server.h"
+#include "logproto-relay-server.h"
+#include "relay-header.h"
 #include "plugin.h"
 #include "plugin-types.h"
 
@@ -41,6 +45,10 @@ DEFINE_LOG_PROTO_SERVER(log_proto_nul_terminated);
 DEFINE_LOG_PROTO_CLIENT(log_proto_framed);
 DEFINE_LOG_PROTO_SERVER_WITH_KB(log_proto_framed);
 DEFINE_LOG_PROTO_SERVER_WITH_KB(log_proto_auto);
+DEFINE_LOG_PROTO_CLIENT(log_proto_relay);
+DEFINE_LOG_PROTO_SERVER_WITH_KB(log_proto_relay);
+DEFINE_LOG_PROTO_CLIENT(log_proto_relay_dgram, .max_header_len = RELAY_HEADER_MAX_LEN);
+DEFINE_LOG_PROTO_SERVER_WITH_KB(log_proto_relay_dgram, .stateful = TRUE);
 
 static Plugin framed_server_plugins[] =
 {
@@ -54,6 +62,10 @@ static Plugin framed_server_plugins[] =
   LOG_PROTO_CLIENT_PLUGIN(log_proto_framed, "framed"),
   LOG_PROTO_SERVER_PLUGIN(log_proto_framed, "framed"),
   LOG_PROTO_SERVER_PLUGIN(log_proto_auto, "auto"),
+  LOG_PROTO_CLIENT_PLUGIN(log_proto_relay, "relay"),
+  LOG_PROTO_SERVER_PLUGIN(log_proto_relay, "relay"),
+  LOG_PROTO_CLIENT_PLUGIN(log_proto_relay_dgram, "relay-udp"),
+  LOG_PROTO_SERVER_PLUGIN(log_proto_relay_dgram, "relay-udp"),
 };
 
 void

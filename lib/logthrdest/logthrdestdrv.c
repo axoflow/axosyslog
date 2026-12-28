@@ -746,7 +746,7 @@ _perform_work(gpointer data)
   else if (timeout_msec != 0)
     {
       /* We probably have some items in the queue, but timeout_msec is set,
-       * indicating a throttle being active.
+       * indicating a throttle or a delay being active.
        * _message_became_available_callback() is not set up in this case.
        * we need to wake up after timeout_msec time.
        *
@@ -754,7 +754,7 @@ _perform_work(gpointer data)
        * items in the queue were already accepted by throttling, so they can
        * be flushed.
        */
-      msg_trace("Delaying output due to throttling",
+      msg_trace("Delaying output due to throttle() or delay()",
                 evt_tag_int("timeout_msec", timeout_msec),
                 evt_tag_str("driver", self->owner->super.super.id),
                 evt_tag_int("worker_index", self->worker_index));

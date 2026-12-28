@@ -26,6 +26,7 @@
 #include "loggen_helper.h"
 #include "file_reader.h"
 #include "logline_generator.h"
+#include "relay_header_generator.h"
 #include "reloc.h"
 
 #include <stdio.h>
@@ -75,6 +76,7 @@ static int syslog_proto = 0;
 static int quiet = 0;
 static int debug = 0;
 static int read_from_file = 0;
+static int relay = 0;
 
 static gboolean
 _process_proxied_arg(const gchar *option_name,
@@ -102,10 +104,11 @@ static GOptionEntry loggen_options[] =
   { "syslog-proto", 'P', 0, G_OPTION_ARG_NONE, &syslog_proto, "Use the new syslog-protocol message format (see also framing)", NULL },
   { "no-framing", 'F', G_OPTION_ARG_NONE, G_OPTION_ARG_NONE, &noframing, "Don't use syslog-protocol style framing, even if syslog-proto is set", NULL },
   { "proxied", 'H', G_OPTION_FLAG_OPTIONAL_ARG, G_OPTION_ARG_CALLBACK, _process_proxied_arg, "Generate PROXY protocol header", "<protocol version 1 or 2>" },
-  { "proxy-src-ip", 0, 0, G_OPTION_ARG_STRING, &global_plugin_option.proxy_src_ip, "Source IP for the PROXY protocol header", "<ip address>" },
-  { "proxy-dst-ip", 0, 0, G_OPTION_ARG_STRING, &global_plugin_option.proxy_dst_ip, "Destination IP for the PROXY protocol header", "<ip address>" },
-  { "proxy-src-port", 0, 0, G_OPTION_ARG_STRING, &global_plugin_option.proxy_src_port, "Source port for the PROXY protocol header", "<port>" },
-  { "proxy-dst-port", 0, 0, G_OPTION_ARG_STRING, &global_plugin_option.proxy_dst_port, "Destination port for the PROXY protocol header", "<port>" },
+  { "relay", 0, 0, G_OPTION_ARG_NONE, &relay, "Send each message with the header of transport(relay), instead of syslog-protocol style framing", NULL },
+  { "proxy-src-ip", 0, 0, G_OPTION_ARG_STRING, &global_plugin_option.proxy_src_ip, "Source IP for the PROXY protocol or relay header", "<ip address>" },
+  { "proxy-dst-ip", 0, 0, G_OPTION_ARG_STRING, &global_plugin_option.proxy_dst_ip, "Destination IP for the PROXY protocol or relay header", "<ip address>" },
+  { "proxy-src-port", 0, 0, G_OPTION_ARG_STRING, &global_plugin_option.proxy_src_port, "Source port for the PROXY protocol or relay header", "<port>" },
+  { "proxy-dst-port", 0, 0, G_OPTION_ARG_STRING, &global_plugin_option.proxy_dst_port, "Destination port for the PROXY protocol or relay header", "<port>" },
   { "sdata", 'p', 0, G_OPTION_ARG_STRING, &sdata_value, "Send the given sdata (e.g. \"[test name=\\\"value\\\"]\") in case of syslog-proto", NULL },
   { "rate-burst-start", 0, 0, G_OPTION_ARG_NONE, &global_plugin_option.rate_burst_start, "Do not start slow (for rate limit testing)", NULL },
   { "client-port", 0, 0, G_OPTION_ARG_INT, &global_plugin_option.client_port, "Use this outbounds port to connect to the server", NULL },
@@ -139,17 +142,24 @@ generate_message(char *buffer, int buffer_size, ThreadData *thread_context, gsiz
       return str_len;
     }
 
+  int header_len = relay ? get_relay_header_len(thread_context->index) : 0;
+  char *line = buffer + header_len;
+  int line_size = buffer_size - header_len;
+
   if (read_from_file)
-    str_len = read_next_message_from_file(buffer, buffer_size, syslog_proto, thread_context->index);
+    str_len = read_next_message_from_file(line, line_size, syslog_proto, !relay, thread_context->index);
   else
     str_len = generate_log_line(thread_context,
-                                buffer, buffer_size,
+                                line, line_size,
                                 syslog_proto, thread_context->index, global_plugin_option.rate, seq);
 
   if (str_len < 0)
     return -1;
 
-  return str_len;
+  if (relay)
+    generate_relay_header(buffer, thread_context->index, str_len);
+
+  return header_len + str_len;
 }
 
 static
@@ -309,7 +319,9 @@ init_logline_generator(GPtrArray *plugin_array)
     }
 
   int framing;
-  if (syslog_proto && !noframing)
+  if (relay)
+    framing = 0;
+  else if (syslog_proto && !noframing)
     framing = 1;
   else if (!syslog_proto && require_framing && !noframing)
     framing = 1;
@@ -540,6 +552,21 @@ show_options_summary(void)
   g_string_free(summary, TRUE);
 }
 
+static gboolean
+init_relay(void)
+{
+  if (global_plugin_option.proxied)
+    {
+      ERROR("--relay and --proxied can't be used together\n");
+      return FALSE;
+    }
+
+  return init_relay_headers(MAX(global_plugin_option.active_connections, 1),
+                            syslog_proto ? "rfc5424+tcp" : "bsdsyslog+tcp",
+                            global_plugin_option.proxy_src_ip, global_plugin_option.proxy_src_port,
+                            global_plugin_option.proxy_dst_ip, global_plugin_option.proxy_dst_port);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -596,11 +623,20 @@ main(int argc, char *argv[])
 
   DEBUG("target=%s port=%s\n", global_plugin_option.target, global_plugin_option.port);
 
-  if (global_plugin_option.message_length > MAX_MESSAGE_LENGTH)
+  int max_message_length = MAX_MESSAGE_LENGTH;
+  if (relay)
+    {
+      if (!init_relay())
+        return 1;
+      /* the header is as long on every connection */
+      max_message_length -= get_relay_header_len(0);
+    }
+
+  if (global_plugin_option.message_length > max_message_length)
     {
       ERROR("warning: defined message length (%d) is too big. truncated to (%d)\n", global_plugin_option.message_length,
-            MAX_MESSAGE_LENGTH);
-      global_plugin_option.message_length = MAX_MESSAGE_LENGTH;
+            max_message_length);
+      global_plugin_option.message_length = max_message_length;
     }
 
   read_from_file = init_file_reader(global_plugin_option.active_connections);
@@ -620,6 +656,7 @@ main(int argc, char *argv[])
     }
 
   close_file_reader(global_plugin_option.active_connections);
+  free_relay_headers();
 
   g_free(global_plugin_option.target);
   g_free(global_plugin_option.port);
