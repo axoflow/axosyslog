@@ -279,7 +279,7 @@ _variable_compile(FilterXExpr *s, FilterXJIT *jit)
   FilterXIRSequence fill = filterx_jit_ir_create_sequence(jit, "var_fill", block);
   FilterXIRSequence merge = filterx_jit_ir_create_sequence(jit, "var_loaded", block);
 
-  /* NULL is a loaded-but-unset value; only the sentinel means "not loaded yet" */
+  /* a failed read leaves the slot unloaded, the next read must push its own error */
   FilterXIRValue is_unloaded = filterx_jit_ir_is_variable_uninitialized(jit, cached);
   LLVMBuildCondBr(ir, is_unloaded, fill, merge);
 
