@@ -668,6 +668,41 @@ StaticParameterizedTest(ReloadParams *params, reload_params, diskq,
   g_free(persist_filename);
 }
 
+/* these have to follow the naming scheme of the queue files */
+#define UNUSABLE_FILE "syslog-ng-97001.rqf"
+#define STARTED_FILE "syslog-ng-97002.rqf"
+#define UNNEEDED_FILE "syslog-ng-97003.rqf"
+
+Test(diskq, only_one_new_file_is_started_if_the_old_one_cannot_be_opened)
+{
+  const gchar *persist_filename = "unusable_file_test.persist";
+  unlink(persist_filename);
+  configuration->state = persist_state_new(persist_filename);
+  cr_assert(persist_state_start(configuration->state));
+  diskq_global_metrics_init();
+
+  cr_assert(g_file_set_contents(UNUSABLE_FILE, "this is not a queue file", -1, NULL));
+  persist_state_alloc_string(configuration->state, QUEUE_PERSIST_NAME, UNUSABLE_FILE, -1);
+  _add_next_filename(STARTED_FILE);
+  _add_next_filename(UNNEEDED_FILE);
+  start_grabbing_messages();
+
+  LogDestDriver *driver = _create_driver_of_new_config(TRUE, -1);
+  LogQueue *queue = _acquire_queue(driver);
+  cr_assert_str_eq(log_queue_disk_get_filename(queue), STARTED_FILE);
+  cr_assert(eq(uint, g_queue_get_length(&next_filenames), 1), "A file was created, but it is not used");
+  assert_grabbed_log_contains("a new one started; old_filename='" UNUSABLE_FILE "', new_filename='" STARTED_FILE "'");
+
+  stop_grabbing_messages();
+  cr_assert(log_pipe_deinit(&driver->super.super));
+  cr_assert(log_pipe_unref(&driver->super.super));
+  persist_state_cancel(configuration->state);
+  unlink(persist_filename);
+  unlink(UNUSABLE_FILE);
+  unlink(STARTED_FILE);
+  unlink(UNNEEDED_FILE);
+}
+
 static void
 setup(void)
 {

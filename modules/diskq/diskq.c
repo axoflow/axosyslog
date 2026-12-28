@@ -95,25 +95,6 @@ _create_and_start_disk_queue_with_filename_from_persist(DiskQDestPlugin *self, c
     return queue;
 
   log_queue_unref(queue);
-
-  gchar *new_qfile_name = qdisk_get_next_filename(self->options.dir, self->options.reliable);
-  if (!new_qfile_name)
-    return NULL;
-
-  queue = _create_disk_queue(self, persist_qfile_name, persist_name, stats_level, driver_sck_builder, queue_sck_builder);
-  if (log_queue_disk_start(queue))
-    {
-      msg_error("Error opening disk-queue file, a new one started",
-                evt_tag_str("old_filename", persist_qfile_name),
-                evt_tag_str("new_filename", log_queue_disk_get_filename(queue)));
-      g_free(new_qfile_name);
-      return queue;
-    }
-
-  msg_error("Error initializing log queue");
-
-  log_queue_unref(queue);
-  g_free(new_qfile_name);
   return NULL;
 }
 
@@ -172,6 +153,10 @@ _acquire_queue(LogDestDriver *dd, const gchar *persist_name, gint stats_level,
       new_qfile_name = qdisk_get_next_filename(self->options.dir, self->options.reliable);
       queue = _create_and_start_disk_queue_with_new_filename(self, new_qfile_name, persist_name, stats_level,
                                                              driver_sck_builder, queue_sck_builder);
+      if (queue && persist_qfile_name)
+        msg_error("Error opening disk-queue file, a new one started",
+                  evt_tag_str("old_filename", persist_qfile_name),
+                  evt_tag_str("new_filename", log_queue_disk_get_filename(queue)));
     }
 
   if (queue)
