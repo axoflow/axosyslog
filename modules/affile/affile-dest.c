@@ -570,6 +570,7 @@ affile_dd_init(LogPipe *s)
           if (!log_pipe_init(&self->single_writer->super))
             {
               log_pipe_unref(&self->single_writer->super);
+              self->single_writer = NULL;
               return FALSE;
             }
         }
