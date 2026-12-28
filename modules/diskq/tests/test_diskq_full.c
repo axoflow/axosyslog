@@ -24,6 +24,7 @@
 #include <criterion/criterion.h>
 #include <criterion/new/assert.h>
 #include "libtest/queue_utils_lib.h"
+#include "libtest/grab-logging.h"
 #include "test_diskq_tools.h"
 
 #include "messages.h"
@@ -33,8 +34,11 @@
 #include "apphook.h"
 #include "plugin.h"
 
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define DISKQ_FILENAME_NOT_RELIABLE "test_become_full_not_reliable.qf"
@@ -94,7 +98,55 @@ test_diskq_become_full(gboolean reliable, const gchar *filename)
 
 Test(diskq_full, diskq_become_full_reliable)
 {
+  start_grabbing_messages();
   test_diskq_become_full(TRUE, DISKQ_FILENAME_RELIABLE);
+  assert_grabbed_log_contains("Destination reliable queue full, dropping message");
+  stop_grabbing_messages();
+}
+
+Test(diskq_full, write_error_is_not_reported_as_a_full_queue)
+{
+  const gchar *filename = "test_write_error.rqf";
+  unlink(filename);
+
+  DiskQueueOptions options = {0};
+  _construct_options(&options, 1024 * 1024, 0, TRUE);
+  StatsClusterKeyBuilder *driver_sck_builder = stats_cluster_key_builder_new();
+  StatsClusterKeyBuilder *queue_sck_builder = stats_cluster_key_builder_new();
+  LogQueue *q = log_queue_disk_reliable_new(&options, filename, "test_write_error", STATS_LEVEL0, driver_sck_builder,
+                                            queue_sck_builder);
+  stats_cluster_key_builder_free(driver_sck_builder);
+  stats_cluster_key_builder_free(queue_sck_builder);
+
+  cr_assert(log_queue_disk_start(q));
+  feed_messages_without_flow_control(q, 1);
+
+  /* the file cannot grow any further */
+  struct stat st;
+  struct rlimit orig_limit;
+  cr_assert(eq(int, stat(filename, &st), 0));
+  cr_assert(eq(int, getrlimit(RLIMIT_FSIZE, &orig_limit), 0));
+  struct rlimit limit = { .rlim_cur = st.st_size, .rlim_max = orig_limit.rlim_max };
+  signal(SIGXFSZ, SIG_IGN);
+  cr_assert(eq(int, setrlimit(RLIMIT_FSIZE, &limit), 0));
+
+  start_grabbing_messages();
+  feed_messages_without_flow_control(q, 1);
+  cr_assert(eq(int, setrlimit(RLIMIT_FSIZE, &orig_limit), 0));
+
+  assert_grabbed_log_contains("Error writing disk-queue file");
+  assert_grabbed_log_contains("Error storing message in reliable disk-buffer, dropping message");
+  cr_assert(not(find_grabbed_message("Destination reliable queue full")));
+  stop_grabbing_messages();
+
+  cr_assert(eq(i64, log_queue_get_length(q), 1));
+  cr_assert(eq(i64, atomic_gssize_racy_get(&q->metrics.shared.dropped_messages->value), 1));
+
+  gboolean persistent;
+  log_queue_disk_stop(q, &persistent);
+  log_queue_unref(q);
+  disk_queue_options_destroy(&options);
+  unlink(filename);
 }
 
 Test(diskq_full, diskq_become_full_non_reliable)
