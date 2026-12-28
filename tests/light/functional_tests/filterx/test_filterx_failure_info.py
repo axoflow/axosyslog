@@ -153,6 +153,7 @@ def test_first_failure_is_kept(syslog_ng, config, failing_statement):
     assert all(errors)
 
 
+@pytest.mark.parametrize("force_interpreter", [False, True], ids=["jit_if_available", "interpreter"])
 @pytest.mark.parametrize(
     "suppressed_error", [
         "nonexisting.foo =?? null;",
@@ -184,7 +185,10 @@ def test_first_failure_is_kept(syslog_ng, config, failing_statement):
         "update_metric_empty_key",
     ],
 )
-def test_suppressed_errors_are_not_in_failure_info(syslog_ng, config, suppressed_error):
+def test_suppressed_errors_are_not_in_failure_info(syslog_ng, config, suppressed_error, force_interpreter):
+    if force_interpreter:
+        config.filterx_jit_enabled = False
+
     errors = _get_errors_of_failing_block(syslog_ng, config, suppressed_error + " false;")
     assert errors == ["bailing out due to a falsy expr: false"]
 
