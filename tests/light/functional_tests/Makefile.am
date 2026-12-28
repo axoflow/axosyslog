@@ -39,6 +39,7 @@ EXTRA_DIST += \
 	tests/light/functional_tests/destination_drivers/opentelemetry_destination/test_opentelemetry_destination_prefix.py \
 	tests/light/functional_tests/destination_drivers/http/test_http_destination.py \
 	tests/light/functional_tests/destination_drivers/mqtt_destination/test_mqtt_destination.py \
+	tests/light/functional_tests/destination_drivers/program_destination/test_program_destination_restart_after_crash.py \
 	tests/light/functional_tests/destination_drivers/python_destination/test_python_destination.py \
 	tests/light/functional_tests/destination_drivers/s3_destination/test_s3_destination.py \
 	tests/light/functional_tests/destination_drivers/snmp_destination/general/test_snmp_destination_acceptance.py \
