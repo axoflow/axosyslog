@@ -104,6 +104,7 @@ GenericNumber filterx_function_args_get_named_literal_generic_number(FilterXFunc
 gboolean filterx_function_args_check(FilterXFunctionArgs *self, GError **error);
 void filterx_function_args_free(FilterXFunctionArgs *self);
 
+gboolean filterx_function_exists(GlobalConfig *cfg, const gchar *function_name);
 FilterXExpr *filterx_function_lookup(GlobalConfig *cfg, const gchar *function_name, GList *args, GError **error);
 
 #define _FILTERX_FUNCTION_PLUGIN(func_name, func_type) \

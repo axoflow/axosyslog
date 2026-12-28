@@ -128,6 +128,29 @@ _load_correlation_state(GroupingParser *self, GlobalConfig *cfg)
                                   (GDestroyNotify)log_pipe_unref);
 }
 
+/* the name the state of @self is handed over under on reload: the
+ * instances of an object referenced more than once are told apart by where
+ * they are, see log_pipe_get_clone_path() */
+const gchar *
+grouping_parser_format_persist_name(GroupingParser *self, const gchar *kind)
+{
+  static gchar persist_name[1024];
+  LogPipe *s = &self->super.super.super;
+  gint len;
+
+  if (s->persist_name)
+    len = g_snprintf(persist_name, sizeof(persist_name), "%s.%s", kind, s->persist_name);
+  else
+    len = g_snprintf(persist_name, sizeof(persist_name), "%s(%s,scope=%d)", kind,
+                     self->key_template->template_str, self->scope);
+
+  const gchar *clone_path = log_pipe_get_clone_path(s);
+  if (clone_path && len < sizeof(persist_name))
+    g_snprintf(persist_name + len, sizeof(persist_name) - len, "(path=%s)", clone_path);
+
+  return persist_name;
+}
+
 static void
 _store_data_in_persist(GroupingParser *self, GlobalConfig *cfg)
 {
@@ -320,6 +343,11 @@ grouping_parser_deinit_method(LogPipe *s)
       iv_timer_unregister(&self->tick);
     }
 
+  /* the reference the timer wheel holds to us (see
+   * _load_correlation_state()) is only needed while the wheel is driven by
+   * us, and it would keep both us and the state alive: the instance taking
+   * the state over (or us again, if a reload fails) sets its own on init */
+  timer_wheel_set_associated_data(self->correlation->timer_wheel, NULL, NULL);
   _store_data_in_persist(self, cfg);
   return stateful_parser_deinit_method(s);
 }

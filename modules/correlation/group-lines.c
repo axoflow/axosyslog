@@ -28,7 +28,6 @@
 #include "str-utils.h"
 #include "messages.h"
 #include "grouping-parser.h"
-#include "id-counter.h"
 
 #include <iv.h>
 
@@ -88,8 +87,6 @@ group_lines_context_new(const CorrelationKey *key, MultiLineLogic *multi_line)
 typedef struct _GroupLines
 {
   GroupingParser super;
-  guint clone_id;
-  IdCounter *id_counter;
   gchar *separator;
   gsize separator_len;
   MultiLineOptions multi_line_options;
@@ -232,26 +229,15 @@ _aggregate_context(GroupingParser *s, CorrelationContext *c)
 static const gchar *
 _format_persist_name(const LogPipe *s)
 {
-  static gchar persist_name[512];
   GroupLines *self = (GroupLines *)s;
 
-  if (s->persist_name)
-    g_snprintf(persist_name, sizeof(persist_name), "group-lines.%s(clone=%d)", s->persist_name, self->clone_id);
-  else
-    g_snprintf(persist_name, sizeof(persist_name), "group-lines(%s,scope=%d,clone=%d)",
-               self->super.key_template->template_str,
-               self->super.scope, self->clone_id);
-
-  return persist_name;
+  return grouping_parser_format_persist_name(&self->super, "group-lines");
 }
 
 static gboolean
 _init(LogPipe *s)
 {
   GroupLines *self = (GroupLines *) s;
-
-  id_counter_unref(self->id_counter);
-  self->id_counter = NULL;
 
   if (self->super.timeout < 1)
     {
@@ -283,10 +269,6 @@ _clone(LogPipe *s)
 
   multi_line_options_copy(&cloned->multi_line_options, &self->multi_line_options);
 
-  id_counter_unref(cloned->id_counter);
-  cloned->id_counter = id_counter_ref(self->id_counter);
-  cloned->clone_id = id_counter_get_next_id(cloned->id_counter);
-
   return &cloned->super.super.super.super;
 }
 
@@ -294,8 +276,6 @@ static void
 _free(LogPipe *s)
 {
   GroupLines *self = (GroupLines *) s;
-
-  id_counter_unref(self->id_counter);
 
   multi_line_options_destroy(&self->multi_line_options);
   g_free(self->separator);
@@ -306,8 +286,6 @@ LogParser *
 group_lines_new(GlobalConfig *cfg)
 {
   GroupLines *self = g_new0(GroupLines, 1);
-  self->id_counter = id_counter_new();
-  self->clone_id = id_counter_get_next_id(self->id_counter);
 
   grouping_parser_init_instance(&self->super, cfg);
   self->super.super.super.super.init = _init;

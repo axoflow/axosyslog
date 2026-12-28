@@ -23,6 +23,7 @@
 #include "filterx/filterx-error.h"
 #include "filterx/filterx-expr.h"
 #include "filterx/filterx-config.h"
+#include "filterx/expr-compound.h"
 #include "filterx/filterx-stashed-object.h"
 #include "filterx/filterx-ref.h"
 #include "logpipe.h"
@@ -32,9 +33,10 @@
 
 #define FILTERX_EVAL_SNAPSHOT_INITIAL_AREA_SIZE 512
 
+TLS_BLOCK_DEFINE(filterx_eval);
+
 TLS_BLOCK_START
 {
-  FilterXEvalContext *eval_context;
   FilterXAllocator eval_allocator;
   /* the weak refs and the kept environments of the root evaluations of
    * the thread: emptied, not freed, when one ends, see
@@ -44,7 +46,7 @@ TLS_BLOCK_START
 }
 TLS_BLOCK_END;
 
-#define eval_context   __tls_deref(eval_context)
+#define eval_context   __tls_deref_named(filterx_eval, context)
 #define eval_allocator __tls_deref(eval_allocator)
 #define eval_weak_refs __tls_deref(eval_weak_refs)
 #define eval_kept_envs __tls_deref(eval_kept_envs)
@@ -56,7 +58,7 @@ TLS_BLOCK_END;
 #define FAILURE_INFO_PREALLOC_SIZE 16
 
 FilterXEvalContext *
-filterx_eval_get_context(void)
+filterx_eval_get_context_func(void)
 {
   return eval_context;
 }
@@ -70,7 +72,7 @@ filterx_eval_get_scope(void)
 }
 
 void
-filterx_eval_set_context(FilterXEvalContext *context)
+filterx_eval_set_context_func(FilterXEvalContext *context)
 {
   eval_context = context;
 }
@@ -86,9 +88,9 @@ _push_new_error(FilterXEvalContext *context)
       return NULL;
     }
 
-  context->error_count++;
-
-  return &context->errors[context->error_count - 1];
+  FilterXError *error = &context->errors[context->error_count++];
+  memset(error, 0, sizeof(*error));
+  return error;
 }
 
 static void
@@ -103,6 +105,23 @@ _update_error_location_from_expr(FilterXError *error, FilterXExpr *expr)
   if ((!error->expr || !error->expr->lloc || expr->statement) && expr->lloc)
     filterx_error_set_expr(error, expr);
 
+}
+
+const gchar *
+filterx_eval_get_place(FilterXEvalContext *context)
+{
+  const gchar *expr_path = context->pipe && context->pipe->expr_path ? context->pipe->expr_path : "";
+
+  if (!context->call)
+    return expr_path;
+
+  /* the innermost call first, a body name is an identifier: this is
+   * unambiguous whatever the names in the expression path contain */
+  GString *place = scratch_buffers_alloc();
+  for (FilterXEvalCall *call = context->call; call; call = call->outer)
+    g_string_append_printf(place, "%s()#%u<", call->body_name, call->index);
+  g_string_append(place, expr_path);
+  return place->str;
 }
 
 void
@@ -168,7 +187,7 @@ filterx_eval_push_error_info_printf(const gchar *message, const gchar *fmt, ...)
 }
 
 static void
-_clear_errors(FilterXEvalContext *context)
+_clear_pushed_errors(FilterXEvalContext *context)
 {
   for (gint i = 0; i < context->error_count; i++)
     {
@@ -176,6 +195,21 @@ _clear_errors(FilterXEvalContext *context)
     }
 
   context->error_count = 0;
+}
+
+static inline void
+_clear_errors(FilterXEvalContext *context)
+{
+  if (G_LIKELY(context->error_count == 0))
+    return;
+
+  _clear_pushed_errors(context);
+}
+
+static inline void
+_zero_context(FilterXEvalContext *context)
+{
+  memset(context, 0, G_STRUCT_OFFSET(FilterXEvalContext, errors));
 }
 
 void
@@ -324,16 +358,12 @@ _clear_failure_info(GArray *failure_info)
   g_array_set_size(failure_info, 0);
 }
 
-FilterXEvalResult
-filterx_eval_exec(FilterXEvalContext *context, FilterXExpr *expr, FilterXJITExecFunc jit_exec)
+/* turn the value of a block (@expr) into the result of an evaluation,
+ * consumes @res */
+static FilterXEvalResult
+_finish_eval(FilterXEvalContext *context, FilterXExpr *expr, FilterXObject *res)
 {
   FilterXEvalResult result = FXE_FAILURE;
-
-  FilterXObject *res = NULL;
-  if (jit_exec)
-    res = jit_exec(context);
-  else
-    res = filterx_expr_eval(expr);
 
   if (!res)
     {
@@ -370,6 +400,243 @@ exit:
   filterx_object_unref(res);
   filterx_scope_set_dirty(context->scope);
   return result;
+}
+
+FilterXEvalResult
+filterx_eval_exec(FilterXEvalContext *context, FilterXExpr *expr, FilterXJITExecFunc jit_exec)
+{
+  FilterXObject *res = NULL;
+  if (jit_exec)
+    res = jit_exec(context);
+  else
+    res = filterx_expr_eval(expr);
+
+  return _finish_eval(context, expr, res);
+}
+
+gboolean
+filterx_eval_init_child_with_continuation(FilterXExpr *parent, FilterXExpr *child, GlobalConfig *cfg,
+                                          FilterXEvalContinuation *continuation, gsize statement_index,
+                                          FilterXEvalContinueFunc continue_after)
+{
+  FilterXEvalContext *compile_context = filterx_eval_get_context();
+
+  /* no context, no continuation to track (e.g. a bare init in a test) */
+  if (!compile_context)
+    return filterx_expr_init(child, cfg);
+
+  const FilterXEvalContinuation *outer_continuation = compile_context->continuation;
+  FilterXExpr *outer_suspendable_expr = compile_context->suspendable_expr;
+  FilterXExpr *outer_tail_expr = compile_context->tail_expr;
+
+  /* the outer continuation goes on after its statement with the value of
+   * @parent: that is only right if it is the value of the statement, e.g.
+   * not for a ternary on the right hand side of an assignment, which would
+   * be skipped */
+  gboolean resumable = !outer_continuation || compile_context->tail_expr == parent;
+
+  *continuation = (FilterXEvalContinuation)
+  {
+    .statement_expr = child,
+    .parent = parent,
+    .statement_index = statement_index,
+    .continue_after = continue_after,
+    .outer = outer_continuation,
+  };
+  compile_context->continuation = continuation;
+  compile_context->suspendable_expr = resumable ? child : NULL;
+  compile_context->tail_expr = resumable ? child : NULL;
+
+  gboolean ok = filterx_expr_init(child, cfg);
+
+  compile_context->continuation = outer_continuation;
+  compile_context->suspendable_expr = outer_suspendable_expr;
+  compile_context->tail_expr = outer_tail_expr;
+  return ok;
+}
+
+gboolean
+filterx_eval_init_first_child(FilterXExpr *parent, FilterXExpr *child, GlobalConfig *cfg)
+{
+  FilterXEvalContext *compile_context = filterx_eval_get_context();
+
+  if (!compile_context || compile_context->suspendable_expr != parent)
+    return filterx_expr_init(child, cfg);
+
+  compile_context->suspendable_expr = child;
+  gboolean ok = filterx_expr_init(child, cfg);
+  compile_context->suspendable_expr = parent;
+  return ok;
+}
+
+gboolean
+filterx_eval_init_tail_child(FilterXExpr *parent, FilterXExpr *child, GlobalConfig *cfg)
+{
+  FilterXEvalContext *compile_context = filterx_eval_get_context();
+
+  if (!compile_context || compile_context->tail_expr != parent)
+    return filterx_expr_init(child, cfg);
+
+  compile_context->tail_expr = child;
+  gboolean ok = filterx_expr_init(child, cfg);
+  compile_context->tail_expr = parent;
+  return ok;
+}
+
+gboolean
+filterx_eval_register_suspending_expr(FilterXExpr *self, FilterXExpr *cause)
+{
+  FilterXEvalContext *compile_context = filterx_eval_get_context();
+
+  /* no continuation to resume at, @self can't suspend (e.g. a bare init in
+   * a test), but the body it calls has its own */
+  if (!compile_context || (!compile_context->continuation && self == cause))
+    return TRUE;
+
+  if (compile_context->suspendable_expr == self)
+    {
+      compile_context->suspending_expr = cause;
+      return TRUE;
+    }
+
+  const gchar *rule = "it is only allowed as a statement, as the right hand side of an = assignment "
+                      "or as the condition of an if";
+  if (self == cause)
+    filterx_eval_push_error_info_printf("Expression that may suspend the evaluation is not allowed here", "%s", rule);
+  else
+    filterx_eval_push_error_info_printf("Call to a FilterX body that may suspend the evaluation is not allowed here",
+                                        "%s, because of %s in the body at %s", rule, filterx_expr_get_text(cause),
+                                        filterx_expr_format_location(cause)->str);
+  return FALSE;
+}
+
+/* continue each parent enclosing @frame after the child the inner one is
+ * nested in, with @res, what @frame->parent evaluated to */
+static FilterXObject *
+_continue_enclosing_frames(FilterXEvalContext *context, const FilterXEvalContinuation *frame, FilterXObject *res)
+{
+  for (; frame->outer; frame = frame->outer)
+    {
+      /* the body of a switch is done: a break ends there, see expr-switch.c */
+      if (context->eval_control_modifier == FXC_BREAK && filterx_expr_is_compound(frame->parent) &&
+          filterx_compound_expr_is_break_target(frame->parent))
+        context->eval_control_modifier = FXC_UNSET;
+
+      /* called on an error too: a parent may have to clean up */
+      res = frame->outer->continue_after(frame->outer, res);
+    }
+  return res;
+}
+
+/* re-enter the innermost parent, then continue each enclosing one after
+ * the child the inner one is nested in */
+static FilterXObject *
+_resume_frames(FilterXEvalContext *context, const FilterXEvalContinuation *frame)
+{
+  if (!frame->parent)
+    return filterx_expr_eval(frame->statement_expr);
+
+  FilterXObject *res;
+  if (filterx_expr_is_compound(frame->parent))
+    res = filterx_compound_expr_eval_ext(frame->parent, frame->statement_index);
+  else
+    res = frame->continue_after(frame, filterx_expr_eval(frame->statement_expr));
+
+  return _continue_enclosing_frames(context, frame, res);
+}
+
+/* the caller of a call that returned @result (consumed): the statement it
+ * is in is evaluated again, with @result as the resume value the call takes
+ * (see _eval_call() in filterx-named-body.c), the way an expression that
+ * suspended the evaluation takes its own.  A failed call fails the
+ * statement, and with it the parents it is in */
+static FilterXObject *
+_resume_after_call(FilterXEvalContext *context, const FilterXEvalContinuation *frame, FilterXObject *result)
+{
+  if (result)
+    {
+      context->resume_value = result;
+      FilterXObject *res = _resume_frames(context, frame);
+      filterx_object_unref(context->resume_value);
+      context->resume_value = NULL;
+      return res;
+    }
+
+  FilterXObject *res = NULL;
+  if (frame->parent && !filterx_expr_is_compound(frame->parent))
+    res = frame->continue_after(frame, NULL);
+  return _continue_enclosing_frames(context, frame, res);
+}
+
+static void
+_free_saved_call(FilterXEvalCall *call)
+{
+  g_free(call->body_name);
+  g_free(call);
+}
+
+/* the body of the innermost call evaluated to @res: close the frame of the
+ * call and continue in the caller, call by call */
+static FilterXObject *
+_resume_calls(FilterXEvalContext *context, FilterXObject *res, const FilterXEvalContinuation **block_continuation)
+{
+  while (context->call)
+    {
+      FilterXEvalCall *call = context->call;
+      context->call = call->outer;
+
+      /* opened before the snapshot was taken, which has no errors: all of
+       * them were pushed in the frame */
+      FilterXAtomicFrame frame = { .error_count = 0 };
+      res = call->end(call->expr, context, &frame, res);
+
+      /* see filterx_eval_register_suspending_expr() */
+      g_assert(call->continuation);
+      *block_continuation = call->continuation;
+      res = _resume_after_call(context, call->continuation, res);
+
+      _free_saved_call(call);
+    }
+  return res;
+}
+
+/* the block a continuation belongs to, the equivalent of the block passed
+ * to filterx_eval_exec() */
+static FilterXExpr *
+_continuation_block(const FilterXEvalContinuation *frame)
+{
+  while (frame->outer)
+    frame = frame->outer;
+  return frame->parent ? frame->parent : frame->statement_expr;
+}
+
+/*
+ * Resume evaluation in @context (the active one) at @continuation, with
+ * @resume_value handed to whoever takes it (filterx_eval_take_resume_value()).
+ * The result is the same as that of a filterx_eval_exec() of the whole
+ * block would be.
+ */
+FilterXEvalResult
+filterx_eval_resume_continuation(FilterXEvalContext *context, const FilterXEvalContinuation *continuation,
+                                 FilterXObject *resume_value)
+{
+  g_assert(context == filterx_eval_get_context());
+
+  context->eval_control_modifier = FXC_UNSET;
+  context->resume_value = filterx_object_ref(resume_value);
+
+  FilterXObject *res = _resume_frames(context, continuation);
+
+  /* whoever the continuation resumed into was supposed to consume this via
+   * filterx_eval_take_resume_value(); if it's still here, nothing did */
+  filterx_object_unref(context->resume_value);
+  context->resume_value = NULL;
+
+  /* the block evaluated as a whole: that of the outermost caller */
+  const FilterXEvalContinuation *block_continuation = continuation;
+  res = _resume_calls(context, res, &block_continuation);
+
+  return _finish_eval(context, _continuation_block(block_continuation), res);
 }
 
 static GPtrArray *
@@ -415,7 +682,7 @@ filterx_eval_begin_context(FilterXEvalContext *context,
 {
   filterx_scope_set_message(scope, msg);
 
-  memset(context, 0, sizeof(*context));
+  _zero_context(context);
   context->msg = msg;
   context->scope = scope;
 
@@ -431,6 +698,7 @@ filterx_eval_begin_context(FilterXEvalContext *context,
            * they reach a fork point.
            */
           filterx_allocator_save_position(context->allocator, &context->allocator_position);
+          context->allocator_position_saved = TRUE;
         }
       context->failure_info = previous_context->failure_info;
       context->failure_info_collect_falsy = previous_context->failure_info_collect_falsy;
@@ -465,13 +733,28 @@ filterx_eval_end_context(FilterXEvalContext *context)
           g_array_free(context->failure_info, TRUE);
         }
     }
-  else if (filterx_scope_is_fork_point(context->previous_context->scope))
+  else if (context->allocator_position_saved)
     {
       /* we can only drop our weakrefs/allocator if we are not reusing variables
        * from previous scopes (this is only allowed until a fork point is reached).
+       *
+       * NOTE: the fork may end while we are running (see
+       * filterx_scope_unmark_fork_point()), our descendants may move
+       * variables out of the previous scopes from then on.  The position saved in
+       * filterx_eval_begin_context() is discarded then instead of being
+       * restored: our allocations are released by the outermost context,
+       * like those of a scope that did not start at a fork point.  It has
+       * to be dropped all the same, as the positions are restored in order.
        */
-      g_ptr_array_set_size(context->weak_refs, context->weak_refs_offset);
-      filterx_allocator_restore_position(context->allocator, &context->allocator_position);
+      if (filterx_scope_is_fork_point(context->previous_context->scope))
+        {
+          g_ptr_array_set_size(context->weak_refs, context->weak_refs_offset);
+          filterx_allocator_restore_position(context->allocator, &context->allocator_position);
+        }
+      else
+        {
+          filterx_allocator_discard_position(context->allocator, &context->allocator_position);
+        }
     }
 
   context->failure_info = NULL;
@@ -483,10 +766,41 @@ filterx_eval_end_context(FilterXEvalContext *context)
   filterx_eval_set_context(context->previous_context);
 }
 
+/*
+ * The first direct change of the message in an atomic frame: the message
+ * stays with the parent scope as it is and the change goes to a clone, the
+ * message of the frame scope, even if the message is writable, so the
+ * frame can be discarded.
+ *
+ * The clone takes over the ack the path owes for the message when it is
+ * acked (log_msg_clone_ack()), which happens on a discard too.  So the
+ * message gets an ack of its own here, released when the frame closes:
+ * by acking the clone on a discard, by acking the message on a commit.
+ *
+ * The reference of the path moves to the clone as well: the message is
+ * kept alive by the parent scope meanwhile, and a discard takes a
+ * reference of the path again.
+ */
+static void
+_atomic_frame_clone_message(FilterXEvalContext *context)
+{
+  g_assert(context->path_options);
+
+  LogMessage *msg = context->msg;
+  g_assert(msg == context->scope->msg);
+
+  log_msg_add_ack(msg, context->path_options);
+  context->msg = log_msg_clone_cow(msg, context->path_options);
+  log_msg_unref(msg);
+  filterx_scope_set_message(context->scope, context->msg);
+}
+
 LogMessage *
 filterx_eval_make_message_writable(FilterXEvalContext *context)
 {
-  if (log_msg_is_write_protected(context->msg))
+  if (G_UNLIKELY(filterx_scope_is_frame(context->scope) && !filterx_scope_has_message_of_its_own(context->scope)))
+    _atomic_frame_clone_message(context);
+  else if (log_msg_is_write_protected(context->msg))
     {
       g_assert(context->path_options);
       filterx_scope_set_message(context->scope, log_msg_make_writable(&context->msg, context->path_options));
@@ -494,10 +808,111 @@ filterx_eval_make_message_writable(FilterXEvalContext *context)
   return context->msg;
 }
 
+gsize
+filterx_eval_get_atomic_frame_size(FilterXEvalContext *context, FilterXScopeVariableLayout *layout)
+{
+  return filterx_scope_get_frame_alloc_size(context->scope, layout);
+}
+
+void
+filterx_eval_begin_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame, FilterXScopeVariableLayout *layout,
+                          FilterXScope *scope_storage, gsize scope_storage_size)
+{
+  filterx_scope_begin_frame(scope_storage, scope_storage_size, context->scope, layout);
+  frame->error_count = context->error_count;
+  context->scope = scope_storage;
+}
+
+/* closes the innermost frame, returns its scope */
+static FilterXScope *
+_end_atomic(FilterXEvalContext *context)
+{
+  FilterXScope *frame_scope = context->scope;
+
+  g_assert(filterx_scope_is_frame(frame_scope));
+  context->scope = frame_scope->parent_scope;
+  return frame_scope;
+}
+
+void
+filterx_eval_commit_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame)
+{
+  FilterXScope *frame_scope = _end_atomic(context);
+  FilterXScope *parent = context->scope;
+
+  if (!filterx_scope_has_message_of_its_own(frame_scope))
+    {
+      filterx_scope_commit_frame(frame_scope);
+      filterx_scope_free_closed_frame(frame_scope);
+      return;
+    }
+
+  g_assert(context->msg == frame_scope->msg);
+
+  /* the message the frame changed: if the parent is a frame that has not
+   * changed it, the parent restores it when it is discarded, and releases
+   * its ack when it is closed, so it stays as it is */
+  LogMessage *original = log_msg_ref(parent->msg);
+  gboolean parent_takes_over = filterx_scope_is_frame(parent) && !filterx_scope_has_message_of_its_own(parent);
+
+  filterx_scope_commit_frame(frame_scope);
+  filterx_scope_free_closed_frame(frame_scope);
+
+  if (parent_takes_over)
+    log_msg_unref(original);
+  else
+    log_msg_drop(original, context->path_options, AT_PROCESSED);
+}
+
+static void
+_discard_errors_since(FilterXEvalContext *context, gint error_count)
+{
+  if (context->error_count <= error_count)
+    return;
+
+  if (debug_flag)
+    {
+      gchar buf[FILTERX_EVAL_ERROR_IDX_FMT_SIZE];
+
+      for (gint err_idx = error_count; err_idx < context->error_count; err_idx++)
+        {
+          msg_debug("FILTERX ATOMIC ROLLBACK",
+                    filterx_eval_format_error_index_tag(err_idx, buf),
+                    filterx_eval_format_error_location_tag(err_idx),
+                    filterx_eval_format_error_tag(err_idx));
+        }
+    }
+
+  for (gint i = error_count; i < context->error_count; i++)
+    filterx_error_clear(&context->errors[i]);
+  context->error_count = error_count;
+}
+
+void
+filterx_eval_discard_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame, gboolean drop_errors)
+{
+  FilterXScope *frame_scope = _end_atomic(context);
+
+  if (filterx_scope_has_message_of_its_own(frame_scope))
+    {
+      g_assert(context->msg == frame_scope->msg);
+
+      /* acking the clone acks the message it was made of, see
+       * _atomic_frame_clone_message() */
+      log_msg_drop(context->msg, context->path_options, AT_PROCESSED);
+      context->msg = log_msg_ref(context->scope->msg);
+    }
+
+  filterx_scope_discard_frame(frame_scope);
+  filterx_scope_free_closed_frame(frame_scope);
+  if (drop_errors)
+    _discard_errors_since(context, frame->error_count);
+}
+
 void
 filterx_eval_begin_restricted_context(FilterXEvalContext *context, FilterXEnvironment *env)
 {
-  memset(context, 0, sizeof(*context));
+  _zero_context(context);
   context->weak_refs = env->weak_refs;
   context->eval_control_modifier = FXC_UNSET;
   context->previous_context = filterx_eval_get_context();
@@ -612,17 +1027,22 @@ filterx_eval_context_dup(FilterXEvalContext *context, FilterXEnvironment *config
   g_assert(config_env);
 
   /* A snapshot is a fork that runs later, so sync first, like
-   * filterx_eval_prepare_for_fork(). */
-  g_assert(context->path_options || !log_msg_is_write_protected(context->msg));
+   * filterx_eval_begin_fork().  Not in an atomic frame, though: that would
+   * commit the changes of the frame early, filterx_scope_dup() writes them
+   * to the messages of the snapshot instead. */
+  if (!filterx_scope_is_frame(context->scope))
+    {
+      g_assert(context->path_options || !log_msg_is_write_protected(context->msg));
 
-  /* The dirty flag gates filterx_scope_sync(), but an assignment does not set
-   * it: filterx_eval_exec() does, when a block returns.  A fork happens
-   * between blocks, so the flag is already set there, while a snapshot is
-   * taken in the middle of a block, whose changes are not flagged yet.
-   * Forcing it costs a walk at most: the sync only writes the variables
-   * that are assigned or hold a dirty value. */
-  filterx_scope_set_dirty(context->scope);
-  filterx_scope_sync(context->scope, &context->msg, context->path_options);
+      /* The dirty flag gates filterx_scope_sync(), but an assignment does not set
+       * it: filterx_eval_exec() does, when a block returns.  A fork happens
+       * between blocks, so the flag is already set there, while a snapshot is
+       * taken in the middle of a block, whose changes are not flagged yet.
+       * Forcing it costs a walk at most: the sync only writes the variables
+       * that are assigned or hold a dirty value. */
+      filterx_scope_set_dirty(context->scope);
+      filterx_scope_sync(context->scope, &context->msg, context->path_options);
+    }
   g_assert(context->scope->msg == context->msg);
 
   FilterXEvalContext *new_context = g_new0(FilterXEvalContext, 1);
@@ -642,6 +1062,19 @@ filterx_eval_context_dup(FilterXEvalContext *context, FilterXEnvironment *config
    * freeze objects, which a running evaluation does not do */
   new_context->eval_control_modifier = FXC_UNSET;
   new_context->allocations_shared = FALSE;
+  new_context->pipe = log_pipe_ref(context->pipe);
+
+  FilterXEvalCall **next_call = &new_context->call;
+  for (FilterXEvalCall *call = context->call; call; call = call->outer)
+    {
+      FilterXEvalCall *new_call = g_new(FilterXEvalCall, 1);
+
+      *new_call = *call;
+      new_call->body_name = g_strdup(call->body_name);
+      new_call->outer = NULL;
+      *next_call = new_call;
+      next_call = &new_call->outer;
+    }
 
   /* the clones made below store their weak refs in the current context,
    * which has to be the new one */
@@ -652,8 +1085,10 @@ filterx_eval_context_dup(FilterXEvalContext *context, FilterXEnvironment *config
 
   _keep_envs_alive(new_context, context);
   new_context->scope = filterx_scope_dup(context->scope, _snapshot_value);
-  /* borrowed, the scope holds the reference */
-  new_context->msg = new_context->scope->msg;
+  /* a reference of our own, like that of the path in a live evaluation:
+   * the close of a resumed atomic frame and filterx_eval_make_message_writable()
+   * move it to another message */
+  new_context->msg = log_msg_ref(new_context->scope->msg);
   new_context->current_frame_meta = _snapshot_value(context->current_frame_meta);
 
   filterx_eval_set_context(context);
@@ -667,7 +1102,16 @@ filterx_eval_context_free_dup(FilterXEvalContext *context)
   if (!context)
     return;
 
+  log_msg_unref(context->msg);
   filterx_scope_free(context->scope);
+  log_pipe_unref(context->pipe);
+  while (context->call)
+    {
+      FilterXEvalCall *call = context->call;
+
+      context->call = call->outer;
+      _free_saved_call(call);
+    }
 
   filterx_object_unref(context->current_frame_meta);
   _clear_errors(context);

@@ -58,6 +58,7 @@ FILTERX_EXPR_DECLARE_TYPE(literal_dict);
 typedef gboolean (*FilterXLiteralDictForeachFunc)(FilterXExpr *, FilterXExpr *, gpointer);
 gboolean filterx_literal_dict_foreach(FilterXExpr *s, FilterXLiteralDictForeachFunc func, gpointer user_data);
 FilterXExpr *filterx_literal_dict_new(GList *elements);
+gssize filterx_literal_dict_eval_elements(FilterXExpr *s, FilterXObject **keys, FilterXObject **values, gsize max);
 
 /* Literal List */
 

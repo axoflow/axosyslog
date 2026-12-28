@@ -110,17 +110,17 @@ filterx_expr_get_text(FilterXExpr *self)
 }
 
 FilterXObject *
-filterx_expr_plus_assign_method(FilterXExpr *self, FilterXObject *value)
+filterx_expr_update_method(FilterXExpr *self, FilterXExprUpdateFunc func, gpointer user_data)
 {
   FilterXObject *object = filterx_expr_eval_typed(self);
   if (!object)
     return NULL;
 
-  FilterXObject *res = filterx_object_add_inplace(object, value);
+  FilterXObject *res = func(object, user_data);
   filterx_object_unref(object);
   if (res && res != object)
     {
-      /* add_inpace() returned a different object, store the replacement */
+      /* @func returned a different object, store the replacement */
       filterx_expr_assign(self, &res);
     }
   return res;
@@ -192,7 +192,7 @@ _init_child_exprs(FilterXExpr *parent, FilterXExpr **child, gpointer user_data)
 {
   GlobalConfig *cfg = (GlobalConfig *) user_data;
 
-  if (!filterx_expr_init(*child, cfg))
+  if (!filterx_expr_init_child(parent, *child, cfg))
     return FALSE;
 
   if (*child && filterx_expr_has_effect(*child, FXE_WRITE))
@@ -351,7 +351,7 @@ filterx_expr_init_instance(FilterXExpr *self, const gchar *type, FilterXEffect e
   self->deinit = filterx_expr_deinit_method;
   self->move = filterx_expr_move_method;
   self->free_fn = filterx_expr_free_method;
-  self->plus_assign = filterx_expr_plus_assign_method;
+  self->update = filterx_expr_update_method;
   self->type = type;
   self->effects = effects;
   self->static_type = FILTERX_STATIC_TYPE_UNKNOWN;

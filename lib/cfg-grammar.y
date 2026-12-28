@@ -567,6 +567,7 @@ stmt
 	| options_stmt
 	| block_stmt
 	| plugin_stmt
+	| filterx_body_stmt
 	;
 
 expr_stmt
@@ -731,6 +732,16 @@ filterx_content
             FilterXExpr *filterx_block = NULL;
             FilterXEvalContext compile_context;
 
+            /* the '{' the block starts with, read to tell it from
+             * filterx("name"): it belongs to the filterx parser (the rule
+             * is in grammars of other prefixes too, so no XXX_EMPTY) */
+            if (yychar == '{')
+              {
+                CFG_STYPE token = { .type = LL_TOKEN, .token = '{' };
+                cfg_lexer_unput_token(lexer, &token);
+                yyclearin;
+              }
+
             filterx_eval_begin_compile(&compile_context, configuration);
 	    gboolean parse_result = cfg_parser_parse(&filterx_parser, lexer, (gpointer *) &filterx_block, NULL);
             filterx_eval_end_compile(&compile_context);
@@ -738,6 +749,25 @@ filterx_content
 
             $$ = log_expr_node_new_pipe(log_filterx_pipe_new(filterx_block, configuration), &@$);
 	  } _filterx_context_pop			{ $$ = $2; }
+	;
+
+/* filterx "name" { ... }; a FilterX body, called from FilterX code as name() */
+filterx_body_stmt
+        : KW_FILTERX string _filterx_context_push <ptr>{
+            FilterXExpr *filterx_block = NULL;
+            FilterXEvalContext compile_context;
+
+            filterx_eval_begin_compile(&compile_context, configuration);
+	    gboolean parse_result = cfg_parser_parse(&filterx_parser, lexer, (gpointer *) &filterx_block, NULL);
+            filterx_eval_end_compile(&compile_context);
+	    CHECK_ERROR_WITHOUT_MESSAGE(parse_result, @$);
+
+            GError *error = NULL;
+            gboolean defined = filterx_named_body_define(configuration, $2, filterx_block, &error);
+            CHECK_ERROR_GERROR(defined, @2, error, "error defining FilterX body %s", $2);
+            free($2);
+            $$ = NULL;
+	  } _filterx_context_pop
 	;
 
 parser_content
@@ -808,6 +838,12 @@ log_item
         | KW_FILTER '(' string ')'		{ $$ = log_expr_node_new_filter_reference($3, &@$); free($3); }
         | KW_FILTER '{' filter_content '}'      { $$ = log_expr_node_new_filter(NULL, $3, &@$); }
         | KW_FILTERX filterx_content            { $$ = log_expr_node_new_filter(NULL, $2, &@$); }
+        | KW_FILTERX '(' string ')'
+          {
+            LogExprNode *pipe = log_expr_node_new_pipe(log_filterx_pipe_new_body_reference($3, configuration), &@$);
+            $$ = log_expr_node_new_filter(NULL, pipe, &@$);
+            free($3);
+          }
         | KW_PARSER '(' string ')'              { $$ = log_expr_node_new_parser_reference($3, &@$); free($3); }
         | KW_PARSER '{' parser_content '}'      { $$ = log_expr_node_new_parser(NULL, $3, &@$); }
         | KW_REWRITE '(' string ')'             { $$ = log_expr_node_new_rewrite_reference($3, &@$); free($3); }

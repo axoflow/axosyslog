@@ -205,6 +205,17 @@ _set_subscript_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
   return TRUE;
 }
 
+/* the right hand side is evaluated first */
+static gboolean
+_init_child(FilterXExpr *s, FilterXExpr *child, GlobalConfig *cfg)
+{
+  FilterXSetSubscript *self = (FilterXSetSubscript *) s;
+
+  if (child != self->new_value)
+    return filterx_expr_init(child, cfg);
+  return filterx_eval_init_first_child(s, child, cfg);
+}
+
 FilterXExpr *
 filterx_set_subscript_new(FilterXExpr *object, FilterXExpr *key, FilterXExpr *new_value)
 {
@@ -212,6 +223,7 @@ filterx_set_subscript_new(FilterXExpr *object, FilterXExpr *key, FilterXExpr *ne
 
   filterx_expr_init_instance(&self->super, "set_subscript", FXE_WRITE);
   self->super.eval = _set_subscript_eval;
+  self->super.init_child = _init_child;
   self->super.walk_children = _set_subscript_walk;
   self->super.free_fn = _free;
   self->super.get_path = _set_subscript_get_path;
@@ -232,6 +244,8 @@ filterx_nullv_set_subscript_new(FilterXExpr *object, FilterXExpr *key, FilterXEx
 
   self->type = "nullv_set_subscript";
   self->eval = _nullv_set_subscript_eval;
+  /* an error on the right hand side is suppressed, a resume would not do that */
+  self->init_child = NULL;
 #if SYSLOG_NG_ENABLE_JIT
   self->infer_types = _nullv_set_subscript_infer_types;
 #endif

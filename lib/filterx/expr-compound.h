@@ -25,10 +25,21 @@
 #include "filterx/filterx-expr.h"
 
 FilterXObject *filterx_compound_expr_eval_ext(FilterXExpr *s, gsize start_index);
+FilterXObject *filterx_compound_expr_continue_after(FilterXExpr *s, gsize index, FilterXObject *statement_result);
+void filterx_compound_expr_set_break_target(FilterXExpr *s);
+gboolean filterx_compound_expr_is_break_target(FilterXExpr *s);
 void filterx_compound_expr_add_ref(FilterXExpr *s, FilterXExpr *expr);
 void filterx_compound_expr_add_list_ref(FilterXExpr *s, GList *expr_list);
 FilterXExpr *filterx_compound_expr_new(gboolean return_value_of_last_expr);
 FilterXExpr *filterx_compound_expr_new_va(gboolean return_value_of_last_expr, FilterXExpr *first, ...);
 gsize filterx_compound_expr_get_count(FilterXExpr *s);
+
+FILTERX_EXPR_DECLARE_TYPE(compound);
+
+static inline gboolean
+filterx_expr_is_compound(FilterXExpr *expr)
+{
+  return expr && expr->type == FILTERX_EXPR_TYPE_NAME(compound);
+}
 
 #endif

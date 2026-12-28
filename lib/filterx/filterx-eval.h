@@ -30,8 +30,9 @@
 #include "filterx/filterx-env.h"
 #include "filterx/filterx-stashed-object.h"
 #include "template/eval.h"
+#include "tls-support.h"
 
-#define FILTERX_CONTEXT_ERROR_STACK_SIZE (32)
+#define FILTERX_CONTEXT_ERROR_STACK_SIZE (4)
 #define FILTERX_EVAL_ERROR_IDX_FMT_SIZE (8)
 
 typedef enum _FilterXEvalResult
@@ -62,13 +63,99 @@ typedef struct _FilterXFailureInfo
   gint error_count;
 } FilterXFailureInfo;
 
+/*
+ * An atomic frame runs a part of a block as a transaction: its changes
+ * (variables and the message) are either committed together, or discarded,
+ * see filterx_eval_begin_atomic().  The frame is a scope (see
+ * filterx_scope_begin_frame()), this is what the evaluation keeps on top of
+ * it while the frame is open.
+ */
+typedef struct _FilterXAtomicFrame FilterXAtomicFrame;
+struct _FilterXAtomicFrame
+{
+  /* the errors pushed before the frame was opened */
+  gint error_count;
+};
+
+/*
+ * FilterXEvalContinuation: a point to resume evaluation at later, e.g.
+ * once a function call within a statement (like aggregate()) decides that
+ * a delayed continuation is needed.
+ *
+ * Each statement of a compound has one, owned by the compound: it lives as
+ * long as the expression tree does, so a pointer to it can be kept.  So
+ * does a child of an expression that has to do something once the child
+ * is evaluated, e.g. the condition of a conditional, which picks the
+ * branch to evaluate next (see filterx_eval_init_child_with_continuation()).
+ * Other expressions are transparent: a continuation of theirs is that of
+ * the statement they are in, whose result is the result of the compound
+ * nested in them.
+ *
+ * Resuming re-enters a compound parent at statement_index, or evaluates
+ * statement_expr and hands its result to continue_after() of the parent.
+ * Then it continues each enclosing parent after the child holding the
+ * inner one with continue_after(), following outer, until the top level
+ * (outer == NULL) is done.
+ *
+ * Without a parent, statement_expr is evaluated on its own.
+ */
+typedef struct _FilterXEvalContinuation FilterXEvalContinuation;
+
+/* continues @continuation->parent once its child @continuation->statement_expr
+ * evaluated to @child_result (consumed, NULL on an error), returns what
+ * the evaluation of the parent would have returned */
+typedef FilterXObject *(*FilterXEvalContinueFunc)(const FilterXEvalContinuation *continuation,
+                                                  FilterXObject *child_result);
+
+struct _FilterXEvalContinuation
+{
+  FilterXExpr *statement_expr;
+  FilterXExpr *parent;
+  /* the index of statement_expr if parent is a compound */
+  gsize statement_index;
+  FilterXEvalContinueFunc continue_after;
+  const FilterXEvalContinuation *outer;
+};
+
 typedef struct _FilterXEvalContext FilterXEvalContext;
+typedef struct _FilterXEvalCall FilterXEvalCall;
+
+/* closes the frame of the call @call_expr opened for the body, which
+ * evaluated to @result (consumed, NULL on an error), and returns what the
+ * call evaluates to */
+typedef FilterXObject *(*FilterXEvalEndCallFunc)(FilterXExpr *call_expr, FilterXEvalContext *context,
+                                                 FilterXAtomicFrame *frame, FilterXObject *result);
+
+/*
+ * FilterXEvalCall: a call to a named body (name()) being evaluated.  The
+ * continuations of a body end at its top, as it is shared by its callers:
+ * a resume in the body continues in the caller through the calls of the
+ * snapshot, see filterx_eval_resume_continuation().
+ */
+struct _FilterXEvalCall
+{
+  /* borrowed, in a snapshot too: the reference of the snapshot to its pipe
+   * keeps the block of the caller alive, and with it the calls in it and
+   * the bodies they call */
+  FilterXExpr *expr;
+  /* the site of the call: the index-th call to the body body_name in the
+   * block of the caller, see filterx_named_body_index_calls().  After a
+   * reload expr is gone, this tells which call of the new configuration
+   * takes its place.  body_name is owned in a snapshot, borrowed otherwise */
+  gchar *body_name;
+  guint index;
+  /* where the caller continues with the result of the call, always set for
+   * a body that may suspend, see filterx_eval_register_suspending_expr() */
+  const FilterXEvalContinuation *continuation;
+  FilterXEvalEndCallFunc end;
+  FilterXEvalCall *outer;
+};
+
 struct _FilterXEvalContext
 {
   LogMessage *msg;
   const LogPathOptions *path_options;
   FilterXScope *scope;
-  FilterXError errors[FILTERX_CONTEXT_ERROR_STACK_SIZE];
   gint error_count;
   FilterXObject *current_frame_meta;
   /* a root evaluation adds to the array of its thread, from
@@ -89,22 +176,149 @@ struct _FilterXEvalContext
   FilterXEvalControl eval_control_modifier;
   FilterXEvalContext *previous_context;
 
-  guint8 failure_info_collect_falsy:1, allocations_shared:1;
+  guint8 failure_info_collect_falsy:1, allocations_shared:1, allocator_position_saved:1;
+  /* the innermost call being evaluated, see FilterXEvalCall: on the stack
+   * of the evaluation in a live context, owned by a snapshot */
+  FilterXEvalCall *call;
   GArray *failure_info;
   gint weak_refs_offset;
   FilterXEnvironment *env;
+  /* NOTE: Only meaningful while this context is active during compilation */
+  const FilterXEvalContinuation *continuation;
+  /* also for compilation, borrowed, see
+   * filterx_eval_register_suspending_expr(): the expression that may
+   * suspend in the current statement, the one whose value is that of the
+   * current statement, and the last one registered as suspending */
+  FilterXExpr *suspendable_expr;
+  FilterXExpr *tail_expr;
+  FilterXExpr *suspending_expr;
+
+  /* the filterx pipe evaluating this context: borrowed in a live context,
+   * a reference in a snapshot (filterx_eval_context_dup()), so a resumed
+   * evaluation forwards to the pipe the message actually went through.  In
+   * a compile context, the pipe initializing the block (borrowed): with
+   * clones sharing the block, the first one */
+  LogPipe *pipe;
+
+  /* NOTE: only meaningful while resuming a FilterXEvalContinuation */
+  FilterXObject *resume_value;
+
+  /* NOTE: this must be the last member: the functions beginning a context only
+   * zero the members before it, a slot is initialized when an error is
+   * pushed into it */
+  FilterXError errors[FILTERX_CONTEXT_ERROR_STACK_SIZE];
 };
 
-FilterXEvalContext *filterx_eval_get_context(void);
+TLS_BLOCK_START_NAMED(filterx_eval)
+{
+  FilterXEvalContext *context;
+}
+TLS_BLOCK_END_NAMED(filterx_eval);
+
+/* the same as filterx_eval_get_context() and filterx_eval_set_context(), out of line */
+FilterXEvalContext *filterx_eval_get_context_func(void);
+void filterx_eval_set_context_func(FilterXEvalContext *context);
+
+#ifdef SYSLOG_NG_FILTERX_JIT_BITCODE
+
+/* the bitcode is inlined into JIT compiled code, which cannot access thread
+ * local storage, so it calls out to these */
+#define filterx_eval_get_context() filterx_eval_get_context_func()
+#define filterx_eval_set_context(context) filterx_eval_set_context_func(context)
+
+#else
+
+static inline FilterXEvalContext *
+filterx_eval_get_context(void)
+{
+  return __tls_deref_named(filterx_eval, context);
+}
+
+static inline void
+filterx_eval_set_context(FilterXEvalContext *context)
+{
+  __tls_deref_named(filterx_eval, context) = context;
+}
+
+#endif
+
 FilterXScope *filterx_eval_get_scope(void);
+
+/* the continuation of the statement being initialized: valid as long as
+ * the expression tree is, see FilterXEvalContinuation */
+static inline const FilterXEvalContinuation *
+filterx_eval_get_continuation(void)
+{
+  FilterXEvalContext *context = filterx_eval_get_context();
+  return context ? context->continuation : NULL;
+}
+
+/* inits @child of @parent with @continuation (owned by @parent, so it
+ * lives as long as the expression tree) as the continuation of the
+ * expressions in @child, see FilterXEvalContinuation */
+gboolean filterx_eval_init_child_with_continuation(FilterXExpr *parent, FilterXExpr *child, GlobalConfig *cfg,
+                                                   FilterXEvalContinuation *continuation, gsize statement_index,
+                                                   FilterXEvalContinueFunc continue_after);
+
+/*
+ * A resume evaluates the statement of the suspended expression again, so
+ * nothing in the statement may be evaluated before that expression: it
+ * would be evaluated twice (or take the resume value, if it can suspend
+ * too).  That is why an expression may only suspend as
+ *   - a statement on its own,
+ *   - the right hand side of an assignment, which is evaluated first, or
+ *   - the condition of an if, which has a continuation of its own.
+ *
+ * An expression that may suspend calls this from its init, with @cause as
+ * the expression that suspends: itself, or one in the body it calls.
+ * Returns FALSE with an error pushed if it is at any other place.
+ */
+gboolean filterx_eval_register_suspending_expr(FilterXExpr *self, FilterXExpr *cause);
+
+/* inits @child, which @parent evaluates before anything else: it may
+ * suspend if @parent may */
+gboolean filterx_eval_init_first_child(FilterXExpr *parent, FilterXExpr *child, GlobalConfig *cfg);
+
+/* inits @child, whose value becomes that of @parent unchanged, with nothing
+ * left to do in @parent: a statement in it can continue after @parent */
+gboolean filterx_eval_init_tail_child(FilterXExpr *parent, FilterXExpr *child, GlobalConfig *cfg);
+
+/* one-shot: clears resume_value as it returns it */
+static inline FilterXObject *
+filterx_eval_take_resume_value(void)
+{
+  FilterXEvalContext *context = filterx_eval_get_context();
+  if (!context || !context->resume_value)
+    return NULL;
+
+  FilterXObject *value = context->resume_value;
+  context->resume_value = NULL;
+  return value;
+}
+
+/*
+ * The place @context is evaluated at: the expression path of its pipe, and
+ * the sites of the calls that lead from the block of the pipe to the
+ * current one.  An expression in a body (or in a block with clones) is
+ * evaluated at several places, each has its own name, which stays the same
+ * after a reload as long as the pipe and the calls are found there again
+ * (see log_filterx_pipe_resume_and_forward()).
+ *
+ * The result is borrowed: valid during the evaluation of the current
+ * message, and until the current call returns.
+ */
+const gchar *filterx_eval_get_place(FilterXEvalContext *context);
+
 void filterx_eval_update_error_location_from_expr(FilterXExpr *expr);
 void filterx_eval_push_error(const gchar *message, FilterXObject *object);
 void filterx_eval_push_falsy_error(const gchar *message, FilterXObject *object);
 void filterx_eval_push_error_static_info(const gchar *message, const gchar *info);
 void filterx_eval_push_error_info_printf(const gchar *message, const gchar *fmt, ...) G_GNUC_PRINTF(2, 3);
-void filterx_eval_set_context(FilterXEvalContext *context);
 void filterx_eval_keep_env_alive(FilterXEnvironment *env);
 FilterXEvalResult filterx_eval_exec(FilterXEvalContext *context, FilterXExpr *expr, FilterXJITExecFunc jit_exec);
+FilterXEvalResult filterx_eval_resume_continuation(FilterXEvalContext *context,
+                                                   const FilterXEvalContinuation *continuation,
+                                                   FilterXObject *resume_value);
 const gchar *filterx_eval_get_last_error(void);
 const gchar *filterx_eval_get_error(gint index);
 gint filterx_eval_get_error_count(void);
@@ -119,6 +333,29 @@ void filterx_eval_begin_context(FilterXEvalContext *context, FilterXEvalContext 
                                 FilterXScope *scope_storage, LogMessage *msg);
 void filterx_eval_end_context(FilterXEvalContext *context);
 LogMessage *filterx_eval_make_message_writable(FilterXEvalContext *context);
+
+/*
+ * filterx_eval_begin_atomic():
+ *
+ * Opens an atomic frame on @context: from here on the evaluation runs in
+ * @scope_storage, a scope of filterx_eval_get_atomic_frame_size() bytes
+ * (usually on the stack) that the frame initializes.  The frame has to be
+ * closed by filterx_eval_commit_atomic(), which makes its changes visible
+ * as if they were made without a frame, or by filterx_eval_discard_atomic(),
+ * which drops its changes, including those made to the message, and if
+ * @drop_errors is set, the errors pushed since the frame was opened.
+ * Frames nest.
+ *
+ * With a NULL @layout the frame evaluates a part of the current block,
+ * otherwise another block (a named body) compiled with @layout, see
+ * filterx_scope_begin_frame().
+ */
+gsize filterx_eval_get_atomic_frame_size(FilterXEvalContext *context, FilterXScopeVariableLayout *layout);
+void filterx_eval_begin_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame,
+                               FilterXScopeVariableLayout *layout,
+                               FilterXScope *scope_storage, gsize scope_storage_size);
+void filterx_eval_commit_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame);
+void filterx_eval_discard_atomic(FilterXEvalContext *context, FilterXAtomicFrame *frame, gboolean drop_errors);
 void filterx_eval_begin_restricted_context(FilterXEvalContext *context, FilterXEnvironment *env);
 void filterx_eval_end_restricted_context(FilterXEvalContext *context);
 
@@ -134,7 +371,8 @@ void filterx_eval_freeze_object(FilterXObject **object);
  * current_frame_meta.  Every value is copied into the snapshot, except a
  * preserved one, which is shared: a hibernated one lasts as long as the
  * process, a frozen one as long as the environments the snapshot keeps
- * alive.
+ * alive.  The atomic frames open in @context are kept apart, see
+ * filterx_scope_dup().
  *
  * The result is a heap allocated, standalone FilterXEvalContext with no
  * previous_context and an arena of its own.  So it can be kept around
@@ -184,12 +422,41 @@ filterx_eval_sync_message(FilterXEvalContext *context, LogMessage **pmsg, const 
   filterx_scope_sync(context->scope, pmsg, path_options);
 }
 
+/*
+ * The filterx state forks where a message is delivered to multiple
+ * branches (see log_multiplexer_queue()): every branch has to start from
+ * the same state, so the branches copy the variables of the forked scope
+ * instead of moving them.
+ *
+ * The fork ends once no branch needs the state of the fork any more: when
+ * all branches were run, or when a final branch reaches the end of its
+ * junction, as no other branch is tried after that (see
+ * log_path_options_pop_conditional()).  The rest of the path may move
+ * variables again.  Ending a fork is idempotent, so both may happen.
+ */
+typedef struct _FilterXFork
+{
+  FilterXScope *scope;
+} FilterXFork;
+
 static inline void
-filterx_eval_prepare_for_fork(FilterXEvalContext *context, LogMessage **pmsg, const LogPathOptions *path_options)
+filterx_eval_begin_fork(FilterXFork *fork, FilterXEvalContext *context, LogMessage **pmsg,
+                        const LogPathOptions *path_options)
 {
   filterx_eval_sync_message(context, pmsg, path_options);
-  if (context)
-    filterx_scope_mark_fork_point(context->scope);
+  fork->scope = context ? context->scope : NULL;
+  if (fork->scope)
+    filterx_scope_mark_fork_point(fork->scope);
+}
+
+static inline void
+filterx_eval_end_fork(FilterXFork *fork)
+{
+  if (!fork->scope)
+    return;
+
+  filterx_scope_unmark_fork_point(fork->scope);
+  fork->scope = NULL;
 }
 
 /*

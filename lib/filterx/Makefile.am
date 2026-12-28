@@ -9,6 +9,7 @@ filterxinclude_HEADERS = 			\
 	lib/filterx/expr-boolalg.h \
 	lib/filterx/expr-comparison.h \
 	lib/filterx/expr-compound.h \
+	lib/filterx/expr-atomic.h \
 	lib/filterx/expr-condition.h \
 	lib/filterx/expr-done.h \
 	lib/filterx/expr-drop.h \
@@ -51,6 +52,7 @@ filterxinclude_HEADERS = 			\
 	lib/filterx/filterx-type-inference.h \
 	lib/filterx/filterx-type-inference-private.h \
 	lib/filterx/filterx-parser.h \
+	lib/filterx/filterx-named-body.h \
 	lib/filterx/filterx-pipe.h \
 	lib/filterx/filterx-private.h \
 	lib/filterx/filterx-ref.h \
@@ -63,6 +65,7 @@ filterxinclude_HEADERS = 			\
 	lib/filterx/filterx-sequence.h \
 	lib/filterx/filterx-mapping.h \
 	lib/filterx/json-repr.h \
+	lib/filterx/func-aggregate.h \
 	lib/filterx/func-flags.h \
 	lib/filterx/func-flatten.h \
 	lib/filterx/func-cache-json-file.h \
@@ -108,6 +111,7 @@ filterx_expr_sources = \
 	lib/filterx/expr-break.c \
 	lib/filterx/expr-comparison.c \
 	lib/filterx/expr-compound.c \
+	lib/filterx/expr-atomic.c \
 	lib/filterx/expr-condition.c \
 	lib/filterx/expr-done.c \
 	lib/filterx/expr-drop.c \
@@ -152,6 +156,7 @@ lib_filterx_libfilterx_la_SOURCES = \
 	lib/filterx/filterx-metrics.c \
 	lib/filterx/filterx-object.c \
 	lib/filterx/filterx-parser.c \
+	lib/filterx/filterx-named-body.c \
 	lib/filterx/filterx-pipe.c \
 	lib/filterx/filterx-plist.c \
 	lib/filterx/filterx-private.c \
@@ -164,6 +169,7 @@ lib_filterx_libfilterx_la_SOURCES = \
 	lib/filterx/filterx-type-inference.c \
 	lib/filterx/filterx-variable.c \
 	lib/filterx/filterx-weakrefs.c \
+	lib/filterx/func-aggregate.c \
 	lib/filterx/func-cache-json-file.c \
 	lib/filterx/func-dict-to-pairs.c \
 	lib/filterx/func-digest.c \

@@ -1,5 +1,6 @@
 /*
- * Copyright (c) 2023 OneIdentity LLC.
+ * Copyright (c) 2026 Balazs Scheidler <balazs.scheidler@axoflow.com>
+ * Copyright (c) 2026 Axoflow
  *
  * This program is free software: you can redistribute it and/or modify it
  * under the terms of the GNU General Public License as published by
@@ -20,45 +21,25 @@
  *
  */
 
-#include "glib.h"
+#ifndef FILTERX_EXPR_ATOMIC_H_INCLUDED
+#define FILTERX_EXPR_ATOMIC_H_INCLUDED
 
-typedef struct _IdCounter
-{
-  guint id;
-  guint ref_count;
-} IdCounter;
-IdCounter
+#include "filterx/filterx-expr.h"
 
-*id_counter_new(void)
+/*
+ * Evaluates @body as a transaction: if @body succeeds, its changes are
+ * kept and the expression is TRUE.  If it fails, all of its changes
+ * (variables, the message) and its errors are dropped, and the expression
+ * is FALSE.  This is the condition of an "if atomic { ... }".
+ */
+FilterXExpr *filterx_atomic_new(FilterXExpr *body);
+
+FILTERX_EXPR_DECLARE_TYPE(atomic);
+
+static inline gboolean
+filterx_expr_is_atomic(FilterXExpr *expr)
 {
-  IdCounter *self = g_new(IdCounter, 1);
-  self->id = 0;
-  self->ref_count = 1;
-  return self;
+  return expr && expr->type == FILTERX_EXPR_TYPE_NAME(atomic);
 }
 
-guint
-id_counter_get_next_id(IdCounter *self)
-{
-  return self->id++;
-}
-
-IdCounter
-*id_counter_ref(IdCounter *self)
-{
-  if (self == NULL) return NULL;
-
-  self->ref_count += 1;
-
-  return self;
-}
-
-void
-id_counter_unref(IdCounter *self)
-{
-  if (self == NULL) return;
-
-  self->ref_count -= 1;
-
-  if (self->ref_count == 0) g_free(self);
-}
+#endif

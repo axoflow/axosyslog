@@ -115,9 +115,14 @@ log_db_parser_timer_tick(gpointer s)
 static gchar *
 log_db_parser_format_persist_name(LogDBParser *self)
 {
-  static gchar persist_name[512];
+  static gchar persist_name[1024];
 
-  g_snprintf(persist_name, sizeof(persist_name), "db-parser(%s)", self->db_file);
+  /* clones share the database file: see log_pipe_get_clone_path() */
+  const gchar *clone_path = log_pipe_get_clone_path(&self->super.super.super);
+  if (clone_path)
+    g_snprintf(persist_name, sizeof(persist_name), "db-parser(%s)(path=%s)", self->db_file, clone_path);
+  else
+    g_snprintf(persist_name, sizeof(persist_name), "db-parser(%s)", self->db_file);
   return persist_name;
 }
 

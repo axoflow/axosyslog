@@ -45,6 +45,7 @@
 #include "filterx/func-timestamp.h"
 #include "filterx/func-str.h"
 #include "filterx/func-str-transform.h"
+#include "filterx/func-aggregate.h"
 #include "filterx/func-flatten.h"
 #include "filterx/func-sdata.h"
 #include "filterx/func-repr.h"
@@ -115,8 +116,6 @@ _simple_init(void)
   g_assert(filterx_builtin_simple_function_register("int", filterx_typecast_integer));
   g_assert(filterx_builtin_simple_function_register("double", filterx_typecast_double));
   g_assert(filterx_builtin_simple_function_register("metrics_labels", filterx_simple_function_metrics_labels));
-  g_assert(filterx_builtin_simple_function_register("dedup_metrics_labels",
-                                                    filterx_simple_function_dedup_metrics_labels));
   g_assert(filterx_builtin_simple_function_register("len", filterx_simple_function_len));
   g_assert(filterx_builtin_simple_function_register("lower", filterx_simple_function_lower));
   g_assert(filterx_builtin_simple_function_register("upper", filterx_simple_function_upper));
@@ -170,12 +169,14 @@ _ctors_init(void)
 {
   filterx_builtin_function_ctors_init_private(&filterx_builtin_function_ctors);
   g_assert(filterx_builtin_function_ctor_register("strptime", filterx_function_strptime_new));
+  g_assert(filterx_builtin_function_ctor_register("dedup_metrics_labels", filterx_function_dedup_metrics_labels_new));
   g_assert(filterx_builtin_function_ctor_register("istype", filterx_function_istype_new));
   g_assert(filterx_builtin_function_ctor_register("unset_empties", filterx_function_unset_empties_new));
   g_assert(filterx_builtin_function_ctor_register("set_fields", filterx_function_set_fields_new));
   g_assert(filterx_builtin_function_ctor_register("regexp_subst", filterx_function_regexp_subst_new));
   g_assert(filterx_builtin_function_ctor_register("unset", filterx_function_unset_new));
   g_assert(filterx_builtin_function_ctor_register("move", filterx_function_move_new));
+  g_assert(filterx_builtin_function_ctor_register("aggregate", filterx_function_aggregate_new));
   g_assert(filterx_builtin_function_ctor_register("flatten", filterx_function_flatten_new));
   g_assert(filterx_builtin_function_ctor_register("is_sdata_from_enterprise",
                                                   filterx_function_is_sdata_from_enterprise_new));

@@ -760,6 +760,60 @@ static gboolean
 cfg_tree_compile_node(CfgTree *self, LogExprNode *node,
                       LogPipe **outer_pipe_head, LogPipe **outer_pipe_tail);
 
+/*
+ * The path of a pipe: the pipes before it, from a source of its log path,
+ * see log_pipe_get_clone_path(). It is built while compiling: a pipe or a
+ * reference to a named object appends an element, which the nodes
+ * compiled after it in the same sequence see as well. The pipes compiled
+ * for a reference are not shown after it, its name stands for them, and
+ * the branches of a junction or a conditional start from the path of the
+ * junction or the conditional.
+ */
+static void
+_expr_path_push(CfgTree *self, gchar *element)
+{
+  g_ptr_array_add(self->expr_path, element);
+}
+
+static void
+_expr_path_rewind(CfgTree *self, guint len)
+{
+  if (self->expr_path->len > len)
+    g_ptr_array_remove_range(self->expr_path, len, self->expr_path->len - len);
+}
+
+/* the same for the original and the clones (only the original has a
+ * plugin_name), so it comes from @node */
+static const gchar *
+_get_pipe_element_name(LogExprNode *node)
+{
+  return log_expr_node_get_content_name(node->parent ? node->parent->content : node->content);
+}
+
+/* the path of the pipe placed at @node, distinct from that of the pipes
+ * placed before it */
+static gchar *
+_format_expr_path(CfgTree *self, LogExprNode *node)
+{
+  _expr_path_push(self, g_strdup(_get_pipe_element_name(node)));
+
+  GString *path = g_string_new("");
+  for (guint i = 0; i < self->expr_path->len; i++)
+    {
+      if (i > 0)
+        g_string_append_c(path, '>');
+      g_string_append(path, g_ptr_array_index(self->expr_path, i));
+    }
+
+  /* e.g. the same object referenced twice right after the same source */
+  guint seen = GPOINTER_TO_UINT(g_hash_table_lookup(self->expr_paths_seen, path->str));
+  g_hash_table_insert(self->expr_paths_seen, g_strdup(path->str), GUINT_TO_POINTER(seen + 1));
+  if (seen > 0)
+    g_string_append_printf(path, "#%u", seen);
+
+  return g_string_free(path, FALSE);
+}
+
 static gboolean
 cfg_tree_compile_single(CfgTree *self, LogExprNode *node,
                         LogPipe **outer_pipe_head, LogPipe **outer_pipe_tail)
@@ -790,10 +844,13 @@ cfg_tree_compile_single(CfgTree *self, LogExprNode *node,
                     log_expr_node_location_tag(node));
           goto error;
         }
-      pipe->flags |= PIF_INLINED;
+      pipe->flags |= PIF_INLINED | PIF_CLONED;
+      ((LogPipe *) node->object)->flags |= PIF_CLONED;
     }
   g_ptr_array_add(self->initialized_pipes, pipe);
   pipe->expr_node = node;
+  g_free(pipe->expr_path);
+  pipe->expr_path = _format_expr_path(self, node);
 
   if ((pipe->flags & PIF_SOURCE) == 0)
     *outer_pipe_head = pipe;
@@ -1237,11 +1294,13 @@ cfg_tree_compile_junction(CfgTree *self,
   /* LC_XXX flags are currently only implemented for sequences, ensure that the grammar enforces this. */
   g_assert(node->flags == 0);
 
+  guint expr_path_len = self->expr_path->len;
   for (ep = node->children; ep; ep = ep->next)
     {
       LogPipe *sub_pipe_head = NULL, *sub_pipe_tail = NULL;
       gboolean is_first_branch = (ep == node->children);
 
+      _expr_path_rewind(self, expr_path_len);
       if (!cfg_tree_compile_node(self, ep, &sub_pipe_head, &sub_pipe_tail))
         goto error;
 
@@ -1320,6 +1379,9 @@ cfg_tree_compile_junction(CfgTree *self,
       join_pipe->flags |= PIF_JUNCTION_END;
     }
 
+  _expr_path_rewind(self, expr_path_len);
+  _expr_path_push(self, g_strdup("junction"));
+
   if (outer_pipe_tail)
     *outer_pipe_tail = join_pipe;
   return TRUE;
@@ -1351,11 +1413,16 @@ cfg_tree_compile_conditional(CfgTree *self,
   LogExprNode *filter_expr = node->children->next->next;
 
 
+  guint expr_path_len = self->expr_path->len;
+
   LogPipe *true_pipe_head, *true_pipe_tail;
+  _expr_path_push(self, g_strdup("if"));
   if (!cfg_tree_compile_node(self, true_branch, &true_pipe_head, &true_pipe_tail))
     goto error;
 
   LogPipe *false_pipe_head, *false_pipe_tail;
+  _expr_path_rewind(self, expr_path_len);
+  _expr_path_push(self, g_strdup("else"));
   if (!cfg_tree_compile_node(self, false_branch, &false_pipe_head, &false_pipe_tail))
     goto error;
 
@@ -1370,6 +1437,8 @@ cfg_tree_compile_conditional(CfgTree *self,
     {
       LogPipe *filter_pipe_head, *filter_pipe_tail;
 
+      _expr_path_rewind(self, expr_path_len);
+      _expr_path_push(self, g_strdup("if-condition"));
       if (!cfg_tree_compile_node(self, filter_expr, &filter_pipe_head, &filter_pipe_tail))
         goto error;
 
@@ -1386,6 +1455,9 @@ cfg_tree_compile_conditional(CfgTree *self,
   log_multiplexer_add_next_hop(fork_mpx, false_pipe_head);
   log_pipe_append(true_pipe_tail, join_pipe);
   log_pipe_append(false_pipe_tail, join_pipe);
+
+  _expr_path_rewind(self, expr_path_len);
+  _expr_path_push(self, g_strdup("conditional"));
 
   if (outer_pipe_head)
     *outer_pipe_head = &fork_mpx->super;
@@ -1429,9 +1501,17 @@ cfg_tree_compile_node(CfgTree *self, LogExprNode *node,
       result = cfg_tree_compile_single(self, node, outer_pipe_head, outer_pipe_tail);
       break;
     case ENL_REFERENCE:
+    {
+      _expr_path_push(self, g_strdup_printf("%s(%s)", log_expr_node_get_content_name(node->content), node->name));
+      guint expr_path_len = self->expr_path->len;
       result = cfg_tree_compile_reference(self, node, outer_pipe_head, outer_pipe_tail);
+      _expr_path_rewind(self, expr_path_len);
       break;
+    }
     case ENL_SEQUENCE:
+      /* named by the user, not one of the "#anon-" names */
+      if (node->content == ENC_PIPE && node->name && node->name[0] != '#')
+        _expr_path_push(self, g_strdup_printf("log(%s)", node->name));
       result = cfg_tree_compile_sequence(self, node, outer_pipe_head, outer_pipe_tail);
       break;
     case ENL_JUNCTION:
@@ -1453,6 +1533,7 @@ cfg_tree_compile_rule(CfgTree *self, LogExprNode *rule)
 {
   LogPipe *sub_pipe_head = NULL, *sub_pipe_tail = NULL;
 
+  _expr_path_rewind(self, 0);
   return cfg_tree_compile_node(self, rule, &sub_pipe_head, &sub_pipe_tail);
 }
 
@@ -1722,6 +1803,8 @@ cfg_tree_init_instance(CfgTree *self, GlobalConfig *cfg)
                                         (GDestroyNotify) log_expr_node_unref);
   self->templates = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, (GDestroyNotify) log_template_unref);
   self->log_path_names = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  self->expr_path = g_ptr_array_new_with_free_func(g_free);
+  self->expr_paths_seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   self->rules = g_ptr_array_new();
   self->cfg = cfg;
 }
@@ -1738,6 +1821,8 @@ cfg_tree_free_instance(CfgTree *self)
   g_hash_table_destroy(self->objects);
   g_hash_table_destroy(self->templates);
   g_hash_table_destroy(self->log_path_names);
+  g_ptr_array_free(self->expr_path, TRUE);
+  g_hash_table_destroy(self->expr_paths_seen);
 
   self->cfg = NULL;
 }

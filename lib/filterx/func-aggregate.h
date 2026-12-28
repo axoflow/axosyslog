@@ -1,5 +1,6 @@
 /*
- * Copyright (c) 2023 OneIdentity LLC.
+ * Copyright (c) 2026 Axoflow
+ * Copyright (c) 2026 Balazs Scheidler <balazs.scheidler@axoflow.com>
  *
  * This program is free software: you can redistribute it and/or modify it
  * under the terms of the GNU General Public License as published by
@@ -20,16 +21,16 @@
  *
  */
 
-#ifndef ID_COUNTER_H_INCLUDED
-#define ID_COUNTER_H_INCLUDED
+#ifndef FILTERX_FUNC_AGGREGATE_H_INCLUDED
+#define FILTERX_FUNC_AGGREGATE_H_INCLUDED
 
-#include "glib.h"
+#include "filterx/expr-function.h"
 
-typedef void IdCounter;
+FilterXExpr *filterx_function_aggregate_new(FilterXFunctionArgs *args, GError **error);
 
-IdCounter *id_counter_new(void);
-guint id_counter_get_next_id(IdCounter *self);
-IdCounter *id_counter_ref(IdCounter *self);
-void id_counter_unref(IdCounter *self);
+/* for tests only: synchronously runs the timeout/replay logic for @key at
+ * @place (see filterx_eval_get_place()), as if its timer had just fired.
+ * Returns FALSE if there's no pending entry for them. */
+gboolean filterx_function_aggregate_test_expire(FilterXExpr *s, const gchar *place, FilterXObject *key);
 
 #endif
