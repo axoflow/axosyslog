@@ -621,7 +621,8 @@ log_queue_fifo_rewind_backlog_all(LogQueue *s)
 {
   LogQueueFifo *self = (LogQueueFifo *) s;
 
-  iv_list_splice_tail_init(&self->backlog_queue.items, &self->output_queue.items);
+  /* these are older than what is still in the output queue */
+  iv_list_splice_init(&self->backlog_queue.items, &self->output_queue.items);
 
   self->output_queue.len += self->backlog_queue.len;
   self->output_queue.non_flow_controlled_len += self->backlog_queue.non_flow_controlled_len;
