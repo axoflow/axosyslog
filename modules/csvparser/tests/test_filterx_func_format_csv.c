@@ -45,6 +45,20 @@ _assert_format_csv_init_fail(GList *args)
 }
 
 static void
+_assert_format_csv_eval_fail(GList *args)
+{
+  GError *err = NULL;
+  GError *args_err = NULL;
+  FilterXExpr *func = filterx_function_format_csv_new(filterx_function_args_new(args, &args_err), &err);
+  cr_assert(zero(ptr, err));
+
+  FilterXObject *obj = init_and_eval_expr(func);
+  cr_assert(zero(ptr, obj));
+
+  filterx_expr_unref(func);
+}
+
+static void
 _assert_format_csv(GList *args, const gchar *expected_output)
 {
   GError *err = NULL;
@@ -174,6 +188,17 @@ Test(filterx_func_format_csv, test_dict_mode_with_column_names_with_custom_delim
                                                       filterx_object_expr_new(filterx_object_from_json("[\"col3\",\"col1\"]", -1, NULL))));
 
   _assert_format_csv(args, "baz;foo");
+}
+
+Test(filterx_func_format_csv, test_dict_mode_fails_when_column_names_cannot_be_evaluated)
+{
+  FilterXExpr *csv_data = filterx_literal_new(filterx_object_from_json("{\"col1\":\"foo\"}", -1, NULL));
+  GList *args = NULL;
+  args = g_list_append(args, filterx_function_arg_new(NULL, csv_data));
+  args = g_list_append(args, filterx_function_arg_new(FILTERX_FUNC_FORMAT_CSV_ARG_NAME_COLUMNS,
+                                                      filterx_dummy_error_new("")));
+
+  _assert_format_csv_eval_fail(args);
 }
 
 Test(filterx_func_format_csv, test_add_double_quotes_when_delimiter_character_occours_in_data)
