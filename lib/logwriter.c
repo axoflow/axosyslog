@@ -1218,7 +1218,6 @@ log_writer_write_message(LogWriter *self, LogMessage *msg, LogPathOptions *path_
           else
             {
               *write_error = TRUE;
-              consumed = FALSE;
             }
         }
     }
@@ -1302,8 +1301,7 @@ log_writer_flush(LogWriter *self, LogWriterFlushMode flush_mode)
         }
       scratch_buffers_reclaim_marked(mark);
 
-      if (!write_error)
-        stats_counter_inc(self->metrics.written_messages);
+      stats_counter_inc(self->metrics.written_messages);
     }
 
   if (write_error)
