@@ -189,6 +189,28 @@ def test_suppressed_errors_are_not_in_failure_info(syslog_ng, config, suppressed
     assert errors == ["bailing out due to a falsy expr: false"]
 
 
+@pytest.mark.parametrize(
+    "failing_statement", [
+        "d = {}; m = glob_match(isset(d.a.b), nonexisting);",
+        "m = glob_match(regexp_search(other, /foo/), nonexisting);",
+        "m = glob_match(regexp_subst(5, /a/, 'b'), nonexisting);",
+        "s = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!'; m = glob_match(s =~ /^(a+)+$/, nonexisting);",
+        "switch (5) { case other: a = 1; default: b = nonexisting; };",
+        "r = otel_resource(); m = glob_match(set_fields(r, overrides={\"dropped_attributes_count\": [\"invalid\", 5]}), nonexisting);",
+    ], ids=[
+        "isset",
+        "regexp_search",
+        "regexp_subst",
+        "regexp_match_limit",
+        "switch_case",
+        "set_fields",
+    ],
+)
+def test_errors_suppressed_before_a_failure_in_the_same_statement(syslog_ng, config, failing_statement):
+    errors = _get_errors_of_failing_block(syslog_ng, config, failing_statement)
+    assert errors[0] == 'No such variable: "nonexisting"'
+
+
 def test_isset_keeps_the_errors_of_earlier_arguments(syslog_ng, config):
     errors = _get_errors_of_failing_block(syslog_ng, config, 'd = {}; m = glob_match(nonexisting, isset(d.p) ? d.p : "*");')
     assert errors[0] == 'No such variable: "nonexisting"'
