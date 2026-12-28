@@ -242,7 +242,7 @@ filterx_eval_format_error_location_tag(gint index)
 }
 
 void
-filterx_eval_dump_errors(const gchar *message)
+_filterx_eval_dump_and_clear_errors(const gchar *message)
 {
   if (debug_flag)
     {

@@ -65,7 +65,7 @@ _assign_eval(FilterXExpr *s)
 static inline FilterXObject *
 _suppress_error(void)
 {
-  filterx_eval_dump_errors("FilterX: null coalesce assignment suppressing error");
+  filterx_eval_dump_and_clear_errors("FilterX: null coalesce assignment suppressing error");
 
   return filterx_null_new();
 }

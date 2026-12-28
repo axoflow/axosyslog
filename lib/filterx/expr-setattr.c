@@ -73,7 +73,7 @@ error:
 static inline FilterXObject *
 _suppress_error(void)
 {
-  filterx_eval_dump_errors("FilterX: null coalesce assignment suppressing error");
+  filterx_eval_dump_and_clear_errors("FilterX: null coalesce assignment suppressing error");
 
   return filterx_null_new();
 }
@@ -209,6 +209,8 @@ static inline FilterXIRValue
 _emit_setattr_call(FilterXSetAttr *self, FilterXJIT *jit, const gchar *fn_name)
 {
   FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
+  FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
+  FilterXIRValue block = filterx_jit_ir_get_current_block(jit);
 
   /* NOTE: we need to fork the rhs first, so that the lhs will notice it is
    * shared and can clone accordingly.  This is needed to make sure
@@ -217,7 +219,25 @@ _emit_setattr_call(FilterXSetAttr *self, FilterXJIT *jit, const gchar *fn_name)
 
   FilterXIRValue rhs = filterx_expr_compile_or_eval(self->new_value, jit);
   FilterXIRValue cloned = fx_jit_emit_object_cow_fork2(jit, rhs);
-  FilterXIRValue lhs = filterx_expr_compile_or_eval_typed(self->object, jit);
+
+  /* the object is not evaluated if the rhs failed, just like in _setattr_eval() */
+  FilterXIRSequence eval_object = filterx_jit_ir_create_sequence(jit, "setattr_eval_object", block);
+  FilterXIRSequence store = filterx_jit_ir_create_sequence(jit, "setattr_store", block);
+  FilterXIRSequence rhs_seq = LLVMGetInsertBlock(ir);
+  LLVMBuildCondBr(ir, LLVMBuildIsNull(ir, cloned, "rhs_is_null"), store, eval_object);
+
+  filterx_jit_ir_add_sequence_to_block(jit, eval_object, block);
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, eval_object);
+  FilterXIRValue object = filterx_expr_compile_or_eval_typed(self->object, jit);
+  FilterXIRSequence object_seq = LLVMGetInsertBlock(ir);
+  LLVMBuildBr(ir, store);
+
+  filterx_jit_ir_add_sequence_to_block(jit, store, block);
+  filterx_jit_ir_set_insert_point_to_sequence_tail(jit, store);
+  FilterXIRValue lhs = LLVMBuildPhi(ir, ffi->ptr_ty, "setattr_object");
+  FilterXIRValue incoming_values[] = { LLVMConstNull(ffi->ptr_ty), object };
+  FilterXIRSequence incoming_blocks[] = { rhs_seq, object_seq };
+  LLVMAddIncoming(lhs, incoming_values, incoming_blocks, 2);
 
   FilterXIRValue args[] = { fx_jit_emit_const_ptr(jit, self), lhs, cloned };
   FilterXIRType param_tys[] = { ffi->ptr_ty, ffi->ptr_ty, ffi->ptr_ty };

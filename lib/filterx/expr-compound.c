@@ -40,8 +40,14 @@ typedef struct _FilterXCompoundExpr
 } FilterXCompoundExpr;
 
 static inline gboolean
-_process_expr_result(FilterXExpr *expr, FilterXObject *result)
+_process_expr_result(FilterXExpr *expr, FilterXObject *result, FilterXEvalContext *context)
 {
+  /* Evaluation stops at the first failure that is not suppressed.  This one
+   * returned a value, even if a falsy one, so any error it left behind is a
+   * suppressed one. */
+  if (G_UNLIKELY(context->error_count))
+    filterx_eval_dump_and_clear_errors("FilterX: statement suppressing error");
+
   gboolean success = expr->ignore_falsy_result || filterx_object_truthy(result);
 
   if (((!success && debug_flag) || trace_flag) && !expr->suppress_from_trace)
@@ -81,14 +87,14 @@ _process_expr_result(FilterXExpr *expr, FilterXObject *result)
 }
 
 static gboolean
-_eval_expr(FilterXExpr *expr, FilterXObject **result)
+_eval_expr(FilterXExpr *expr, FilterXObject **result, FilterXEvalContext *context)
 {
   *result = filterx_expr_eval(expr);
 
   if (!(*result))
     return FALSE;
 
-  return _process_expr_result(expr, *result);
+  return _process_expr_result(expr, *result, context);
 }
 
 static inline gboolean
@@ -117,7 +123,7 @@ _eval_exprs(FilterXCompoundExpr *self, FilterXObject **result, gsize start_index
       filterx_object_unref(*result);
 
       FilterXExpr *expr = filterx_expr_list_index_fast(&self->exprs, i);
-      if (!_eval_expr(expr, result))
+      if (!_eval_expr(expr, result, context))
         return FALSE;
 
       if (_is_control_modifier_set(context))
@@ -272,7 +278,7 @@ fx_jit_process_expr_result(FilterXObject *current_result, FilterXExpr *child,
       return FXC_STEP_STOP_FALSE;
     }
 
-  if (!_process_expr_result(child, current_result))
+  if (!_process_expr_result(child, current_result, context))
     {
       filterx_object_unref(current_result);
       *last_result = NULL;

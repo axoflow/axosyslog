@@ -119,7 +119,7 @@ _set_with_fallbacks(FilterXObject *dict, FilterXObject *key, GPtrArray *values)
       FilterXObject *value_obj = filterx_expr_eval(value);
       if (!value_obj)
         {
-          filterx_eval_dump_errors("FilterX: set_fields(): eval error, skipping");
+          filterx_eval_dump_and_clear_errors("FilterX: set_fields(): eval error, skipping");
           continue;
         }
 
@@ -139,6 +139,7 @@ _set_with_fallbacks(FilterXObject *dict, FilterXObject *key, GPtrArray *values)
           msg_debug("FilterX: set_fields(): object set-subscript error, skipping",
                     evt_tag_str("key", _object_to_string(key)),
                     evt_tag_str("value", _object_to_string(value_obj_cloned)));
+          filterx_eval_dump_and_clear_errors("FilterX: set_fields() suppressing error");
           filterx_object_unref(value_obj_cloned);
           continue;
         }

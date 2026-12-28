@@ -60,6 +60,8 @@ _regexp_match_eval(FilterXExpr *s)
   result = filterx_boolean_new(matched != self->invert);
 
 exit:
+  if (result)
+    filterx_eval_dump_and_clear_errors("FilterX: =~ suppressing error");
   filterx_expr_rematch_state_cleanup(&state);
   return result;
 }

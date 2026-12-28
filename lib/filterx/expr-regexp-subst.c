@@ -220,6 +220,8 @@ _subst_eval(FilterXExpr *s)
   result = _replace_matches(self, &state);
 
 exit:
+  if (result)
+    filterx_eval_dump_and_clear_errors("FilterX: regexp_subst() suppressing error");
   filterx_expr_rematch_state_cleanup(&state);
   return result;
 }

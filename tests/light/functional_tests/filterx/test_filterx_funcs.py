@@ -798,6 +798,20 @@ def test_set_fields(config, syslog_ng):
     assert file_final.read_log() == '{"foo":"foo_override","bar":"bar_exists","bax":"","bax2":"non-null","baz":"baz_override","almafa":"almafa_default"}'
 
 
+def test_set_fields_falls_back_when_the_target_rejects_a_value(config, syslog_ng):
+    (file_final,) = create_config(
+        config, r"""
+    r = otel_resource();
+    set_fields(r, overrides={"dropped_attributes_count": ["invalid", 5]});
+    $MSG = r.dropped_attributes_count;
+    """,
+    )
+    syslog_ng.start(config)
+
+    assert file_final.get_stats()["processed"] == 1
+    assert file_final.read_log() == "5"
+
+
 def compile_protobuf_schema(testcase_dir: Path, schema_file_path: Path) -> Path:
     descriptor_set_path = testcase_dir / "schema.pb"
     subprocess.run(

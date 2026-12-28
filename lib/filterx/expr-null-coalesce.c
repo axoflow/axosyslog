@@ -45,7 +45,7 @@ _eval_null_coalesce(FilterXExpr *s)
           && filterx_message_value_get_type(lhs_object) == LM_VT_NULL))
     {
       if (!lhs_object)
-        filterx_eval_dump_errors("FilterX: null coalesce suppressing error");
+        filterx_eval_dump_and_clear_errors("FilterX: null coalesce suppressing error");
 
       FilterXObject *rhs_object = filterx_expr_eval(self->super.rhs);
       filterx_object_unref(lhs_object);

@@ -209,20 +209,43 @@ _simple_function_compile(FilterXExpr *s, FilterXJIT *jit)
   FilterXJITFFI *ffi = filterx_jit_get_ffi(jit);
   FilterXIRBuilder ir = filterx_jit_get_ir_builder(jit);
 
+  FilterXIRValue block = filterx_jit_ir_get_current_block(jit);
+
   gsize args_len = self->args->len;
   LLVMValueRef args_ptr;
 
   if (args_len > 0)
     {
+      LLVMValueRef slots[args_len];
+
       args_ptr = LLVMBuildArrayAlloca(ir, ffi->ptr_ty, LLVMConstInt(ffi->i64_ty, args_len, FALSE), "simple_args");
+      for (gsize i = 0; i < args_len; i++)
+        {
+          LLVMValueRef idx = LLVMConstInt(ffi->i64_ty, i, FALSE);
+          slots[i] = LLVMBuildGEP2(ir, ffi->ptr_ty, args_ptr, &idx, 1, "");
+          LLVMBuildStore(ir, LLVMConstNull(ffi->ptr_ty), slots[i]);
+        }
+
+      /* stop at the first argument that fails, just like _simple_eval(): the
+       * rest remains NULL, which fx_jit_do_simple_function() copes with */
+      FilterXIRSequence call = filterx_jit_ir_create_sequence(jit, "simple_function_call", block);
       for (gsize i = 0; i < args_len; i++)
         {
           FilterXExpr *arg_expr = g_ptr_array_index(self->args, i);
           LLVMValueRef arg_val = filterx_expr_compile_or_eval_typed(arg_expr, jit);
-          LLVMValueRef idx = LLVMConstInt(ffi->i64_ty, i, FALSE);
-          LLVMValueRef slot = LLVMBuildGEP2(ir, ffi->ptr_ty, args_ptr, &idx, 1, "");
-          LLVMBuildStore(ir, arg_val, slot);
+          LLVMBuildStore(ir, arg_val, slots[i]);
+
+          if (i + 1 == args_len || filterx_expr_is_literal(arg_expr))
+            continue;
+
+          FilterXIRSequence next_arg = filterx_jit_ir_create_sequence(jit, "simple_function_next_arg", block);
+          LLVMBuildCondBr(ir, LLVMBuildIsNull(ir, arg_val, "arg_is_null"), call, next_arg);
+          filterx_jit_ir_add_sequence_to_block(jit, next_arg, block);
+          filterx_jit_ir_set_insert_point_to_sequence_tail(jit, next_arg);
         }
+      LLVMBuildBr(ir, call);
+      filterx_jit_ir_add_sequence_to_block(jit, call, block);
+      filterx_jit_ir_set_insert_point_to_sequence_tail(jit, call);
     }
   else
     {

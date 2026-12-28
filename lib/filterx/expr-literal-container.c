@@ -159,10 +159,8 @@ _literal_container_optimize(FilterXExpr *s)
     }
   FilterXObject *container = self->eval_early(self);
   if (!container)
-    {
-      filterx_eval_clear_errors();
-      return NULL;
-    }
+    return NULL;
+
   if (literal)
     {
       /* self may have other references that still evaluate it, without a sparse_container */
@@ -400,7 +398,7 @@ _literal_dict_store_elem(FilterXLiteralContainer *self, FilterXObject *dict_ref,
     {
       if (!value)
         {
-          filterx_eval_dump_errors("FilterX: null coalesce assignment suppressing error");
+          filterx_eval_dump_and_clear_errors("FilterX: null coalesce assignment suppressing error");
         }
       else if (filterx_object_extract_null(value))
         {
