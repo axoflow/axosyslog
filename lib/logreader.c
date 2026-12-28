@@ -44,6 +44,7 @@ log_reader_set_peer_addr(LogReader *s, GSockAddr *peer_addr)
 
   g_sockaddr_unref(self->peer_addr);
   self->peer_addr = g_sockaddr_ref(peer_addr);
+  self->peer_addr_formatted.valid = FALSE;
 }
 
 void
@@ -450,6 +451,27 @@ _log_reader_insert_msg_length_stats(LogReader *self, gsize len)
   stats_aggregator_add_data_point(self->average_messages_size, len);
 }
 
+/* $PEERIP and $PEERPORT are the same for the entire connection */
+static inline void
+_set_peer_values(LogReader *self, LogMessage *msg)
+{
+  if (!self->peer_addr_formatted.valid)
+    {
+      gchar *ip = self->peer_addr_formatted.ip;
+      gchar *port = self->peer_addr_formatted.port;
+
+      g_sockaddr_format(self->peer_addr, ip, sizeof(self->peer_addr_formatted.ip), GSA_ADDRESS_ONLY);
+      self->peer_addr_formatted.ip_len = strlen(ip);
+      self->peer_addr_formatted.port_len =
+        format_uint64_into_padded_buffer(port, sizeof(self->peer_addr_formatted.port), 0, ' ', 10,
+                                         g_sockaddr_get_port(self->peer_addr));
+      self->peer_addr_formatted.valid = TRUE;
+    }
+
+  log_msg_set_value(msg, LM_V_PEER_IP, self->peer_addr_formatted.ip, self->peer_addr_formatted.ip_len);
+  log_msg_set_value(msg, LM_V_PEER_PORT, self->peer_addr_formatted.port, self->peer_addr_formatted.port_len);
+}
+
 static inline void
 _set_addresses(LogReader *self, LogMessage *msg, LogTransportAuxData *aux)
 {
@@ -462,14 +484,7 @@ _set_addresses(LogReader *self, LogMessage *msg, LogTransportAuxData *aux)
   if (!self->peer_addr)
     goto set;
 
-  gchar buf[MAX_SOCKADDR_STRING];
-
-  const gchar *ip = g_sockaddr_format(self->peer_addr, buf, sizeof(buf), GSA_ADDRESS_ONLY);
-  log_msg_set_value(msg, LM_V_PEER_IP, ip, -1);
-
-  guint16 port = g_sockaddr_get_port(self->peer_addr);
-  gint len = format_uint64_into_padded_buffer(buf, sizeof(buf), 0, ' ', 10, port);
-  log_msg_set_value(msg, LM_V_PEER_PORT, buf, len);
+  _set_peer_values(self, msg);
 
 set:
   log_msg_set_saddr(msg, source_addr);

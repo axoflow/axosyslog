@@ -65,6 +65,14 @@ struct _LogReader
   LogReaderOptions *options;
   PollEvents *poll_events;
   GSockAddr *peer_addr;
+  struct
+  {
+    gboolean valid;
+    gchar ip[MAX_SOCKADDR_STRING];
+    gsize ip_len;
+    gchar port[8];
+    gsize port_len;
+  } peer_addr_formatted;
   GSockAddr *local_addr;
   StatsAggregator *max_message_size;
   StatsAggregator *average_messages_size;
