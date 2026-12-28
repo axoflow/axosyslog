@@ -415,6 +415,36 @@ def test_declared_variables_are_retained_across_scopes_and_junctions(config, sys
     assert file_true.read_log() == "barka"
 
 
+def test_vars_does_not_list_variables_unset_in_a_branch(config, syslog_ng):
+    (file_true, file_false, file_final) = create_config(
+        config, init_exprs=[
+            """
+                declare kept = "kept";
+                declare declared = "from parent";
+                $message_tied = "from parent";
+            """,
+        ], true_exprs=[
+            """
+                unset(declared);
+                unset($message_tied);
+                $MSG = vars();
+            """,
+        ], final_exprs=[
+            """
+                $MSG = vars(exclude_msg_values=true);
+            """,
+        ],
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert file_true.read_log() == '{"kept":"kept"}'
+
+    assert file_final.get_stats()["processed"] == 1
+    assert file_final.read_log() == '{"kept":"kept"}'
+
+
 def test_changes_in_abandoned_branches_are_ignored(config, syslog_ng):
     (file_true, file_false, file_final) = create_config(
         config, init_exprs=[

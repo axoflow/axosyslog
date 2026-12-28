@@ -176,14 +176,15 @@ filterx_scope_foreach_variable_readonly(FilterXScope *self, FilterXScopeForeachF
         {
           FilterXVariable *variable = &scope->variables[i];
 
-          if (!variable->variable_type || !variable->value)
+          if (!variable->variable_type)
+            continue;
+
+          /* the nearest scope wins, like in a lookup, even if the variable is unset or stale there */
+          if (!g_hash_table_add(already_found, GSIZE_TO_POINTER(variable->handle)))
             continue;
 
           /* NOTE: we validate against @self */
-          if (!_validate_variable(self, variable))
-            continue;
-
-          if (g_hash_table_contains(already_found, GSIZE_TO_POINTER(variable->handle)))
+          if (!variable->value || !_validate_variable(self, variable))
             continue;
 
           /* objects are not pulled into the current scope (not cloned), so this is a readonly view */
@@ -192,8 +193,6 @@ filterx_scope_foreach_variable_readonly(FilterXScope *self, FilterXScopeForeachF
               result = FALSE;
               goto exit;
             }
-
-          g_hash_table_add(already_found, GSIZE_TO_POINTER(variable->handle));
         }
     }
 
