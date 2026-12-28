@@ -23,6 +23,7 @@
 #############################################################################
 import json
 import os
+import time
 
 import pytest
 from test_filterx import create_config
@@ -77,6 +78,38 @@ def test_filterx_cache_json_file_reloads_its_content_automatically_on_atomic_wri
     os.rename(cache_json_file_path_tmp, cache_json_file_path)
 
     assert destination.read_until_logs(["atomic write"])
+
+
+def test_filterx_cache_json_file_reloads_its_content_when_replaced_again_within_the_same_second(syslog_ng, config):
+    cache_json_file_path = "./c.json"
+    cache_json_file_path_tmp = "./c.json.tmp"
+
+    def replace_json_file(msg, mtime_ns):
+        with open(cache_json_file_path_tmp, "w") as file:
+            file.write(json.dumps({"msg": msg}))
+        os.utime(cache_json_file_path_tmp, ns=(mtime_ns, mtime_ns))
+        os.rename(cache_json_file_path_tmp, cache_json_file_path)
+
+    source = config.create_example_msg_generator_source(num=10)
+    filterx = config.create_filterx(f"""
+        cached = cache_json_file("{cache_json_file_path}");
+        $MSG = cached.msg;
+""")
+    destination = config.create_file_destination(file_name="output.log", template='"$MSG\n"')
+
+    config.create_logpath(statements=[source, filterx, destination])
+
+    mtime_ns = int(time.time()) * 10**9
+    replace_json_file("v0", mtime_ns)
+
+    syslog_ng.start(config)
+    assert destination.read_until_logs(["v0"])
+
+    replace_json_file("v1", mtime_ns + 10**8)
+    assert destination.read_until_logs(["v1"])
+
+    replace_json_file("v2", mtime_ns + 2 * 10**8)
+    assert destination.read_until_logs(["v2"])
 
 
 def test_filterx_cache_json_file_reload_with_nested_object(syslog_ng, config):
