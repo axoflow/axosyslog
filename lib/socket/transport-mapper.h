@@ -26,6 +26,7 @@
 
 #include "socket-options.h"
 #include "transport/transport-stack.h"
+#include "logproto/logproto-server.h"
 #include "gsockaddr.h"
 
 typedef struct _TransportMapper TransportMapper;
@@ -47,6 +48,8 @@ struct _TransportMapper
   /* the user visible summary of the transport, to be put into $TRANSPORT */
   gchar *transport_name;
   gsize transport_name_len;
+  /* used instead of transport_name if the logproto detects the transport */
+  const LogProtoTransportNames *detected_transport_names;
   gint stats_source;
 
   gboolean (*apply_transport)(TransportMapper *self, GlobalConfig *cfg);
