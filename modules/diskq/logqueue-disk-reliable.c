@@ -28,8 +28,6 @@
 #include "messages.h"
 #include "scratch-buffers.h"
 
-/*pessimistic default for reliable disk queue 10000 x 16 kbyte*/
-#define PESSIMISTIC_FLOW_CONTROL_WINDOW_BYTES 10000 * 16 *1024
 #define ENTRIES_PER_MSG_IN_MEM_Q 3
 
 #define LOG_PATH_OPTIONS_FOR_BACKLOG GINT_TO_POINTER(0x80000000)
@@ -544,10 +542,6 @@ log_queue_disk_reliable_new(DiskQueueOptions *options, const gchar *filename, co
   LogQueueDiskReliable *self = g_new0(LogQueueDiskReliable, 1);
   log_queue_disk_init_instance(&self->super, options, "SLRQ", filename, persist_name, stats_level,
                                driver_sck_builder, queue_sck_builder);
-  if (options->flow_control_window_bytes < 0)
-    {
-      options->flow_control_window_bytes = PESSIMISTIC_FLOW_CONTROL_WINDOW_BYTES;
-    }
   self->flow_control_window = g_queue_new();
   self->backlog = g_queue_new();
   self->front_cache = g_queue_new();

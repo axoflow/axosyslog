@@ -36,6 +36,9 @@
 
 #define DISKQ_PLUGIN_NAME "diskq"
 
+/* pessimistic default for reliable disk queue 10000 x 16 kbyte */
+#define PESSIMISTIC_FLOW_CONTROL_WINDOW_BYTES (10000 * 16 * 1024)
+
 struct _DiskQDestPlugin
 {
   LogDriverPlugin super;
@@ -306,8 +309,12 @@ _attach(LogDriverPlugin *s, LogDriver *d)
       self->options.capacity_bytes = MIN_CAPACITY_BYTES;
     }
 
+  /* set the defaults before acquiring a queue, as it is only kept at reload if its options are the same */
   if (self->options.front_cache_size < 0)
     self->options.front_cache_size = 1000;
+
+  if (self->options.reliable && self->options.flow_control_window_bytes < 0)
+    self->options.flow_control_window_bytes = PESSIMISTIC_FLOW_CONTROL_WINDOW_BYTES;
 
   if (!_set_truncate_size_ratio_and_prealloc(self, dd))
     return FALSE;

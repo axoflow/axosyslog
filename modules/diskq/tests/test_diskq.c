@@ -26,6 +26,7 @@
 #include "libtest/parameterized.h"
 #include "libtest/queue_utils_lib.h"
 #include "libtest/mock-function.h"
+#include "libtest/grab-logging.h"
 #include "test_diskq_tools.h"
 
 #include "logqueue.h"
@@ -35,6 +36,7 @@
 #include "logqueue-disk-non-reliable.h"
 #include "stats/stats-cluster-single.h"
 #include "diskq.h"
+#include "diskq-global-metrics.h"
 #include "logpipe.h"
 #include "apphook.h"
 #include "plugin.h"
@@ -534,10 +536,20 @@ StaticParameterizedTest(diskq_tester_parameters_t *parameters, test_diskq_statis
   disk_queue_options_destroy(&options);
 }
 
+static GQueue next_filenames = G_QUEUE_INIT;
+
 gchar *
 MOCK_FUNCTION(qdisk_get_next_filename)(const gchar *dir, gboolean reliable)
 {
-  return NULL;
+  return g_queue_pop_head(&next_filenames);
+}
+
+static void
+_add_next_filename(const gchar *filename)
+{
+  /* the name is reserved by creating the file */
+  cr_assert(g_file_set_contents(filename, "", 0, NULL));
+  g_queue_push_tail(&next_filenames, g_strdup(filename));
 }
 
 Test(diskq, test_no_next_filename_in_acquire)
@@ -561,6 +573,99 @@ Test(diskq, test_no_next_filename_in_acquire)
 
   persist_state_cancel(configuration->state);
   unlink(persist_filename);
+}
+
+#define QUEUE_PERSIST_NAME "test_queue"
+
+static LogQueue *
+_acquire_queue(LogDestDriver *driver)
+{
+  StatsClusterKeyBuilder *driver_sck_builder = stats_cluster_key_builder_new();
+  StatsClusterKeyBuilder *queue_sck_builder = stats_cluster_key_builder_new();
+  LogQueue *queue = log_dest_driver_acquire_queue(driver, QUEUE_PERSIST_NAME, STATS_LEVEL0, driver_sck_builder,
+                                                  queue_sck_builder);
+  stats_cluster_key_builder_free(driver_sck_builder);
+  stats_cluster_key_builder_free(queue_sck_builder);
+  cr_assert(not(zero(ptr, queue)));
+
+  gchar *persist_qfile_name = persist_state_lookup_string(configuration->state, QUEUE_PERSIST_NAME, NULL, NULL);
+  cr_assert_str_eq(persist_qfile_name, log_queue_disk_get_filename(queue));
+  g_free(persist_qfile_name);
+  return queue;
+}
+
+typedef struct _ReloadParams
+{
+  gboolean reliable;
+  /* flow-control-window-bytes(), -1 if it is not set in the configuration */
+  gint old_window;
+  gint new_window;
+  gboolean is_kept;
+  gchar filename[32];
+} ReloadParams;
+
+static ReloadParams reload_params[] =
+{
+  { .reliable = TRUE,  .old_window = -1,   .new_window = -1,   .is_kept = TRUE,  .filename = "syslog-ng-96001.rqf" },
+  { .reliable = TRUE,  .old_window = 1000, .new_window = 1000, .is_kept = TRUE,  .filename = "syslog-ng-96002.rqf" },
+  { .reliable = TRUE,  .old_window = 1000, .new_window = 2000, .is_kept = FALSE, .filename = "syslog-ng-96003.rqf" },
+  { .reliable = TRUE,  .old_window = 1000, .new_window = -1,   .is_kept = FALSE, .filename = "syslog-ng-96004.rqf" },
+  { .reliable = FALSE, .old_window = -1,   .new_window = -1,   .is_kept = TRUE,  .filename = "syslog-ng-96005.qf" },
+};
+
+static LogDestDriver *
+_create_driver_of_new_config(gboolean reliable, gint flow_control_window_bytes)
+{
+  LogDestDriver *driver = g_new0(LogDestDriver, 1);
+  log_dest_driver_init_instance(driver, configuration);
+
+  DiskQDestPlugin *plugin = diskq_dest_plugin_new();
+  DiskQueueOptions *options = diskq_get_options(plugin);
+  disk_queue_options_capacity_bytes_set(options, MIN_CAPACITY_BYTES);
+  disk_queue_options_reliable_set(options, reliable);
+  disk_queue_options_set_dir(options, ".");
+  if (flow_control_window_bytes >= 0)
+    disk_queue_options_flow_control_window_bytes_set(options, flow_control_window_bytes);
+  cr_assert(log_driver_add_plugin(&driver->super, (LogDriverPlugin *) plugin));
+  cr_assert(log_pipe_init(&driver->super.super));
+  return driver;
+}
+
+StaticParameterizedTest(ReloadParams *params, reload_params, diskq,
+                        queue_is_only_reopened_at_reload_if_its_options_changed)
+{
+  /* must not look like a queue file */
+  gchar *persist_filename = g_strdup_printf("reload_test_%d.persist", atoi(params->filename + strlen("syslog-ng-")));
+  unlink(persist_filename);
+  configuration->state = persist_state_new(persist_filename);
+  cr_assert(persist_state_start(configuration->state));
+  configuration->persist = persist_config_new();
+  diskq_global_metrics_init();
+  _add_next_filename(params->filename);
+  start_grabbing_messages();
+
+  LogDestDriver *driver = _create_driver_of_new_config(params->reliable, params->old_window);
+  _acquire_queue(driver);
+  assert_grabbed_log_contains("disk-buffer state");
+  cr_assert(log_pipe_deinit(&driver->super.super));
+
+  reset_grabbed_messages();
+  LogDestDriver *new_driver = _create_driver_of_new_config(params->reliable, params->new_window);
+  LogQueue *queue = _acquire_queue(new_driver);
+  cr_assert(eq(int, !find_grabbed_message("disk-buffer state"), params->is_kept));
+  cr_assert_str_eq(log_queue_disk_get_filename(queue), params->filename);
+
+  stop_grabbing_messages();
+  /* the same order as in the main loop: the queues use the options of the driver until they are freed */
+  persist_config_free(configuration->persist);
+  configuration->persist = NULL;
+  cr_assert(log_pipe_unref(&driver->super.super));
+  cr_assert(log_pipe_deinit(&new_driver->super.super));
+  cr_assert(log_pipe_unref(&new_driver->super.super));
+  persist_state_cancel(configuration->state);
+  unlink(persist_filename);
+  unlink(params->filename);
+  g_free(persist_filename);
 }
 
 static void
