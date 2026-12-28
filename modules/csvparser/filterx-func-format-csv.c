@@ -113,8 +113,11 @@ _handle_dict_input(FilterXFunctionFormatCSV *self, FilterXObject *csv_data, GStr
   if (self->columns)
     {
       FilterXObject *cols = filterx_expr_eval(self->columns);
+      if (!cols)
+        return FALSE;
+
       FilterXObject *cols_unwrapped = filterx_ref_unwrap_ro(cols);
-      if (!cols || !filterx_object_is_type(cols_unwrapped, &FILTERX_TYPE_NAME(sequence)) || !filterx_object_len(cols, &size))
+      if (!filterx_object_is_type(cols_unwrapped, &FILTERX_TYPE_NAME(sequence)) || !filterx_object_len(cols, &size))
         {
           filterx_object_unref(cols);
           filterx_eval_push_error_info_printf("Failed to evaluate format_csv()",
