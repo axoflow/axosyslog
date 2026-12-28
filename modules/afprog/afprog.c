@@ -612,6 +612,7 @@ afprogram_dd_init(LogPipe *s)
       return TRUE;
     }
 
+  log_writer_msg_rewind(self->writer);
   return afprogram_dd_reopen(self);
 }
 
