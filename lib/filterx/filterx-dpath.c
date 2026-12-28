@@ -140,7 +140,12 @@ filterx_dpath_elem_get_or_create(FilterXObject *dict, FilterXDPathElement *elem)
     return value;
 
   value = filterx_dict_new();
-  filterx_dpath_elem_set(dict, elem, &value);
+  if (!filterx_dpath_elem_set(dict, elem, &value))
+    {
+      filterx_object_unref(value);
+      return NULL;
+    }
+
   return value;
 }
 

@@ -1041,6 +1041,23 @@ def test_plus_of_incompatible_literals_does_not_crash(config, syslog_ng):
     assert file_false.get_stats()["processed"] == 1
 
 
+@pytest.mark.parametrize(
+    "statement", [
+        "dpath(d[null].x) = 1;",
+        "dpath(d[null]) += {\"x\": 1};",
+    ], ids=[
+        "assign",
+        "plus_assign",
+    ],
+)
+def test_dpath_fails_when_an_element_cannot_be_stored(config, syslog_ng, statement):
+    (file_true, file_false) = create_config(config, "d = {}; " + statement)
+    syslog_ng.start(config)
+
+    assert "processed" not in file_true.get_stats()
+    assert file_false.get_stats()["processed"] == 1
+
+
 def test_unset_value_not_in_scope_yet(config, syslog_ng):
     (file_true, file_false) = create_config(
         config, """
