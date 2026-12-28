@@ -23,6 +23,7 @@
 #include <criterion/new/assert.h>
 #include "libtest/filterx-lib.h"
 #include "libtest/fake-time.h"
+#include "timeutils/cache.h"
 
 #include "filterx/object-datetime.h"
 #include "filterx/object-primitive.h"
@@ -440,6 +441,42 @@ Test(filterx_datetime, test_filterx_datetime_strptime_with_non_literal_format)
 
   FilterXExpr *func_expr = filterx_function_strptime_new(filterx_function_args_new(args, NULL), NULL);
   cr_assert(zero(ptr, func_expr), "%p", func_expr);
+}
+
+Test(filterx_datetime, test_filterx_datetime_parse_tai64n)
+{
+  const gchar *labels[] = { "@400000006b12b95d109df994", "400000006b12b95d109df994" };
+
+  for (gint i = 0; i < G_N_ELEMENTS(labels); i++)
+    {
+      FilterXObject *args[] = { filterx_string_new(labels[i], -1) };
+      FilterXObject *obj = filterx_simple_function_parse_tai64n(NULL, args, G_N_ELEMENTS(args));
+      cr_assert(filterx_object_is_type(obj, &FILTERX_TYPE_NAME(datetime)), "label: %s", labels[i]);
+
+      UnixTime ut = filterx_datetime_get_value(obj);
+      cr_assert(eq(i64, ut.ut_sec, 1796389203));
+      cr_assert(eq(u32, ut.ut_usec, 278788));
+      cr_assert(eq(i32, ut.ut_gmtoff, get_local_timezone_ofs(1796389203)));
+
+      filterx_simple_function_free_args(args, G_N_ELEMENTS(args));
+      filterx_object_unref(obj);
+    }
+}
+
+Test(filterx_datetime, test_filterx_datetime_parse_tai64n_invalid)
+{
+  const gchar *labels[] = { "", "@400000006b12b95d109df99", "@400000006b12b95d109df994 trailing", "2024-03-18T12:34:00Z" };
+
+  for (gint i = 0; i < G_N_ELEMENTS(labels); i++)
+    {
+      FilterXObject *args[] = { filterx_string_new(labels[i], -1) };
+      cr_assert(zero(ptr, filterx_simple_function_parse_tai64n(NULL, args, G_N_ELEMENTS(args))), "label: %s", labels[i]);
+      filterx_simple_function_free_args(args, G_N_ELEMENTS(args));
+    }
+
+  FilterXObject *args[] = { filterx_integer_new(1) };
+  cr_assert(zero(ptr, filterx_simple_function_parse_tai64n(NULL, args, G_N_ELEMENTS(args))));
+  filterx_simple_function_free_args(args, G_N_ELEMENTS(args));
 }
 
 static void

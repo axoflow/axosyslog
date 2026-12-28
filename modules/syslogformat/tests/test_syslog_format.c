@@ -254,6 +254,84 @@ Test(syslog_format, rfc3164_error_missing_timestamp)
   log_msg_unref(msg);
 }
 
+static LogMessage *
+_parse_tai64n_message(const gchar *data)
+{
+  LogMessage *msg = log_msg_new_empty();
+  gsize problem_position;
+
+  cr_assert(syslog_format_handler(&parse_options, msg, (const guchar *) data, strlen(data), &problem_position));
+  return msg;
+}
+
+Test(syslog_format, rfc3164_tai64n_label_is_parsed_as_timestamp)
+{
+  parse_options.flags &= ~LP_EXPECT_HOSTNAME;
+  parse_options.flags |= LP_NO_PARSE_PROGRAM;
+
+  LogMessage *msg = _parse_tai64n_message("@400000006b12b95d109df994 new msg 786602");
+
+  /* 2026-12-04T13:00:03.278788500Z */
+  cr_assert(eq(i64, msg->timestamps[LM_TS_STAMP].ut_sec, 1796389203));
+  cr_assert(eq(u32, msg->timestamps[LM_TS_STAMP].ut_usec, 278788));
+  assert_log_message_value_by_name(msg, "HOST", "");
+  assert_log_message_value_by_name(msg, "PROGRAM", "");
+  assert_log_message_value_by_name(msg, "MSG", "new msg 786602");
+  assert_log_message_doesnt_have_tag(msg, "syslog.missing_timestamp");
+  log_msg_unref(msg);
+
+  msg = _parse_tai64n_message("@400000006b12b95d13d0a3b4 delivery 1212: success: did_1+0+0/");
+  cr_assert(eq(i64, msg->timestamps[LM_TS_STAMP].ut_sec, 1796389203));
+  cr_assert(eq(u32, msg->timestamps[LM_TS_STAMP].ut_usec, 332440));
+  assert_log_message_value_by_name(msg, "MSG", "delivery 1212: success: did_1+0+0/");
+  log_msg_unref(msg);
+}
+
+Test(syslog_format, rfc3164_tai64n_label_with_default_flags_parses_host_and_program)
+{
+  LogMessage *msg = _parse_tai64n_message("@400000006b12e75301ff5c34 query 5996 0a110080:de4d:69b9 1 www.syslog-ng.com.");
+
+  cr_assert(eq(i64, msg->timestamps[LM_TS_STAMP].ut_sec, 1796400969));
+  cr_assert(eq(u32, msg->timestamps[LM_TS_STAMP].ut_usec, 33512));
+  assert_log_message_value_by_name(msg, "HOST", "query");
+  assert_log_message_value_by_name(msg, "PROGRAM", "5996");
+  assert_log_message_value_by_name(msg, "MSG", "0a110080:de4d:69b9 1 www.syslog-ng.com.");
+  log_msg_unref(msg);
+}
+
+Test(syslog_format, rfc3164_tai64n_label_with_no_parse_date_is_skipped)
+{
+  parse_options.flags &= ~LP_EXPECT_HOSTNAME;
+  parse_options.flags |= LP_NO_PARSE_PROGRAM | LP_NO_PARSE_DATE;
+
+  LogMessage *msg = log_msg_new_empty();
+  msg->timestamps[LM_TS_RECVD].ut_sec = 1234567890;
+  gsize problem_position;
+  const gchar *data = "@400000006b12b95d109df994 new msg 786602";
+  cr_assert(syslog_format_handler(&parse_options, msg, (const guchar *) data, strlen(data), &problem_position));
+
+  cr_assert(ne(i64, msg->timestamps[LM_TS_STAMP].ut_sec, 1796389203));
+  assert_log_message_value_by_name(msg, "MSG", "new msg 786602");
+  log_msg_unref(msg);
+}
+
+Test(syslog_format, rfc3164_invalid_tai64n_label_is_not_a_timestamp)
+{
+  parse_options.flags &= ~LP_EXPECT_HOSTNAME;
+
+  /* one digit short */
+  LogMessage *msg = _parse_tai64n_message("@400000006b12b95d109df99 new msg 786602");
+  assert_log_message_has_tag(msg, "syslog.missing_timestamp");
+  assert_log_message_value_by_name(msg, "PROGRAM", "@400000006b12b95d109df99");
+  assert_log_message_value_by_name(msg, "MSG", "new msg 786602");
+  log_msg_unref(msg);
+
+  /* before 1970 */
+  msg = _parse_tai64n_message("@3fffffff00000000109df994 new msg 786602");
+  assert_log_message_has_tag(msg, "syslog.missing_timestamp");
+  log_msg_unref(msg);
+}
+
 Test(syslog_format, rfc5424_error_invalid_timestamp)
 {
   const gchar *data = "<189>1 2024-09-16Q11:22:33+02:00 host program pid msgid [foo bar=baz] message";

@@ -260,7 +260,21 @@ _syslog_format_parse_timestamp(LogMessage *msg, UnixTime *stamp,
   WallClockTime wct = WALL_CLOCK_TIME_INIT;
 
   if ((parse_flags & LP_SYSLOG_PROTOCOL) == 0)
-    result = scan_rfc3164_timestamp(data, length, &wct);
+    {
+      /* multilog/tai64n style "@4000000063c41f2b1b2a7e4c" label */
+      if (G_UNLIKELY(*length >= 1 && (*data)[0] == '@'))
+        {
+          UnixTime tai_stamp = UNIX_TIME_INIT;
+
+          if (scan_tai64n_timestamp(data, length, &tai_stamp))
+            {
+              if ((parse_flags & LP_NO_PARSE_DATE) == 0)
+                *stamp = tai_stamp;
+              return TRUE;
+            }
+        }
+      result = scan_rfc3164_timestamp(data, length, &wct);
+    }
   else
     {
       if (G_UNLIKELY(*length >= 1 && (*data)[0] == '-'))

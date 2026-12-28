@@ -29,6 +29,7 @@
 #include "timeutils/conv.h"
 #include "timeutils/misc.h"
 #include "timeutils/format.h"
+#include "timeutils/scan-timestamp.h"
 #include "filterx/object-extractor.h"
 #include "filterx/object-string.h"
 #include "filterx/object-primitive.h"
@@ -238,6 +239,39 @@ filterx_simple_function_format_isodate(FilterXExpr *s, FilterXObject *args[], gs
   append_format_wall_clock_time(&wct, buf, TS_FMT_ISO, 6);
 
   return filterx_string_new(buf->str, buf->len);
+}
+
+FilterXObject *
+filterx_simple_function_parse_tai64n(FilterXExpr *s, FilterXObject *args[], gsize args_len)
+{
+  if (!args || args_len != 1)
+    {
+      filterx_simple_function_argument_error(s, "Requires exactly one argument");
+      return NULL;
+    }
+
+  const gchar *str;
+  gsize len;
+  if (!filterx_object_extract_string_as_cstr_len(args[0], &str, &len))
+    {
+      filterx_eval_push_error_info_printf("Failed to parse TAI64N timestamp",
+                                          "parse_tai64n() requires a string argument, got: %s",
+                                          filterx_object_get_type_name(args[0]));
+      return NULL;
+    }
+
+  UnixTime ut = UNIX_TIME_INIT;
+  const guchar *data = (const guchar *) str;
+  gint left = len;
+  if (!scan_tai64n_timestamp(&data, &left, &ut) || left != 0)
+    {
+      filterx_eval_push_error_info_printf("Failed to parse TAI64N timestamp",
+                                          "Expected an optional '@' followed by 24 (or 16) hex digits, got: '%s'",
+                                          str);
+      return NULL;
+    }
+
+  return filterx_datetime_new(&ut);
 }
 
 gboolean
