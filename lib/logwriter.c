@@ -562,6 +562,7 @@ log_writer_stop_watches(LogWriter *self)
     }
 
   log_writer_stop_suspend_timer(self);
+  self->suspended = FALSE;
   log_writer_stop_idle_timer(self);
 }
 
