@@ -176,6 +176,7 @@ struct _MainLoop
 
   struct
   {
+    StatsCounterItem *info;
     StatsCounterItem *last_reload;
     StatsCounterItem *last_successful_reload;
     StatsCounterItem *last_cfgfile_mtime;
@@ -702,9 +703,31 @@ _register_metrics(MainLoop *self)
 }
 
 static void
+_register_info_metric(MainLoop *self)
+{
+  gchar host_id[9];
+  g_snprintf(host_id, sizeof(host_id), "%08x", host_id_get());
+
+  StatsClusterLabel labels[] =
+  {
+    stats_cluster_label("package", SYSLOG_NG_PACKAGE_NAME),
+    stats_cluster_label("version", SYSLOG_NG_VERSION),
+    stats_cluster_label("host_id", host_id),
+  };
+
+  stats_lock();
+  StatsClusterKey k;
+  stats_cluster_single_key_set(&k, METRIC(info), labels, G_N_ELEMENTS(labels));
+  stats_register_counter(0, &k, SC_TYPE_SINGLE_VALUE, &self->metrics.info);
+  stats_counter_set(self->metrics.info, 1);
+  stats_unlock();
+}
+
+static void
 _unregister_metrics(MainLoop *self)
 {
   stats_lock();
+  stats_unregister_counter(&self->metrics.info);
   stats_unregister_counter(&self->metrics.last_reload);
   stats_unregister_counter(&self->metrics.last_successful_reload);
   stats_unregister_counter(&self->metrics.last_cfgfile_mtime);
@@ -856,7 +879,11 @@ void
 main_loop_start(MainLoop *self)
 {
   msg_notice("syslog-ng starting up",
-             evt_tag_str("version", SYSLOG_NG_VERSION));
+             evt_tag_str("version", SYSLOG_NG_VERSION),
+             evt_tag_printf("host_id", "%08x", host_id_get()));
+
+  /* the host ID is only known once the persist file is loaded */
+  _register_info_metric(self);
 
   if (self->options->interactive_mode)
     {

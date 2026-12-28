@@ -43,6 +43,46 @@ def test_internal_source_with_threaded_destination(config, syslog_ng):
     assert example_destination.read_until_logs(["syslog-ng shutting down"])
 
 
+def test_startup_message_contains_the_host_id(config, syslog_ng):
+    internal_source = config.create_internal_source()
+    file_destination = config.create_file_destination(file_name="internal.log", template=r'"${HOSTID} ${MESSAGE}\n"')
+    config.create_logpath(statements=[internal_source, file_destination])
+
+    syslog_ng.start_params.stderr = False
+    syslog_ng.start_params.trace = False
+    syslog_ng.start_params.verbose = False
+
+    syslog_ng.start(config)
+
+    startup_message = file_destination.read_until_logs(["syslog-ng starting up"])[-1]
+    host_id = startup_message.split()[0]
+    assert host_id != "00000000"
+    assert f"host_id='{host_id}'" in startup_message
+
+
+def test_info_metric_identifies_the_instance(config, syslog_ng):
+    internal_source = config.create_internal_source()
+    file_destination = config.create_file_destination(file_name="internal.log")
+    config.create_logpath(statements=[internal_source, file_destination])
+
+    syslog_ng.start_params.stderr = False
+    syslog_ng.start_params.trace = False
+    syslog_ng.start_params.verbose = False
+
+    syslog_ng.start(config)
+
+    startup_message = file_destination.read_until_logs(["syslog-ng starting up"])[-1]
+    samples = config.get_prometheus_samples([MetricFilter("syslogng_info", {})])
+    assert len(samples) == 1
+    assert samples[0].value == 1
+
+    labels = samples[0].labels
+    assert labels.keys() == {"package", "version", "host_id"}
+    assert labels["package"] == "axosyslog"
+    assert f"version='{labels['version']}'" in startup_message
+    assert f"host_id='{labels['host_id']}'" in startup_message
+
+
 def test_internal_events_are_counted_by_severity(config, syslog_ng):
     internal_source = config.create_internal_source()
     internal_destination = config.create_file_destination(file_name="internal.log")
