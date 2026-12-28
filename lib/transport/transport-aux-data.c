@@ -24,23 +24,30 @@
 
 #include <sys/uio.h>
 
+/* precedes each value in the data array */
+typedef struct _LogTransportAuxDataNVPair
+{
+  NVHandle handle;
+  guint32 value_len;
+} LogTransportAuxDataNVPair;
+
 void
-log_transport_aux_data_add_nv_pair(LogTransportAuxData *self, const gchar *name, const gchar *value)
+log_transport_aux_data_add_nv_pair(LogTransportAuxData *self, NVHandle handle, const gchar *value, gssize value_len)
 {
   if (!self)
     return;
 
-  gsize name_len = strlen(name);
-  gsize value_len = strlen(value);
-  if (self->end_ptr + name_len + 1 + value_len + 1 + 1 < sizeof(self->data))
+  if (value_len < 0)
+    value_len = strlen(value);
+
+  LogTransportAuxDataNVPair pair = { .handle = handle, .value_len = value_len };
+  if (self->end_ptr + sizeof(pair) + value_len + 1 <= sizeof(self->data))
     {
-      /* copy NUL too */
-      memcpy(&self->data[self->end_ptr], name, name_len + 1);
-      self->end_ptr += name_len + 1;
-      memcpy(&self->data[self->end_ptr], value, value_len + 1);
-      self->end_ptr += value_len + 1;
-      /* append final NULL that indicates the end of name-value pairs */
-      self->data[self->end_ptr] = 0;
+      memcpy(&self->data[self->end_ptr], &pair, sizeof(pair));
+      self->end_ptr += sizeof(pair);
+      memcpy(&self->data[self->end_ptr], value, value_len);
+      self->end_ptr += value_len;
+      self->data[self->end_ptr++] = 0;
     }
   else
     {
@@ -56,23 +63,19 @@ log_transport_aux_data_add_nv_pair(LogTransportAuxData *self, const gchar *name,
 }
 
 void
-log_transport_aux_data_foreach(LogTransportAuxData *self, void (*func)(const gchar *, const gchar *, gsize, gpointer),
-                               gpointer user_data)
+log_transport_aux_data_foreach(LogTransportAuxData *self, LogTransportAuxDataForeachFunc func, gpointer user_data)
 {
-  const gchar *p;
-
   if (!self)
     return;
 
-  p = self->data;
-  while (*p)
+  gsize pos = 0;
+  while (pos < self->end_ptr)
     {
-      const gchar *name = p;
-      gsize name_len = strlen(p);
-      const gchar *value = name + name_len + 1;
-      gsize value_len = strlen(value);
+      LogTransportAuxDataNVPair pair;
 
-      func(name, value, value_len, user_data);
-      p = value + value_len + 1;
+      memcpy(&pair, &self->data[pos], sizeof(pair));
+      pos += sizeof(pair);
+      func(pair.handle, &self->data[pos], pair.value_len, user_data);
+      pos += pair.value_len + 1;
     }
 }

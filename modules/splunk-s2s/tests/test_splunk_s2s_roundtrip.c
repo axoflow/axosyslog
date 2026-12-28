@@ -126,9 +126,10 @@ _decoded_message_free(gpointer p)
 }
 
 static void
-_collect_aux_nv_pair(const gchar *name, const gchar *value, gsize value_len, gpointer user_data)
+_collect_aux_nv_pair(NVHandle handle, const gchar *value, gsize value_len, gpointer user_data)
 {
   DecodedMessage *message = user_data;
+  const gchar *name = log_msg_get_value_name(handle, NULL);
 
   if (strcmp(name, ".splunk.index") == 0)
     message->index = g_strdup(value);
