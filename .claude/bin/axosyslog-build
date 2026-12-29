@@ -21,8 +21,9 @@
 #   selected setup fails early with an install hint (native modes only).
 #
 #   flavors: --sanitizer=address|thread|undefined|none
-#                                  default: address (dbld: none; alpine: fixed
-#                                  production build, rejects the flag)
+#                                  default: address (dbld and --optimize: none;
+#                                  alpine: fixed production build, rejects the
+#                                  flag)
 #            --clean               fresh out-of-tree build dir + lib/ivykis recovery;
 #                                  also the supported way to switch modes in a tree.
 #                                  A tree configured with other flavors gets it
@@ -47,8 +48,10 @@
 #                                  -fno-omit-frame-pointer and the debug-only code
 #                                  (SYSLOG_NG_ENABLE_DEBUG: asserts, filterx
 #                                  allocator poisoning) is compiled out
-#                                  (autotools/dbld only). For benchmarks and
-#                                  profiling. Default: off.
+#                                  (autotools/dbld only). Builds without a
+#                                  sanitizer and rejects --sanitizer=address etc.,
+#                                  which would lower it to -O1. For benchmarks
+#                                  and profiling. Default: off.
 #            --no-cpp              build without C++ (--disable-cpp / -DENABLE_CPP=OFF);
 #                                  drops the grpc, cloud-auth and arrow-flight
 #                                  modules and the C++ examples. Default: on.
@@ -199,11 +202,12 @@ esac
 
 # ASan by default (an uninstrumented dev build finds nothing); --sanitizer=none
 # buys the speed back. dbld's CI-parity baseline is opt-in; alpine never gets one.
+# --optimize drops it: configure appends -O1 for a sanitizer, overriding the -O2.
 if [ -z "$SANITIZER" ]; then
   case "$MODE" in
     dbld)   SANITIZER=none ;;
     alpine) ;;   # left empty; the alpine guard treats a non-empty SANITIZER as an explicit --sanitizer
-    *)      SANITIZER=address ;;
+    *)      if [ "$OPTIMIZE" -eq 1 ]; then SANITIZER=none; else SANITIZER=address; fi ;;
   esac
 fi
 
@@ -222,6 +226,8 @@ fi
 
 if [ "$OPTIMIZE" -eq 1 ]; then
   [ "$MODE" = autotools ] || [ "$MODE" = dbld ] || fail "--optimize is autotools/dbld only ($MODE picks its optimization from the build type)"
+  [ "$FUZZ" -eq 0 ] || fail "--optimize builds without a sanitizer, but --fuzz needs one; drop one of them"
+  [ "$SANITIZER" = none ] || fail "--optimize cannot be combined with --sanitizer=$SANITIZER; sanitizer builds are -O1"
 fi
 
 # --build-dir is a plain name at the checkout root: the autotools branch configures

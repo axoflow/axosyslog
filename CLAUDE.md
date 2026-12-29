@@ -41,13 +41,15 @@ axosyslog-build autotools  # release/packaging build instead
   wrapper records the flavors next to the configure result and implies
   `--clean` when they differ, or when a tree has no record. Every build has to
   repeat the flavors it wants; a plain rebuild of an `--optimize` tree without
-  `--optimize` switches it back to `-O0`. In dbld mode `--clean` also empties
-  `dbld/install/`, which `dbld/rules clean` leaves alone; a monolithic binary
+  `--optimize` switches it back to a debug build. In dbld mode `--clean` also
+  empties `dbld/install/`, which `dbld/rules clean` leaves alone; a monolithic binary
   would otherwise dlopen the shared modules a previous dynamic build left
   there and abort on doubly registered protobuf extensions. The runtime data
   in `dbld/install/etc/` and `dbld/install/var/` is kept.
-- **autotools and dbld builds are `-O0`** (`--enable-debug`). Benchmarks and
-  profiles need `--optimize`, which configures with `--disable-debug` instead:
-  `-O2 -g -fno-omit-frame-pointer`, like a release build. `-O2` on top of
+- **autotools and dbld builds are debug builds** (`--enable-debug`): `-O0`, or
+  `-O1` with a sanitizer, which autotools enables by default. Benchmarks and
+  profiles need `--optimize`, which configures with `--disable-debug` and
+  without a sanitizer instead: `-O2 -g -fno-omit-frame-pointer`, like a release
+  build. It rejects an explicit `--sanitizer=address` etc. `-O2` on top of
   `--enable-debug` is not enough: `SYSLOG_NG_ENABLE_DEBUG` keeps asserts and
   filterx allocator poisoning, a 64 KiB `memset` per message.
