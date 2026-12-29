@@ -17,10 +17,11 @@ set -e
 
 BUILD_DIR="${CALLGRIND_BUILD_DIR:-dbld/build}"
 
-# Routing Ir/msg moves up to ~0.5% between runs of the same binary
-# (estimated cycles up to ~1.3%), so only Ir changes beyond this
-# threshold trigger a comment on their own.
-ROUTING_THRESHOLD_PCT=1.0
+# Only Ir changes of at least this much trigger a comment on their own, the
+# estimated cycles are too noisy.  Between runs of the same binary Ir/msg
+# moves less than 0.1% on the input side, but up to ~0.9% on the output side,
+# which is much cheaper and depends on how many times the writer wakes up.
+declare -A ROUTING_THRESHOLD_PCT=([input]=0.2 [output]=1.0 [total]=0.3)
 
 # Insert thousands separators, preserving a leading +/- sign.
 group() {
@@ -117,7 +118,7 @@ routing_section() {
 			v[${metric}_base]=$b v[${metric}_pr]=$p v[${metric}_pct]=$(pct "$b" "$p")
 		done
 		# only Ir decides, the cycle estimate is too noisy
-		side_verdict=$(awk -v d="${v[ir_pct]}" -v t="${ROUTING_THRESHOLD_PCT}" \
+		side_verdict=$(awk -v d="${v[ir_pct]}" -v t="${ROUTING_THRESHOLD_PCT[${side}]}" \
 			'BEGIN { if (d == "n/a") print "n/a"; else if (d <= -t) print "improved"; else if (d >= t) print "worse"; else print "within noise" }')
 		case "${side_verdict}" in
 			improved) improved="${improved} ${side}" ;;
@@ -137,7 +138,7 @@ routing_section() {
 	fi
 
 	ROUTING_SECTION=$(
-		echo "The routing callgrind benchmark (4 tcp() connections to file(\"/dev/null\"), $(routing_value pr messages) messages) reports ${verdict} in per-message cost. A change counts when Ir/msg moves at least ${ROUTING_THRESHOLD_PCT}%; run-to-run noise is about 0.5% for Ir and 1.3% for the cycles, which are estimated from the cache simulation."
+		echo "The routing callgrind benchmark (4 tcp() connections to file(\"/dev/null\"), $(routing_value pr messages) messages) reports ${verdict} in per-message cost. A change counts when Ir/msg moves at least ${ROUTING_THRESHOLD_PCT[input]}% on the input side, ${ROUTING_THRESHOLD_PCT[output]}% on the output side or ${ROUTING_THRESHOLD_PCT[total]}% in total. The cycles are estimated from the cache simulation and are too noisy to decide."
 		echo
 		echo "| | Ir/msg (base) | Ir/msg (PR) | Diff (%) | cycles/msg (base) | cycles/msg (PR) | Diff (%) | |"
 		echo "| --- | --- | --- | --- | --- | --- | --- | --- |"
