@@ -450,6 +450,8 @@ main_location_print (FILE *yyo, YYLTYPE const * const yylocp)
 
 %token KW_FETCH_NO_DATA_DELAY         10522
 
+%token KW_DELAY                       10523
+
 /* metrics template */
 %token KW_LABELS                      10530
 
@@ -1454,6 +1456,7 @@ dest_driver_option
 
 	: KW_LOG_FIFO_SIZE '(' positive_integer ')'	{ ((LogDestDriver *) last_driver)->log_fifo_size = $3; }
 	| KW_THROTTLE '(' nonnegative_integer ')'         { ((LogDestDriver *) last_driver)->throttle = $3; }
+	| KW_DELAY '(' nonnegative_float ')'              { ((LogDestDriver *) last_driver)->delay = (gint64) ($3 * 1000); }
         | inner_dest
         | driver_option
         ;
