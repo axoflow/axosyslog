@@ -122,8 +122,10 @@ static void
 _wait_until_map_release(PersistState *self)
 {
   g_mutex_lock(&self->mapped_lock);
+  self->waiting_for_release = TRUE;
   while (self->mapped_counter)
     g_cond_wait(&self->mapped_release_cond, &self->mapped_lock);
+  self->waiting_for_release = FALSE;
 }
 
 static gboolean
@@ -768,8 +770,9 @@ persist_state_unmap_entry(PersistState *self, PersistEntryHandle handle)
   g_mutex_lock(&self->mapped_lock);
   g_assert(self->mapped_counter >= 1);
   self->mapped_counter--;
-  if (self->mapped_counter == 0)
+  if (self->mapped_counter == 0 && self->waiting_for_release)
     {
+      /* this is a system call even if nobody is waiting */
       g_cond_signal(&self->mapped_release_cond);
     }
   g_mutex_unlock(&self->mapped_lock);
