@@ -33,6 +33,8 @@
 #include "logqueue-fifo.h"
 #include "timeutils/cache.h"
 #include "msg-format.h"
+#include "logproto/logproto-text-client.h"
+#include "libtest/mock-transport.h"
 
 #include <time.h>
 #include <stdlib.h>
@@ -231,5 +233,37 @@ Test(logwriter, test_logwriter)
   msg_format_options_destroy(&parse_options);
   app_shutdown();
   iv_deinit();
+  cfg_free(configuration);
+}
+
+Test(logwriter, reload_does_not_drain_the_queue)
+{
+  configuration = cfg_new_snippet();
+  app_startup();
+
+  LogWriterOptions opt = {0};
+  log_writer_options_defaults(&opt);
+  log_writer_options_init(&opt, configuration, LWO_NO_STATS);
+
+  LogQueue *queue = log_queue_fifo_new(1000, NULL, STATS_LEVEL0, NULL, NULL);
+  LogWriter *writer = log_writer_new(0, configuration);
+  log_writer_set_options(writer, NULL, &opt, NULL, NULL);
+  log_writer_set_queue(writer, queue);
+  cr_assert(log_pipe_init((LogPipe *) writer));
+
+  LogTransport *transport = log_transport_mock_stream_new(NULL, 0);
+  log_writer_reopen(writer, log_proto_text_client_new(transport, &opt.proto_options.super));
+
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT;
+  for (gint i = 0; i < 3; i++)
+    log_queue_push_tail(queue, log_msg_new_empty(), &path_options);
+
+  cr_assert(log_pipe_deinit((LogPipe *) writer));
+  cr_assert_eq(log_queue_get_length(queue), 3);
+
+  log_pipe_unref((LogPipe *) writer);
+  log_queue_unref(queue);
+  log_writer_options_destroy(&opt);
+  app_shutdown();
   cfg_free(configuration);
 }

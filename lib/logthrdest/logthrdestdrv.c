@@ -844,17 +844,47 @@ _init_watches(LogThreadedDestWorker *self)
   self->do_work.handler = _perform_work;
 }
 
+/* every failed insert or flush suspends the worker, which ends the loop */
+static void
+_drain_queue(LogThreadedDestWorker *self)
+{
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT;
+
+  while (!self->suspended)
+    {
+      ScratchBuffersMarker mark;
+      scratch_buffers_mark(&mark);
+
+      LogMessage *msg = log_queue_pop_head_ignore_throttle(self->queue, &path_options);
+      if (!msg)
+        {
+          scratch_buffers_reclaim_marked(mark);
+          break;
+        }
+
+      msg_set_context(msg);
+      self->batch_size++;
+      _process_result(self, log_threaded_dest_worker_insert(self, msg));
+
+      if (self->enable_batching && self->batch_size >= self->owner->batch_lines)
+        _perform_flush(self);
+
+      log_msg_unref(msg);
+      msg_set_context(NULL);
+      scratch_buffers_reclaim_marked(mark);
+    }
+}
+
 static void
 _perform_final_flush(LogThreadedDestWorker *self)
 {
   GlobalConfig *cfg = log_pipe_get_config(&self->owner->super.super.super);
   LogThreadedResult result;
-  LogThreadedFlushMode mode = LTF_FLUSH_NORMAL;
 
-  if (!cfg_is_shutting_down(cfg))
-    mode = LTF_FLUSH_EXPEDITE;
+  if (cfg_is_shutting_down(cfg) && log_queue_flush_on_shutdown(self->queue))
+    _drain_queue(self);
 
-  result = log_threaded_dest_worker_flush(self, mode);
+  result = log_threaded_dest_worker_flush(self, LTF_FLUSH_NORMAL);
   _process_result(self, result);
   log_queue_rewind_backlog_all(self->queue);
 }

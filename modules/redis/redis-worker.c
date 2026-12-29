@@ -40,11 +40,6 @@ _flush(LogThreadedDestWorker *s, LogThreadedFlushMode mode)
       return LTR_SUCCESS;
     }
 
-  if(mode == LTF_FLUSH_EXPEDITE)
-    {
-      return LTR_RETRY;
-    }
-
   if(self->c == NULL || self->c->err)
     {
       return LTR_ERROR;
