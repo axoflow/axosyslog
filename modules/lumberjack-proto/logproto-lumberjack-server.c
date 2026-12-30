@@ -324,13 +324,9 @@ typedef struct _LogProtoLumberjackServer
     /* a clone of the builder of the driver, NULL in a unit test without one */
     StatsClusterKeyBuilder *kb;
 
-    StatsClusterKey *frames_key[LUMBERJACK_VERSIONS];
     StatsCounterItem *frames[LUMBERJACK_VERSIONS];
-    StatsClusterKey *acknowledgements_key;
     StatsCounterItem *acknowledgements;
-    StatsClusterKey *dropped_key;
     StatsCounterItem *dropped;
-    StatsClusterKey *errors_key[LUMBERJACK_ERR_MAX];
     StatsCounterItem *errors[LUMBERJACK_ERR_MAX];
   } metrics;
 } LogProtoLumberjackServer;
@@ -431,6 +427,17 @@ _build_key(StatsClusterKeyBuilder *kb, const gchar *name, const gchar *label, co
   return key;
 }
 
+/* the stats lock has to be held */
+static void
+_register_counter(StatsClusterKeyBuilder *kb, const gchar *name, const gchar *label, const gchar *value,
+                  StatsCounterItem **counter)
+{
+  StatsClusterKey *key = _build_key(kb, name, label, value);
+
+  stats_register_counter(STATS_LEVEL1, key, SC_TYPE_SINGLE_VALUE, counter);
+  stats_cluster_key_free(key);
+}
+
 static void
 _register_metrics(LogProtoLumberjackServer *self)
 {
@@ -439,23 +446,15 @@ _register_metrics(LogProtoLumberjackServer *self)
   if (!kb)
     return;
 
-  for (gint i = 0; i < LUMBERJACK_VERSIONS; i++)
-    self->metrics.frames_key[i] = _build_key(kb, METRIC(lumberjack_frames_total), "version",
-                                             LUMBERJACK_VERSION_LABELS[i]);
-  self->metrics.acknowledgements_key = _build_key(kb, METRIC(lumberjack_acknowledgements_total), NULL, NULL);
-  self->metrics.dropped_key = _build_key(kb, METRIC(lumberjack_frames_dropped_total), "reason", "too_large");
-  for (gint i = 0; i < LUMBERJACK_ERR_MAX; i++)
-    self->metrics.errors_key[i] = _build_key(kb, METRIC(lumberjack_protocol_errors_total), "reason",
-                                             LUMBERJACK_ERROR_REASONS[i]);
-
   stats_lock();
   for (gint i = 0; i < LUMBERJACK_VERSIONS; i++)
-    stats_register_counter(STATS_LEVEL1, self->metrics.frames_key[i], SC_TYPE_SINGLE_VALUE, &self->metrics.frames[i]);
-  stats_register_counter(STATS_LEVEL1, self->metrics.acknowledgements_key, SC_TYPE_SINGLE_VALUE,
-                         &self->metrics.acknowledgements);
-  stats_register_counter(STATS_LEVEL1, self->metrics.dropped_key, SC_TYPE_SINGLE_VALUE, &self->metrics.dropped);
+    _register_counter(kb, METRIC(lumberjack_frames_total), "version", LUMBERJACK_VERSION_LABELS[i],
+                      &self->metrics.frames[i]);
+  _register_counter(kb, METRIC(lumberjack_acknowledgements_total), NULL, NULL, &self->metrics.acknowledgements);
+  _register_counter(kb, METRIC(lumberjack_frames_dropped_total), "reason", "too_large", &self->metrics.dropped);
   for (gint i = 0; i < LUMBERJACK_ERR_MAX; i++)
-    stats_register_counter(STATS_LEVEL1, self->metrics.errors_key[i], SC_TYPE_SINGLE_VALUE, &self->metrics.errors[i]);
+    _register_counter(kb, METRIC(lumberjack_protocol_errors_total), "reason", LUMBERJACK_ERROR_REASONS[i],
+                      &self->metrics.errors[i]);
   stats_unlock();
 }
 
@@ -473,13 +472,6 @@ _unregister_metrics(LogProtoLumberjackServer *self)
   for (gint i = 0; i < LUMBERJACK_ERR_MAX; i++)
     stats_unregister_counter(&self->metrics.errors[i]);
   stats_unlock();
-
-  for (gint i = 0; i < LUMBERJACK_VERSIONS; i++)
-    stats_cluster_key_free(self->metrics.frames_key[i]);
-  stats_cluster_key_free(self->metrics.acknowledgements_key);
-  stats_cluster_key_free(self->metrics.dropped_key);
-  for (gint i = 0; i < LUMBERJACK_ERR_MAX; i++)
-    stats_cluster_key_free(self->metrics.errors_key[i]);
 
   stats_cluster_key_builder_free(self->metrics.kb);
   memset(&self->metrics, 0, sizeof(self->metrics));
