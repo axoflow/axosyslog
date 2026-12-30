@@ -170,7 +170,8 @@ log_writer_msg_ack(gint num_msg_acked, gpointer user_data)
 void
 log_writer_msg_rewind(LogWriter *self)
 {
-  log_queue_rewind_backlog_all(self->queue);
+  if (self->queue)
+    log_queue_rewind_backlog_all(self->queue);
 }
 
 static void

@@ -18,6 +18,7 @@ EXTRA_DIST += \
 	tests/light/functional_tests/destination_drivers/clickhouse_destination/test_clickhouse_schema_options.py \
 	tests/light/functional_tests/destination_drivers/clickhouse_destination/test_clickhouse_tls.py \
 	tests/light/functional_tests/destination_drivers/example_destination/test_example_destination.py \
+	tests/light/functional_tests/destination_drivers/file_destination/test_file_destination_restart_after_write_error.py \
 	tests/light/functional_tests/destination_drivers/file_destination/test_file_destination_soft_flow_control.py \
 	tests/light/functional_tests/destination_drivers/google_destination/test_google_destination.py \
 	tests/light/functional_tests/destination_drivers/network_destination/disk_buffer/test_disk_buffer_capacity_change.py \
@@ -39,6 +40,7 @@ EXTRA_DIST += \
 	tests/light/functional_tests/destination_drivers/opentelemetry_destination/test_opentelemetry_destination_prefix.py \
 	tests/light/functional_tests/destination_drivers/http/test_http_destination.py \
 	tests/light/functional_tests/destination_drivers/mqtt_destination/test_mqtt_destination.py \
+	tests/light/functional_tests/destination_drivers/program_destination/test_program_destination_restart_after_crash.py \
 	tests/light/functional_tests/destination_drivers/python_destination/test_python_destination.py \
 	tests/light/functional_tests/destination_drivers/s3_destination/test_s3_destination.py \
 	tests/light/functional_tests/destination_drivers/snmp_destination/general/test_snmp_destination_acceptance.py \

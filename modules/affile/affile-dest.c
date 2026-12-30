@@ -207,8 +207,9 @@ affile_dw_init(LogPipe *s)
 {
   AFFileDestWriter *self = (AFFileDestWriter *) s;
   GlobalConfig *cfg = log_pipe_get_config(s);
+  gboolean writer_is_new = !self->writer;
 
-  if (!self->writer)
+  if (writer_is_new)
     {
       self->writer = log_writer_new(self->owner->writer_flags, cfg);
     }
@@ -230,6 +231,8 @@ affile_dw_init(LogPipe *s)
   LogQueue *queue = log_dest_driver_acquire_queue(&self->owner->super, affile_dw_format_persist_name(self),
                                                   stats_level, driver_sck_builder, queue_sck_builder);
   log_writer_set_queue(self->writer, queue);
+  if (writer_is_new)
+    log_writer_msg_rewind(self->writer);
   log_dest_driver_register_rejected_counter(&self->owner->super, stats_level, driver_sck_builder);
 
   stats_cluster_key_builder_free(driver_sck_builder);
