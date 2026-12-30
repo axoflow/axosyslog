@@ -43,10 +43,6 @@ struct _LogQueueDisk
 
   struct
   {
-    StatsClusterKey *capacity_sc_key;
-    StatsClusterKey *disk_usage_sc_key;
-    StatsClusterKey *disk_allocated_sc_key;
-
     StatsCounterItem *capacity;
     StatsCounterItem *disk_usage;
     StatsCounterItem *disk_allocated;
