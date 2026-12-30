@@ -69,7 +69,6 @@ typedef struct _LogProtoFramedServer
 
   struct
   {
-    StatsClusterKey *invalid_frame_header_key;
     StatsCounterItem *invalid_frame_header_counter;
   } metrics;
 } LogProtoFramedServer;
@@ -452,15 +451,17 @@ _register_stats(LogProtoFramedServer *self, StatsClusterKeyBuilder *kb)
   stats_cluster_key_builder_set_name(kb, METRIC(input_transport_errors_total));
   stats_cluster_key_builder_add_label(kb, stats_cluster_label("reason", "invalid-frame-header"));
 
-  self->metrics.invalid_frame_header_key = stats_cluster_key_builder_build_single(kb);
+  StatsClusterKey *invalid_frame_header_key = stats_cluster_key_builder_build_single(kb);
   stats_cluster_key_builder_pop(kb);
 
   stats_lock();
   {
-    stats_register_counter(STATS_LEVEL1, self->metrics.invalid_frame_header_key, SC_TYPE_SINGLE_VALUE,
+    stats_register_counter(STATS_LEVEL1, invalid_frame_header_key, SC_TYPE_SINGLE_VALUE,
                            &self->metrics.invalid_frame_header_counter);
   }
   stats_unlock();
+
+  stats_cluster_key_free(invalid_frame_header_key);
 }
 
 static LogProtoStatus
@@ -486,7 +487,7 @@ log_proto_framed_server_fetch(LogProtoServer *s, const guchar **msg, gsize *msg_
 static void
 _unregister_stats(LogProtoFramedServer *self)
 {
-  if (!self->metrics.invalid_frame_header_key)
+  if (!self->metrics.invalid_frame_header_counter)
     return;
 
   stats_lock();
@@ -494,9 +495,6 @@ _unregister_stats(LogProtoFramedServer *self)
     stats_unregister_counter(&self->metrics.invalid_frame_header_counter);
   }
   stats_unlock();
-
-  stats_cluster_key_free(self->metrics.invalid_frame_header_key);
-  self->metrics.invalid_frame_header_key = NULL;
 }
 
 static void
