@@ -22,6 +22,7 @@
 #############################################################################
 import os
 import re
+import struct
 
 import pytest
 from axosyslog_light.common.blocking import wait_until_true
@@ -169,6 +170,39 @@ def test_dqtool_relocate_returns_an_error_if_the_file_is_in_use_or_cannot_be_mov
     assert result["exit_code"] == 0
     assert os.path.isfile(relocated_file)
     assert not os.path.exists(DISK_BUFFER_FILE)
+
+
+def test_damaged_message_is_replaced_with_a_placeholder(config, syslog_ng, port_allocator, loggen, dqtool):
+    def is_expected(number, line):
+        return ("A message was damaged in the disk-buffer file" if number == damaged else seq(number)) in line
+
+    stored, damaged = 10, 3
+    _, network_source, http_destination = set_config_with_disk_buffer_values(config, port_allocator, reliable=True, capacity_bytes=1024 * 1024, front_cache_size=0)
+
+    syslog_ng.start(config)
+    loggen_send_messages(loggen, network_source, number=stored)
+    assert wait_until_true(lambda: output_events(config, "queued") == stored)
+    syslog_ng.stop()
+
+    # the record is in place, but its content is not
+    with open(DISK_BUFFER_FILE, "r+b") as f:
+        f.seek(4096)
+        for _ in range(damaged):
+            length, = struct.unpack(">I", f.read(4))
+            f.seek(length, os.SEEK_CUR)
+        f.seek(4, os.SEEK_CUR)
+        f.write(bytes(8))
+
+    result = dqtool.cat(DISK_BUFFER_FILE)
+    assert result["exit_code"] == 0
+    assert [is_expected(number, line) for number, line in enumerate(result["stdout"].splitlines())] == [True] * stored
+
+    http_destination.start_listener()
+    syslog_ng.start(config)
+    assert [is_expected(number, line) for number, line in enumerate(http_destination.read_logs(stored))] == [True] * stored
+    assert wait_until_true(lambda: output_events(config, "delivered") == stored)
+    assert output_events(config, "dropped") == 0
+    assert get_metric(config, "syslogng_disk_queue_damaged_events_total") == 1
 
 
 def test_dqtool_recover_changes_the_file_only_if_confirmed_and_not_in_use(config, syslog_ng, port_allocator, loggen, dqtool):

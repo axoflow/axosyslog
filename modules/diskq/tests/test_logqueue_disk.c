@@ -161,14 +161,20 @@ Test(logqueue_disk, restart_corrupted_reliable)
 
 /* the length of the record is kept, but its content cannot be deserialized */
 static void
-_damage_first_msg(LogQueue *queue)
+_damage_msg(LogQueue *queue, gint64 position)
 {
   const gchar damage[8] = { 0 };
 
   gint fd = open(log_queue_disk_get_filename(queue), O_RDWR, 0600);
   cr_assert(gt(int, fd, -1));
-  cr_assert(eq(i64, pwrite(fd, damage, sizeof(damage), QDISK_RESERVED_SPACE + sizeof(guint32)), sizeof(damage)));
+  cr_assert(eq(i64, pwrite(fd, damage, sizeof(damage), position + sizeof(guint32)), sizeof(damage)));
   close(fd);
+}
+
+static void
+_damage_first_msg(LogQueue *queue)
+{
+  _damage_msg(queue, QDISK_RESERVED_SPACE);
 }
 
 static LogQueue *
@@ -669,6 +675,40 @@ StaticParameterizedTest(PowerLossParams *params, power_loss_params, logqueue_dis
   g_free(crashed_filename);
   g_free(filename);
   stop_grabbing_messages();
+}
+
+/* the destination acks and rewinds by count, so a damaged message must not shift the ones around it */
+Test(logqueue_disk, reliable_queue_does_not_lose_or_repeat_the_messages_around_a_damaged_one)
+{
+  DiskQueueOptions options;
+  LogQueue *queue = _create_queue_with_front_cache(&options, TRUE, "damaged_in_batch.qf", 1);
+  QDisk *qdisk = ((LogQueueDisk *) queue)->qdisk;
+  cr_assert(log_queue_disk_start(queue));
+
+  /* the first one fills the front cache, so the second one is only in the file, the third one is in both */
+  _push_message(queue, 1, NULL);
+  gint64 position = qdisk_get_next_tail_position(qdisk);
+  _push_message(queue, 2, NULL);
+  _damage_msg(queue, position);
+  cr_assert(eq(int, _pop_message(queue), 1));
+  _push_message(queue, 3, NULL);
+
+  cr_assert(eq(int, _pop_message(queue), PLACEHOLDER));
+  cr_assert(eq(int, _pop_message(queue), 3));
+  cr_assert(eq(sz, stats_counter_get(queue->metrics.owned.memory_usage), 0));
+
+  log_queue_rewind_backlog(queue, 3);
+  cr_assert(eq(int, _pop_message(queue), 1));
+  cr_assert(eq(int, _pop_message(queue), PLACEHOLDER));
+  cr_assert(eq(int, _pop_message(queue), 3));
+
+  log_queue_ack_backlog(queue, 3);
+  cr_assert(eq(i64, qdisk_get_backlog_count(qdisk), 0));
+  log_queue_rewind_backlog_all(queue);
+  cr_assert(eq(int, _pop_message(queue), NO_MESSAGE));
+  _assert_counters(queue, 0, 0);
+
+  _destroy_queue(queue, &options);
 }
 
 static gboolean
