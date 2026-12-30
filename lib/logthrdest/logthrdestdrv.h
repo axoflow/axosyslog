@@ -111,10 +111,6 @@ struct _LogThreadedDestWorker
   {
     StatsByteCounter written_bytes;
     StatsCounterItem *output_unreachable;
-
-    /* book keeping */
-    StatsClusterKey *output_event_bytes_key;
-    StatsClusterKey *output_unreachable_key;
   } metrics;
 
   gboolean (*init)(LogThreadedDestWorker *s);
@@ -155,20 +151,6 @@ struct _LogThreadedDestDriver
     StatsAggregator *batch_size_bytes_hist;
     StatsAggregator *request_latency_hist;
     StatsAggregator *CPS;
-
-    /* book keeping */
-    StatsClusterKey *output_events_key;
-    StatsClusterKey *processed_key;
-    StatsClusterKey *output_event_retries_key;
-    StatsClusterKey *active_partitions_key;
-    StatsClusterKey *workers_key;
-    StatsClusterKey *batch_size_bytes_hist_key;
-    StatsClusterKey *batch_size_events_hist_key;
-    StatsClusterKey *batch_timedout_key;
-    StatsClusterKey *message_latency_key;
-    StatsClusterKey *event_size_hist_key;
-    StatsClusterKey *request_latency_hist_key;
-    StatsClusterKey *CPS_key;
   } metrics;
 
   gint batch_lines;

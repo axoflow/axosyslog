@@ -991,6 +991,7 @@ static void
 _register_worker_stats(LogThreadedDestWorker *self)
 {
   gint level = log_pipe_is_internal(&self->owner->super.super.super) ? STATS_LEVEL3 : STATS_LEVEL1;
+  StatsClusterKey *output_event_bytes_key, *output_unreachable_key;
 
   StatsClusterKeyBuilder *kb = stats_cluster_key_builder_new();
   stats_cluster_key_builder_push(kb);
@@ -999,7 +1000,7 @@ _register_worker_stats(LogThreadedDestWorker *self)
     _format_stats_key(self->owner, kb);
 
     stats_cluster_key_builder_set_name(kb, METRIC(output_event_bytes_total));
-    self->metrics.output_event_bytes_key = stats_cluster_key_builder_build_single(kb);
+    output_event_bytes_key = stats_cluster_key_builder_build_single(kb);
   }
   stats_cluster_key_builder_pop(kb);
 
@@ -1007,18 +1008,20 @@ _register_worker_stats(LogThreadedDestWorker *self)
   stats_cluster_key_builder_push(kb);
   {
     stats_cluster_key_builder_set_name(kb, METRIC(output_unreachable));
-    self->metrics.output_unreachable_key = stats_cluster_key_builder_build_single(kb);
+    output_unreachable_key = stats_cluster_key_builder_build_single(kb);
   }
   stats_cluster_key_builder_pop(kb);
 
-  stats_byte_counter_init(&self->metrics.written_bytes, self->metrics.output_event_bytes_key, level, SBCP_KIB);
+  stats_byte_counter_init(&self->metrics.written_bytes, output_event_bytes_key, level, SBCP_KIB);
   stats_lock();
   {
-    stats_register_counter(level, self->metrics.output_unreachable_key, SC_TYPE_SINGLE_VALUE,
+    stats_register_counter(level, output_unreachable_key, SC_TYPE_SINGLE_VALUE,
                            &self->metrics.output_unreachable);
   }
   stats_unlock();
 
+  stats_cluster_key_free(output_event_bytes_key);
+  stats_cluster_key_free(output_unreachable_key);
   stats_cluster_key_builder_free(kb);
 }
 
@@ -1032,9 +1035,6 @@ _unregister_worker_stats(LogThreadedDestWorker *self)
     stats_unregister_counter(&self->metrics.output_unreachable);
   }
   stats_unlock();
-
-  stats_cluster_key_free(self->metrics.output_event_bytes_key);
-  stats_cluster_key_free(self->metrics.output_unreachable_key);
 }
 
 gboolean
@@ -1591,29 +1591,87 @@ log_threaded_dest_driver_insert_batch_length_stats(LogThreadedDestDriver *self, 
   stats_aggregator_add_data_point(self->metrics.batch_size_bytes_hist, len);
 }
 
-void
-_register_driver_aggregated_stats(LogThreadedDestDriver *self)
+static void
+_register_driver_aggregated_stats(LogThreadedDestDriver *self, StatsClusterKeyBuilder *kb,
+                                  StatsClusterKey *processed_key)
 {
   gint level = log_pipe_is_internal(&self->super.super.super) ? STATS_LEVEL3 : STATS_LEVEL0;
+  StatsClusterKey *CPS_key, *request_latency_hist_key, *event_size_hist_key;
+  StatsClusterKey *batch_size_bytes_hist_key, *batch_size_events_hist_key, *message_latency_key;
+
+  stats_cluster_key_builder_push(kb);
+  {
+    stats_cluster_key_builder_set_legacy_alias(kb, self->stats_source | SCS_DESTINATION,
+                                               self->super.super.id,
+                                               _format_legacy_stats_instance(self, kb));
+    stats_cluster_key_builder_set_legacy_alias_name(kb, "eps");
+
+    CPS_key = stats_cluster_key_builder_build_single(kb);
+  }
+  stats_cluster_key_builder_pop(kb);
+
+  stats_cluster_key_builder_push(kb);
+  {
+    stats_cluster_key_builder_set_name(kb, METRIC(output_request_latency_seconds));
+    stats_cluster_key_builder_set_unit(kb, SCU_MILLISECONDS);
+    request_latency_hist_key = stats_cluster_key_builder_build_hist(kb);
+  }
+  stats_cluster_key_builder_pop(kb);
+
+  stats_cluster_key_builder_push(kb);
+  {
+    stats_cluster_key_builder_set_name(kb, METRIC(output_event_size_bytes));
+    event_size_hist_key = stats_cluster_key_builder_build_hist(kb);
+  }
+  stats_cluster_key_builder_pop(kb);
+
+  stats_cluster_key_builder_push(kb);
+  {
+    stats_cluster_key_builder_set_name(kb, METRIC(output_batch_size_bytes));
+    batch_size_bytes_hist_key = stats_cluster_key_builder_build_hist(kb);
+  }
+  stats_cluster_key_builder_pop(kb);
+
+  stats_cluster_key_builder_push(kb);
+  {
+    stats_cluster_key_builder_set_name(kb, METRIC(output_batch_size_events));
+    batch_size_events_hist_key = stats_cluster_key_builder_build_hist(kb);
+  }
+  stats_cluster_key_builder_pop(kb);
+
+  stats_cluster_key_builder_push(kb);
+  {
+    stats_cluster_key_builder_set_name(kb, METRIC(output_event_latency_seconds));
+    stats_cluster_key_builder_set_unit(kb, SCU_MILLISECONDS);
+    message_latency_key = stats_cluster_key_builder_build_hist(kb);
+  }
+  stats_cluster_key_builder_pop(kb);
 
   stats_aggregator_lock();
 
-  stats_register_aggregator_hist(level, self->metrics.batch_size_events_hist_key, round_to_log2(1), 16,
+  stats_register_aggregator_hist(level, batch_size_events_hist_key, round_to_log2(1), 16,
                                  &self->metrics.batch_size_events_hist);
-  stats_register_aggregator_hist(level, self->metrics.batch_size_bytes_hist_key, round_to_log2(512), 16,
+  stats_register_aggregator_hist(level, batch_size_bytes_hist_key, round_to_log2(512), 16,
                                  &self->metrics.batch_size_bytes_hist);
-  stats_register_aggregator_hist(level, self->metrics.event_size_hist_key, round_to_log2(64), 8,
+  stats_register_aggregator_hist(level, event_size_hist_key, round_to_log2(64), 8,
                                  &self->metrics.event_size_hist);
-  stats_register_aggregator_hist(level, self->metrics.request_latency_hist_key, round_to_log2(32), 8,
+  stats_register_aggregator_hist(level, request_latency_hist_key, round_to_log2(32), 8,
                                  &self->metrics.request_latency_hist);
-  stats_register_aggregator_cps(level, self->metrics.CPS_key, self->metrics.processed_key, SC_TYPE_SINGLE_VALUE,
+  stats_register_aggregator_cps(level, CPS_key, processed_key, SC_TYPE_SINGLE_VALUE,
                                 &self->metrics.CPS);
 
   gint latency_level = log_pipe_is_internal(&self->super.super.super) ? STATS_LEVEL3 : STATS_LEVEL2;
-  stats_register_aggregator_hist(latency_level, self->metrics.message_latency_key, round_to_log2(1), 20,
+  stats_register_aggregator_hist(latency_level, message_latency_key, round_to_log2(1), 20,
                                  &self->metrics.message_latency);
 
   stats_aggregator_unlock();
+
+  stats_cluster_key_free(CPS_key);
+  stats_cluster_key_free(request_latency_hist_key);
+  stats_cluster_key_free(event_size_hist_key);
+  stats_cluster_key_free(batch_size_bytes_hist_key);
+  stats_cluster_key_free(batch_size_events_hist_key);
+  stats_cluster_key_free(message_latency_key);
 }
 
 void
@@ -1638,11 +1696,13 @@ _register_driver_stats(LogThreadedDestDriver *self, StatsClusterKeyBuilder *kb)
     return;
 
   gint level = log_pipe_is_internal(&self->super.super.super) ? STATS_LEVEL3 : STATS_LEVEL0;
+  StatsClusterKey *output_events_key, *output_event_retries_key, *processed_key;
+  StatsClusterKey *active_partitions_key, *workers_key, *batch_timedout_key;
 
   stats_cluster_key_builder_push(kb);
   {
     stats_cluster_key_builder_set_name(kb, METRIC(output_events_total));
-    self->metrics.output_events_key = stats_cluster_key_builder_build_logpipe(kb);
+    output_events_key = stats_cluster_key_builder_build_logpipe(kb);
   }
   stats_cluster_key_builder_pop(kb);
 
@@ -1651,7 +1711,7 @@ _register_driver_stats(LogThreadedDestDriver *self, StatsClusterKeyBuilder *kb)
     stats_cluster_key_builder_set_name(kb, METRIC(output_event_retries_total));
     stats_cluster_key_builder_set_legacy_alias(kb, -1, "", "");
     stats_cluster_key_builder_set_legacy_alias_name(kb, "");
-    self->metrics.output_event_retries_key = stats_cluster_key_builder_build_single(kb);
+    output_event_retries_key = stats_cluster_key_builder_build_single(kb);
   }
   stats_cluster_key_builder_pop(kb);
 
@@ -1661,47 +1721,7 @@ _register_driver_stats(LogThreadedDestDriver *self, StatsClusterKeyBuilder *kb)
                                                self->super.super.id,
                                                _format_legacy_stats_instance(self, kb));
     stats_cluster_key_builder_set_legacy_alias_name(kb, "processed");
-    self->metrics.processed_key = stats_cluster_key_builder_build_single(kb);
-  }
-  stats_cluster_key_builder_pop(kb);
-
-  stats_cluster_key_builder_push(kb);
-  {
-    stats_cluster_key_builder_set_legacy_alias(kb, self->stats_source | SCS_DESTINATION,
-                                               self->super.super.id,
-                                               _format_legacy_stats_instance(self, kb));
-    stats_cluster_key_builder_set_legacy_alias_name(kb, "eps");
-
-    self->metrics.CPS_key = stats_cluster_key_builder_build_single(kb);
-  }
-  stats_cluster_key_builder_pop(kb);
-
-  stats_cluster_key_builder_push(kb);
-  {
-    stats_cluster_key_builder_set_name(kb, METRIC(output_request_latency_seconds));
-    stats_cluster_key_builder_set_unit(kb, SCU_MILLISECONDS);
-    self->metrics.request_latency_hist_key = stats_cluster_key_builder_build_hist(kb);
-  }
-  stats_cluster_key_builder_pop(kb);
-
-  stats_cluster_key_builder_push(kb);
-  {
-    stats_cluster_key_builder_set_name(kb, METRIC(output_event_size_bytes));
-    self->metrics.event_size_hist_key = stats_cluster_key_builder_build_hist(kb);
-  }
-  stats_cluster_key_builder_pop(kb);
-
-  stats_cluster_key_builder_push(kb);
-  {
-    stats_cluster_key_builder_set_name(kb, METRIC(output_batch_size_bytes));
-    self->metrics.batch_size_bytes_hist_key = stats_cluster_key_builder_build_hist(kb);
-  }
-  stats_cluster_key_builder_pop(kb);
-
-  stats_cluster_key_builder_push(kb);
-  {
-    stats_cluster_key_builder_set_name(kb, METRIC(output_batch_size_events));
-    self->metrics.batch_size_events_hist_key = stats_cluster_key_builder_build_hist(kb);
+    processed_key = stats_cluster_key_builder_build_single(kb);
   }
   stats_cluster_key_builder_pop(kb);
 
@@ -1710,7 +1730,7 @@ _register_driver_stats(LogThreadedDestDriver *self, StatsClusterKeyBuilder *kb)
     stats_cluster_key_builder_set_name(kb, METRIC(output_active_worker_partitions));
     stats_cluster_key_builder_set_legacy_alias(kb, -1, "", "");
     stats_cluster_key_builder_set_legacy_alias_name(kb, "");
-    self->metrics.active_partitions_key = stats_cluster_key_builder_build_single(kb);
+    active_partitions_key = stats_cluster_key_builder_build_single(kb);
   }
   stats_cluster_key_builder_pop(kb);
 
@@ -1719,7 +1739,7 @@ _register_driver_stats(LogThreadedDestDriver *self, StatsClusterKeyBuilder *kb)
     stats_cluster_key_builder_set_name(kb, METRIC(output_workers));
     stats_cluster_key_builder_set_legacy_alias(kb, -1, "", "");
     stats_cluster_key_builder_set_legacy_alias_name(kb, "");
-    self->metrics.workers_key = stats_cluster_key_builder_build_single(kb);
+    workers_key = stats_cluster_key_builder_build_single(kb);
   }
   stats_cluster_key_builder_pop(kb);
 
@@ -1728,40 +1748,38 @@ _register_driver_stats(LogThreadedDestDriver *self, StatsClusterKeyBuilder *kb)
     stats_cluster_key_builder_set_name(kb, METRIC(output_batch_timedout_total));
     stats_cluster_key_builder_set_legacy_alias(kb, -1, "", "");
     stats_cluster_key_builder_set_legacy_alias_name(kb, "");
-    self->metrics.batch_timedout_key = stats_cluster_key_builder_build_single(kb);
+    batch_timedout_key = stats_cluster_key_builder_build_single(kb);
   }
   stats_cluster_key_builder_pop(kb);
-
-  stats_cluster_key_builder_push(kb);
-  {
-    stats_cluster_key_builder_set_name(kb, METRIC(output_event_latency_seconds));
-    stats_cluster_key_builder_set_unit(kb, SCU_MILLISECONDS);
-    self->metrics.message_latency_key = stats_cluster_key_builder_build_hist(kb);
-  }
-  stats_cluster_key_builder_pop(kb);
-
 
   gint lvl = log_pipe_is_internal(&self->super.super.super) ? STATS_LEVEL3 : STATS_LEVEL2;
   stats_lock();
   {
-    stats_register_counter(level, self->metrics.output_events_key, SC_TYPE_DROPPED, &self->metrics.dropped_messages);
-    stats_register_counter(level, self->metrics.output_events_key, SC_TYPE_WRITTEN, &self->metrics.written_messages);
-    stats_register_counter(level, self->metrics.processed_key, SC_TYPE_SINGLE_VALUE,
+    stats_register_counter(level, output_events_key, SC_TYPE_DROPPED, &self->metrics.dropped_messages);
+    stats_register_counter(level, output_events_key, SC_TYPE_WRITTEN, &self->metrics.written_messages);
+    stats_register_counter(level, processed_key, SC_TYPE_SINGLE_VALUE,
                            &self->metrics.processed_messages);
-    stats_register_counter(level, self->metrics.output_event_retries_key, SC_TYPE_SINGLE_VALUE,
+    stats_register_counter(level, output_event_retries_key, SC_TYPE_SINGLE_VALUE,
                            &self->metrics.output_event_retries);
-    stats_register_counter(level, self->metrics.workers_key, SC_TYPE_SINGLE_VALUE, &self->metrics.workers);
-    stats_register_counter(level, self->metrics.batch_timedout_key, SC_TYPE_SINGLE_VALUE, &self->metrics.batch_timedout);
+    stats_register_counter(level, workers_key, SC_TYPE_SINGLE_VALUE, &self->metrics.workers);
+    stats_register_counter(level, batch_timedout_key, SC_TYPE_SINGLE_VALUE, &self->metrics.batch_timedout);
 
     if (self->worker_partition_autoscaling)
       {
-        stats_register_counter(lvl, self->metrics.active_partitions_key, SC_TYPE_SINGLE_VALUE,
+        stats_register_counter(lvl, active_partitions_key, SC_TYPE_SINGLE_VALUE,
                                &self->metrics.active_partitions);
       }
   }
   stats_unlock();
   log_dest_driver_register_rejected_counter(&self->super, level, kb);
-  _register_driver_aggregated_stats(self);
+  _register_driver_aggregated_stats(self, kb, processed_key);
+
+  stats_cluster_key_free(output_events_key);
+  stats_cluster_key_free(output_event_retries_key);
+  stats_cluster_key_free(processed_key);
+  stats_cluster_key_free(active_partitions_key);
+  stats_cluster_key_free(workers_key);
+  stats_cluster_key_free(batch_timedout_key);
 }
 
 static void
@@ -1789,20 +1807,6 @@ _unregister_driver_stats(LogThreadedDestDriver *self)
     stats_unregister_counter(&self->metrics.batch_timedout);
   }
   stats_unlock();
-
-  stats_cluster_key_free(self->metrics.output_events_key);
-  stats_cluster_key_free(self->metrics.processed_key);
-  stats_cluster_key_free(self->metrics.output_event_retries_key);
-  stats_cluster_key_free(self->metrics.active_partitions_key);
-  stats_cluster_key_free(self->metrics.workers_key);
-  stats_cluster_key_free(self->metrics.request_latency_hist_key);
-  stats_cluster_key_free(self->metrics.event_size_hist_key);
-  stats_cluster_key_free(self->metrics.batch_size_events_hist_key);
-  stats_cluster_key_free(self->metrics.batch_size_bytes_hist_key);
-  stats_cluster_key_free(self->metrics.batch_timedout_key);
-  stats_cluster_key_free(self->metrics.CPS_key);
-  stats_cluster_key_free(self->metrics.message_latency_key);
-
 }
 
 static gchar *
