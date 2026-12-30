@@ -83,16 +83,6 @@ struct _LogSource
   void (*wakeup)(LogSource *s);
   void (*schedule_dynamic_window_realloc)(LogSource *s);
 
-  /* the name resolved for the last peer address, reused within the same
-   * second to avoid a DNS cache lookup for every message of a connection */
-  struct
-  {
-    gint64 sec;
-    GSockAddr *saddr;
-    gsize name_len;
-    gchar name[256];
-  } resolved_peer;
-
   struct
   {
     /* counters */
@@ -106,14 +96,21 @@ struct _LogSource
 
     /* book-keeping */
     StatsClusterKeyBuilder *stats_kb;
-    StatsClusterKey *recvd_bytes_key;
+    /* saved for the sources that calculate an aggregated metric from recvd_messages */
     StatsClusterKey *recvd_messages_key;
-    StatsClusterKey *window_available_key;
-    StatsClusterKey *window_capacity_key;
-    StatsClusterKey *window_full_total_key;
-    StatsClusterKey *processing_latency_key;
-
   } metrics;
+
+  /* the name resolved for the last peer address, reused within the same
+   * second to avoid a DNS cache lookup for every message of a connection.  The
+   * end of the name is rarely used, so it also keeps the fields above off the
+   * cache lines of the flow control state below. */
+  struct
+  {
+    gint64 sec;
+    GSockAddr *saddr;
+    gsize name_len;
+    gchar name[256];
+  } resolved_peer;
 
   /* these are shared between the input/output threads and bouncing back and forth */
   guint32 last_ack_count;

@@ -467,18 +467,48 @@ static void
 _register_window_stats(LogSource *self)
 {
   gint level = log_pipe_is_internal(&self->super) ? STATS_LEVEL3 : self->options->stats_level;
+  StatsClusterKeyBuilder *kb = self->metrics.stats_kb;
+  StatsClusterKey *window_available_key, *window_capacity_key, *window_full_total_key;
+
+  stats_cluster_key_builder_push(kb);
+  {
+    if (stats_check_level(STATS_LEVEL4))
+      {
+        if (self->name)
+          stats_cluster_key_builder_add_label(kb, stats_cluster_label("connection", self->name));
+      }
+    else
+      {
+        /* whiteout peer_address so we get a less granular time series */
+        stats_cluster_key_builder_add_label(kb, stats_cluster_label("peer_address", ""));
+      }
+
+    stats_cluster_key_builder_set_name(kb, METRIC(input_window_available));
+    window_available_key = stats_cluster_key_builder_build_single(kb);
+
+    stats_cluster_key_builder_set_name(kb, METRIC(input_window_capacity));
+    window_capacity_key = stats_cluster_key_builder_build_single(kb);
+
+    stats_cluster_key_builder_set_name(kb, METRIC(input_window_full_total));
+    window_full_total_key = stats_cluster_key_builder_build_single(kb);
+  }
+  stats_cluster_key_builder_pop(kb);
 
   stats_lock();
-  stats_register_counter(STATS_LEVEL4, self->metrics.window_available_key, SC_TYPE_SINGLE_VALUE,
+  stats_register_counter(STATS_LEVEL4, window_available_key, SC_TYPE_SINGLE_VALUE,
                          &self->metrics.window_available);
-  stats_register_counter(STATS_LEVEL4, self->metrics.window_capacity_key, SC_TYPE_SINGLE_VALUE,
+  stats_register_counter(STATS_LEVEL4, window_capacity_key, SC_TYPE_SINGLE_VALUE,
                          &self->metrics.window_capacity);
-  stats_register_counter(level, self->metrics.window_full_total_key, SC_TYPE_SINGLE_VALUE,
+  stats_register_counter(level, window_full_total_key, SC_TYPE_SINGLE_VALUE,
                          &self->metrics.window_full_total);
 
   stats_counter_set(self->metrics.window_available, window_size_counter_get(&self->window_size, NULL));
   stats_counter_set(self->metrics.window_capacity, self->full_window_size);
   stats_unlock();
+
+  stats_cluster_key_free(window_available_key);
+  stats_cluster_key_free(window_capacity_key);
+  stats_cluster_key_free(window_full_total_key);
 }
 
 static void
@@ -495,11 +525,24 @@ static inline void
 _register_aggregated_stats(LogSource *self)
 {
   gint level = log_pipe_is_internal(&self->super) ? STATS_LEVEL3 : STATS_LEVEL2;
+  StatsClusterKeyBuilder *kb = self->metrics.stats_kb;
+  StatsClusterKey *processing_latency_key;
+
+  stats_cluster_key_builder_push(kb);
+  {
+    stats_cluster_key_builder_set_name(kb, METRIC(event_processing_latency_seconds));
+    stats_cluster_key_builder_add_label(kb, stats_cluster_label("measurement_point", "input"));
+    stats_cluster_key_builder_set_unit(kb, SCU_MILLISECONDS);
+    processing_latency_key = stats_cluster_key_builder_build_hist(kb);
+  }
+  stats_cluster_key_builder_pop(kb);
 
   stats_aggregator_lock();
-  stats_register_aggregator_hist(level, self->metrics.processing_latency_key, round_to_log2(1), 14,
+  stats_register_aggregator_hist(level, processing_latency_key, round_to_log2(1), 14,
                                  &self->metrics.processing_latency);
   stats_aggregator_unlock();
+
+  stats_cluster_key_free(processing_latency_key);
 }
 
 static inline void
@@ -510,9 +553,51 @@ _unregister_aggregated_stats(LogSource *self)
   stats_aggregator_unlock();
 }
 
+static inline void
+_register_raw_bytes_stats(LogSource *self, gint level)
+{
+  StatsClusterKeyBuilder *kb = self->metrics.stats_kb;
+  StatsClusterKey *recvd_bytes_key;
+
+  stats_cluster_key_builder_push(kb);
+  {
+    stats_cluster_key_builder_set_name(kb, METRIC(input_event_bytes_total));
+    recvd_bytes_key = stats_cluster_key_builder_build_single(kb);
+  }
+  stats_cluster_key_builder_pop(kb);
+
+  stats_byte_counter_init(&self->metrics.recvd_bytes, recvd_bytes_key, level, SBCP_KIB);
+  stats_cluster_key_free(recvd_bytes_key);
+}
+
+static void
+_build_recvd_messages_key(LogSource *self)
+{
+  StatsClusterKeyBuilder *kb = self->metrics.stats_kb;
+
+  /* we may be initialized multiple times */
+  stats_cluster_key_free(self->metrics.recvd_messages_key);
+
+  stats_cluster_key_builder_push(kb);
+  {
+    gchar stats_instance[1024];
+    const gchar *instance_name = stats_cluster_key_builder_format_legacy_stats_instance(kb,
+                                 stats_instance, sizeof(stats_instance));
+    stats_cluster_key_builder_set_name(kb, METRIC(input_events_total));
+    stats_cluster_key_builder_set_legacy_alias(kb, self->options->stats_source | SCS_SOURCE,
+                                               self->stats_id, instance_name);
+    stats_cluster_key_builder_set_legacy_alias_name(kb, "processed");
+    self->metrics.recvd_messages_key = stats_cluster_key_builder_build_single(kb);
+  }
+  stats_cluster_key_builder_pop(kb);
+}
+
 static void
 _register_counters(LogSource *self)
 {
+  stats_cluster_key_builder_add_label(self->metrics.stats_kb, stats_cluster_label("id", self->stats_id));
+  _build_recvd_messages_key(self);
+
   stats_lock();
 
   gint level = log_pipe_is_internal(&self->super) ? STATS_LEVEL3 : self->options->stats_level;
@@ -533,7 +618,7 @@ _register_counters(LogSource *self)
 
   _register_window_stats(self);
   _register_aggregated_stats(self);
-  stats_byte_counter_init(&self->metrics.recvd_bytes, self->metrics.recvd_bytes_key, level, SBCP_KIB);
+  _register_raw_bytes_stats(self, level);
 }
 
 static void
@@ -550,81 +635,6 @@ _unregister_counters(LogSource *self)
   stats_unlock();
 }
 
-static void
-_deallocate_counter_keys(LogSource *self)
-{
-  stats_cluster_key_free(self->metrics.recvd_messages_key);
-  stats_cluster_key_free(self->metrics.recvd_bytes_key);
-  stats_cluster_key_free(self->metrics.window_available_key);
-  stats_cluster_key_free(self->metrics.window_capacity_key);
-  stats_cluster_key_free(self->metrics.window_full_total_key);
-  stats_cluster_key_free(self->metrics.processing_latency_key);
-}
-
-static void
-_allocate_counter_keys(LogSource *self)
-{
-  /* don't initialize keys multiple times */
-  if (self->metrics.recvd_messages_key)
-    _deallocate_counter_keys(self);
-
-  StatsClusterKeyBuilder *kb = self->metrics.stats_kb;
-
-  stats_cluster_key_builder_add_label(kb, stats_cluster_label("id", self->stats_id));
-  stats_cluster_key_builder_push(kb);
-  {
-    gchar stats_instance[1024];
-    const gchar *instance_name = stats_cluster_key_builder_format_legacy_stats_instance(kb,
-                                 stats_instance, sizeof(stats_instance));
-    stats_cluster_key_builder_set_name(kb, METRIC(input_events_total));
-    stats_cluster_key_builder_set_legacy_alias(kb, self->options->stats_source | SCS_SOURCE,
-                                               self->stats_id, instance_name);
-    stats_cluster_key_builder_set_legacy_alias_name(kb, "processed");
-    self->metrics.recvd_messages_key = stats_cluster_key_builder_build_single(kb);
-  }
-  stats_cluster_key_builder_pop(kb);
-
-  stats_cluster_key_builder_push(kb);
-  {
-    stats_cluster_key_builder_set_name(kb, METRIC(input_event_bytes_total));
-    self->metrics.recvd_bytes_key = stats_cluster_key_builder_build_single(kb);
-  }
-  stats_cluster_key_builder_pop(kb);
-
-  stats_cluster_key_builder_push(kb);
-  {
-    stats_cluster_key_builder_set_name(kb, METRIC(event_processing_latency_seconds));
-    stats_cluster_key_builder_add_label(kb, stats_cluster_label("measurement_point", "input"));
-    stats_cluster_key_builder_set_unit(kb, SCU_MILLISECONDS);
-    self->metrics.processing_latency_key = stats_cluster_key_builder_build_hist(kb);
-  }
-  stats_cluster_key_builder_pop(kb);
-
-  stats_cluster_key_builder_push(kb);
-  {
-    if (stats_check_level(STATS_LEVEL4))
-      {
-        if (self->name)
-          stats_cluster_key_builder_add_label(kb, stats_cluster_label("connection", self->name));
-      }
-    else
-      {
-        /* whiteout peer_address so we get a less granular time series */
-        stats_cluster_key_builder_add_label(kb, stats_cluster_label("peer_address", ""));
-      }
-
-    stats_cluster_key_builder_set_name(kb, METRIC(input_window_available));
-    self->metrics.window_available_key = stats_cluster_key_builder_build_single(kb);
-
-    stats_cluster_key_builder_set_name(kb, METRIC(input_window_capacity));
-    self->metrics.window_capacity_key = stats_cluster_key_builder_build_single(kb);
-
-    stats_cluster_key_builder_set_name(kb, METRIC(input_window_full_total));
-    self->metrics.window_full_total_key = stats_cluster_key_builder_build_single(kb);
-  }
-  stats_cluster_key_builder_pop(kb);
-}
-
 gboolean
 log_source_init(LogPipe *s)
 {
@@ -637,7 +647,6 @@ log_source_init(LogPipe *s)
       return FALSE;
     }
 
-  _allocate_counter_keys(self);
   _register_counters(self);
 
   return TRUE;
@@ -950,7 +959,7 @@ log_source_free(LogPipe *s)
     main_loop_call(_destroy_dynamic_window_cb, self, TRUE);
 
   _unregister_window_stats(self);
-  _deallocate_counter_keys(self);
+  stats_cluster_key_free(self->metrics.recvd_messages_key);
   stats_cluster_key_builder_free(self->metrics.stats_kb);
 
   log_pipe_detach_expr_node(&self->super);
