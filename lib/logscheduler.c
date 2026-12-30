@@ -188,10 +188,10 @@ _partition_add_batch(LogSchedulerPartition *partition, LogSchedulerBatch *batch)
 }
 
 static void
-_format_sc_key(LogSchedulerPartition *partition, const gchar *scheduler_id, gint partition_index,
-               StatsClusterKey *sc_key, const gchar *name)
+_register_partition_counter(const gchar *scheduler_id, gint partition_index, const gchar *name,
+                            StatsCounterItem **counter)
 {
-  StatsClusterKey temp_sc_key;
+  StatsClusterKey sc_key;
   gchar partition_index_buf[64];
   g_snprintf(partition_index_buf, sizeof(partition_index_buf), "%d", partition_index);
 
@@ -199,22 +199,8 @@ _format_sc_key(LogSchedulerPartition *partition, const gchar *scheduler_id, gint
   labels[0] = stats_cluster_label("id", scheduler_id);
   labels[1] = stats_cluster_label("partition_index", partition_index_buf);
 
-  stats_cluster_single_key_set(&temp_sc_key, name, labels, 2);
-  stats_cluster_key_clone(sc_key, &temp_sc_key);
-}
-
-static void
-_format_assigned_events_key(LogSchedulerPartition *partition, const gchar *scheduler_id, gint partition_index,
-                            StatsClusterKey *sc_key)
-{
-  _format_sc_key(partition, scheduler_id, partition_index, sc_key, METRIC(parallelized_assigned_events_total));
-}
-
-static void
-_format_processed_events_key(LogSchedulerPartition *partition, const gchar *scheduler_id, gint partition_index,
-                             StatsClusterKey *sc_key)
-{
-  _format_sc_key(partition, scheduler_id, partition_index, sc_key, METRIC(parallelized_processed_events_total));
+  stats_cluster_single_key_set(&sc_key, name, labels, 2);
+  stats_register_counter(4, &sc_key, SC_TYPE_SINGLE_VALUE, counter);
 }
 
 static void
@@ -237,15 +223,10 @@ _partition_init(LogSchedulerPartition *partition, LogPipe *front_pipe, gsize log
 
   stats_lock();
   {
-    _format_assigned_events_key(partition, scheduler_id, partition_index,
-                                &partition->metrics.assigned_events_total_key);
-    stats_register_counter(4, &partition->metrics.assigned_events_total_key, SC_TYPE_SINGLE_VALUE,
-                           &partition->metrics.assigned_events_total);
-
-    _format_processed_events_key(partition, scheduler_id, partition_index,
-                                 &partition->metrics.processed_events_total_key);
-    stats_register_counter(4, &partition->metrics.processed_events_total_key, SC_TYPE_SINGLE_VALUE,
-                           &partition->metrics.processed_events_total);
+    _register_partition_counter(scheduler_id, partition_index, METRIC(parallelized_assigned_events_total),
+                                &partition->metrics.assigned_events_total);
+    _register_partition_counter(scheduler_id, partition_index, METRIC(parallelized_processed_events_total),
+                                &partition->metrics.processed_events_total);
   }
   stats_unlock();
   partition->metrics.processing_latency = processing_latency;
@@ -260,8 +241,6 @@ _partition_clear(LogSchedulerPartition *partition)
   {
     stats_unregister_counter(&partition->metrics.assigned_events_total);
     stats_unregister_counter(&partition->metrics.processed_events_total);
-    stats_cluster_key_cloned_free(&partition->metrics.assigned_events_total_key);
-    stats_cluster_key_cloned_free(&partition->metrics.processed_events_total_key);
   }
   stats_unlock();
   partition->metrics.processing_latency = NULL;

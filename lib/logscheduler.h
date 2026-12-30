@@ -50,8 +50,6 @@ typedef struct _LogSchedulerPartition
   gsize log_fetch_limit;
   struct
   {
-    StatsClusterKey assigned_events_total_key;
-    StatsClusterKey processed_events_total_key;
     StatsCounterItem *assigned_events_total;
     StatsCounterItem *processed_events_total;
 
