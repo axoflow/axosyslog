@@ -72,19 +72,16 @@ struct _LogWriter
   {
     StatsClusterKeyBuilder *stats_kb;
 
-    StatsClusterKey *output_events_key;
     StatsCounterItem *dropped_messages;
     StatsCounterItem *suppressed_messages;
     StatsCounterItem *processed_messages;
     StatsCounterItem *written_messages;
 
-    StatsClusterKey *written_bytes_key;
     StatsByteCounter written_bytes;
 
     StatsAggregator *max_message_size;
     StatsAggregator *average_messages_size;
     StatsAggregator *CPS;
-    StatsClusterKey *message_latency_key;
     StatsAggregator *message_latency;
 
     struct
@@ -1399,9 +1396,69 @@ log_writer_init_watches(LogWriter *self)
   self->io_job.release = (void (*)(void *)) log_pipe_unref;
 }
 
+static StatsClusterKey *
+_build_output_events_key(LogWriter *self)
+{
+  StatsClusterKeyBuilder *kb = self->metrics.stats_kb;
+  StatsClusterKey *output_events_key;
+
+  stats_cluster_key_builder_push(kb);
+  {
+    gchar stats_instance[1024];
+    const gchar *instance_name = stats_cluster_key_builder_format_legacy_stats_instance(kb, stats_instance,
+                                 sizeof(stats_instance));
+
+    stats_cluster_key_builder_set_name(kb, METRIC(output_events_total));
+    stats_cluster_key_builder_set_legacy_alias(kb, self->options->stats_source | SCS_DESTINATION,
+                                               self->stats_id, instance_name);
+    stats_cluster_key_builder_add_label(kb, stats_cluster_label("id", self->stats_id));
+    output_events_key = stats_cluster_key_builder_build_logpipe(kb);
+  }
+  stats_cluster_key_builder_pop(kb);
+
+  return output_events_key;
+}
+
+static StatsClusterKey *
+_build_message_latency_key(LogWriter *self)
+{
+  StatsClusterKeyBuilder *kb = self->metrics.stats_kb;
+  StatsClusterKey *message_latency_key;
+
+  stats_cluster_key_builder_push(kb);
+  {
+    stats_cluster_key_builder_add_label(kb, stats_cluster_label("id", self->stats_id));
+    stats_cluster_key_builder_set_name(kb, METRIC(output_event_latency_seconds));
+    stats_cluster_key_builder_set_unit(kb, SCU_MILLISECONDS);
+    message_latency_key = stats_cluster_key_builder_build_hist(kb);
+  }
+  stats_cluster_key_builder_pop(kb);
+
+  return message_latency_key;
+}
+
+static StatsClusterKey *
+_build_written_bytes_key(LogWriter *self)
+{
+  StatsClusterKeyBuilder *kb = self->metrics.stats_kb;
+  StatsClusterKey *written_bytes_key;
+
+  stats_cluster_key_builder_push(kb);
+  {
+    stats_cluster_key_builder_add_label(kb, stats_cluster_label("id", self->stats_id));
+    stats_cluster_key_builder_set_name(kb, METRIC(output_event_bytes_total));
+    written_bytes_key = stats_cluster_key_builder_build_single(kb);
+  }
+  stats_cluster_key_builder_pop(kb);
+
+  return written_bytes_key;
+}
+
 static void
 _register_aggregated_stats(LogWriter *self, StatsClusterKey *sc_key_input, gint stats_level, gint stats_type)
 {
+  StatsClusterKey *message_latency_key = _build_message_latency_key(self);
+
   stats_aggregator_lock();
   StatsClusterKey sc_key;
 
@@ -1422,10 +1479,12 @@ _register_aggregated_stats(LogWriter *self, StatsClusterKey *sc_key_input, gint 
   stats_register_aggregator_cps(stats_level, &sc_key, sc_key_input, stats_type, &self->metrics.CPS);
 
   gint level = log_pipe_is_internal(&self->super) ? STATS_LEVEL3 : STATS_LEVEL2;
-  stats_register_aggregator_hist(level, self->metrics.message_latency_key, round_to_log2(1), 20,
+  stats_register_aggregator_hist(level, message_latency_key, round_to_log2(1), 20,
                                  &self->metrics.message_latency);
 
   stats_aggregator_unlock();
+
+  stats_cluster_key_free(message_latency_key);
 }
 
 static void
@@ -1444,7 +1503,10 @@ _unregister_aggregated_stats(LogWriter *self)
 static void
 _register_raw_bytes_stats(LogWriter *self, gint stats_level)
 {
-  stats_byte_counter_init(&self->metrics.written_bytes, self->metrics.written_bytes_key, stats_level, SBCP_KIB);
+  StatsClusterKey *written_bytes_key = _build_written_bytes_key(self);
+
+  stats_byte_counter_init(&self->metrics.written_bytes, written_bytes_key, stats_level, SBCP_KIB);
+  stats_cluster_key_free(written_bytes_key);
 }
 
 static void
@@ -1456,15 +1518,17 @@ _unregister_raw_bytes_stats(LogWriter *self)
 static void
 _register_counters(LogWriter *self)
 {
+  StatsClusterKey *output_events_key = _build_output_events_key(self);
+
   stats_lock();
 
   gint level = log_pipe_is_internal(&self->super) ? STATS_LEVEL3 : self->options->stats_level;
 
   if (self->options->suppress > 0)
-    stats_register_counter(level, self->metrics.output_events_key, SC_TYPE_SUPPRESSED,
+    stats_register_counter(level, output_events_key, SC_TYPE_SUPPRESSED,
                            &self->metrics.suppressed_messages);
-  stats_register_counter(level, self->metrics.output_events_key, SC_TYPE_DROPPED, &self->metrics.dropped_messages);
-  stats_register_counter(level, self->metrics.output_events_key, SC_TYPE_WRITTEN, &self->metrics.written_messages);
+  stats_register_counter(level, output_events_key, SC_TYPE_DROPPED, &self->metrics.dropped_messages);
+  stats_register_counter(level, output_events_key, SC_TYPE_WRITTEN, &self->metrics.written_messages);
 
 
   gchar stats_instance[1024];
@@ -1488,7 +1552,8 @@ _register_counters(LogWriter *self)
 
   stats_unlock();
 
-  _register_aggregated_stats(self, self->metrics.output_events_key, level, SC_TYPE_WRITTEN);
+  _register_aggregated_stats(self, output_events_key, level, SC_TYPE_WRITTEN);
+  stats_cluster_key_free(output_events_key);
 
   level = log_pipe_is_internal(&self->super) ? STATS_LEVEL3 : STATS_LEVEL1;
   _register_raw_bytes_stats(self, level);
@@ -1582,15 +1647,6 @@ log_writer_free(LogPipe *s)
 
   if (self->metrics.stats_kb)
     stats_cluster_key_builder_free(self->metrics.stats_kb);
-
-  if (self->metrics.output_events_key)
-    stats_cluster_key_free(self->metrics.output_events_key);
-
-  if (self->metrics.written_bytes_key)
-    stats_cluster_key_free(self->metrics.written_bytes_key);
-
-  if (self->metrics.message_latency_key)
-    stats_cluster_key_free(self->metrics.message_latency_key);
 
   ml_batched_timer_free(&self->mark_timer);
   ml_batched_timer_free(&self->suppress_timer);
@@ -1772,49 +1828,6 @@ _set_metric_options(LogWriter *self, const gchar *stats_id, StatsClusterKeyBuild
     kb = stats_cluster_key_builder_new();
 
   self->metrics.stats_kb = kb;
-
-  /* building stats key for counters with legacy representation */
-  stats_cluster_key_builder_push(self->metrics.stats_kb);
-  {
-    gchar stats_instance[1024];
-    const gchar *instance_name = stats_cluster_key_builder_format_legacy_stats_instance(self->metrics.stats_kb,
-                                 stats_instance, sizeof(stats_instance));
-
-    stats_cluster_key_builder_set_name(self->metrics.stats_kb, METRIC(output_events_total));
-    stats_cluster_key_builder_set_legacy_alias(self->metrics.stats_kb, self->options->stats_source | SCS_DESTINATION,
-                                               self->stats_id, instance_name);
-    stats_cluster_key_builder_add_label(self->metrics.stats_kb, stats_cluster_label("id", self->stats_id));
-
-    if (self->metrics.output_events_key)
-      stats_cluster_key_free(self->metrics.output_events_key);
-
-    self->metrics.output_events_key = stats_cluster_key_builder_build_logpipe(self->metrics.stats_kb);
-  }
-  stats_cluster_key_builder_pop(self->metrics.stats_kb);
-
-  /* counters without a legacy alias, e.g. prometheus only */
-  stats_cluster_key_builder_push(self->metrics.stats_kb);
-  {
-    stats_cluster_key_builder_add_label(self->metrics.stats_kb, stats_cluster_label("id", self->stats_id));
-
-    if (self->metrics.written_bytes_key)
-      stats_cluster_key_free(self->metrics.written_bytes_key);
-
-    stats_cluster_key_builder_set_name(self->metrics.stats_kb, METRIC(output_event_bytes_total));
-    self->metrics.written_bytes_key = stats_cluster_key_builder_build_single(self->metrics.stats_kb);
-
-    if (self->metrics.message_latency_key)
-      stats_cluster_key_free(self->metrics.message_latency_key);
-
-    stats_cluster_key_builder_push(self->metrics.stats_kb);
-    {
-      stats_cluster_key_builder_set_name(self->metrics.stats_kb, METRIC(output_event_latency_seconds));
-      stats_cluster_key_builder_set_unit(self->metrics.stats_kb, SCU_MILLISECONDS);
-      self->metrics.message_latency_key = stats_cluster_key_builder_build_hist(self->metrics.stats_kb);
-    }
-    stats_cluster_key_builder_pop(self->metrics.stats_kb);
-  }
-  stats_cluster_key_builder_pop(self->metrics.stats_kb);
 }
 
 void
