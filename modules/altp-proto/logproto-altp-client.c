@@ -117,16 +117,9 @@ typedef struct _AltpSenderMetrics
   /* the `id` label of every series, NULL until restart_with_state() ran */
   gchar *id;
 
-  StatsClusterKey *acknowledgements_key;
   StatsCounterItem *acknowledgements;
-
-  StatsClusterKey *frames_rewound_key;
   StatsCounterItem *frames_rewound;
-
-  StatsClusterKey *frames_dropped_key;
   StatsCounterItem *frames_dropped;
-
-  StatsClusterKey *replies_key[G_N_ELEMENTS(ALTP_SENDER_REPLY_CODES)];
   StatsCounterItem *replies[G_N_ELEMENTS(ALTP_SENDER_REPLY_CODES)];
 } AltpSenderMetrics;
 
@@ -207,15 +200,24 @@ _build_key(const gchar *id, const gchar *name, const gchar *label, const gchar *
   return key;
 }
 
+/* the stats lock has to be held */
+static void
+_register_counter(const gchar *id, const gchar *name, const gchar *label, const gchar *value,
+                  StatsCounterItem **counter)
+{
+  StatsClusterKey *key = _build_key(id, name, label, value);
+
+  stats_register_counter(STATS_LEVEL1, key, SC_TYPE_SINGLE_VALUE, counter);
+  stats_cluster_key_free(key);
+}
+
 /* registered one by one, the first time the Receiver answers with the code */
 static void
 _register_reply_counter(LogProtoAltpClient *self, guint slot)
 {
-  self->metrics.replies_key[slot] = _build_key(self->metrics.id, METRIC(altp_sender_replies_total),
-                                               "code", ALTP_SENDER_REPLY_CODES[slot]);
   stats_lock();
-  stats_register_counter(STATS_LEVEL1, self->metrics.replies_key[slot], SC_TYPE_SINGLE_VALUE,
-                         &self->metrics.replies[slot]);
+  _register_counter(self->metrics.id, METRIC(altp_sender_replies_total), "code", ALTP_SENDER_REPLY_CODES[slot],
+                    &self->metrics.replies[slot]);
   stats_unlock();
 }
 
@@ -240,20 +242,13 @@ _register_metrics(LogProtoAltpClient *self, const gchar *persist_name)
 {
   self->metrics.id = _format_metrics_id(persist_name);
 
-  self->metrics.acknowledgements_key = _build_key(self->metrics.id, METRIC(altp_sender_acknowledgements_total),
-                                                  NULL, NULL);
-  self->metrics.frames_rewound_key = _build_key(self->metrics.id, METRIC(altp_sender_frames_rewound_total),
-                                                NULL, NULL);
-  self->metrics.frames_dropped_key = _build_key(self->metrics.id, METRIC(altp_sender_frames_dropped_total),
-                                                "reason", "oversize");
-
   stats_lock();
-  stats_register_counter(STATS_LEVEL1, self->metrics.acknowledgements_key, SC_TYPE_SINGLE_VALUE,
-                         &self->metrics.acknowledgements);
-  stats_register_counter(STATS_LEVEL1, self->metrics.frames_rewound_key, SC_TYPE_SINGLE_VALUE,
-                         &self->metrics.frames_rewound);
-  stats_register_counter(STATS_LEVEL1, self->metrics.frames_dropped_key, SC_TYPE_SINGLE_VALUE,
-                         &self->metrics.frames_dropped);
+  _register_counter(self->metrics.id, METRIC(altp_sender_acknowledgements_total), NULL, NULL,
+                    &self->metrics.acknowledgements);
+  _register_counter(self->metrics.id, METRIC(altp_sender_frames_rewound_total), NULL, NULL,
+                    &self->metrics.frames_rewound);
+  _register_counter(self->metrics.id, METRIC(altp_sender_frames_dropped_total), "reason", "oversize",
+                    &self->metrics.frames_dropped);
   stats_unlock();
 }
 
@@ -261,24 +256,12 @@ static void
 _unregister_metrics(LogProtoAltpClient *self)
 {
   stats_lock();
-  if (self->metrics.acknowledgements_key)
-    stats_unregister_counter(&self->metrics.acknowledgements);
-  if (self->metrics.frames_rewound_key)
-    stats_unregister_counter(&self->metrics.frames_rewound);
-  if (self->metrics.frames_dropped_key)
-    stats_unregister_counter(&self->metrics.frames_dropped);
+  stats_unregister_counter(&self->metrics.acknowledgements);
+  stats_unregister_counter(&self->metrics.frames_rewound);
+  stats_unregister_counter(&self->metrics.frames_dropped);
   for (guint i = 0; i < G_N_ELEMENTS(ALTP_SENDER_REPLY_CODES); i++)
-    {
-      if (self->metrics.replies_key[i])
-        stats_unregister_counter(&self->metrics.replies[i]);
-    }
+    stats_unregister_counter(&self->metrics.replies[i]);
   stats_unlock();
-
-  stats_cluster_key_free(self->metrics.acknowledgements_key);
-  stats_cluster_key_free(self->metrics.frames_rewound_key);
-  stats_cluster_key_free(self->metrics.frames_dropped_key);
-  for (guint i = 0; i < G_N_ELEMENTS(ALTP_SENDER_REPLY_CODES); i++)
-    stats_cluster_key_free(self->metrics.replies_key[i]);
 
   g_free(self->metrics.id);
   memset(&self->metrics, 0, sizeof(self->metrics));
