@@ -332,33 +332,31 @@ void
 log_dest_driver_register_rejected_counter(LogDestDriver *self, gint stats_level,
                                           StatsClusterKeyBuilder *driver_sck_builder)
 {
-  if (self->rejected_messages_key)
+  StatsClusterKey *rejected_messages_key;
+
+  if (self->rejected_messages)
     return;
 
   stats_cluster_key_builder_push(driver_sck_builder);
   {
     stats_cluster_key_builder_set_name(driver_sck_builder, METRIC(output_events_total));
-    self->rejected_messages_key = stats_cluster_key_builder_build_logpipe(driver_sck_builder);
+    rejected_messages_key = stats_cluster_key_builder_build_logpipe(driver_sck_builder);
   }
   stats_cluster_key_builder_pop(driver_sck_builder);
 
   stats_lock();
-  stats_register_counter(stats_level, self->rejected_messages_key, SC_TYPE_REJECTED, &self->rejected_messages);
+  stats_register_counter(stats_level, rejected_messages_key, SC_TYPE_REJECTED, &self->rejected_messages);
   stats_unlock();
+
+  stats_cluster_key_free(rejected_messages_key);
 }
 
 static void
 _log_dest_driver_unregister_rejected_counter(LogDestDriver *self)
 {
-  if (!self->rejected_messages_key)
-    return;
-
   stats_lock();
   stats_unregister_counter(&self->rejected_messages);
   stats_unlock();
-
-  stats_cluster_key_free(self->rejected_messages_key);
-  self->rejected_messages_key = NULL;
 }
 
 /* the destination is unreachable and the message is on a
