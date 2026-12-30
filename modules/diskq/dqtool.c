@@ -209,16 +209,19 @@ dqtool_cat(int argc, char *argv[])
 
   if (template_string)
     {
-      template_string = g_strcompress(template_string);
+      gchar *unescaped_template = g_strcompress(template_string);
       template = log_template_new(configuration, NULL);
-      if (!log_template_compile(template, template_string, &error))
+      gboolean success = log_template_compile(template, unescaped_template, &error);
+      g_free(unescaped_template);
+
+      if (!success)
         {
           fprintf(stderr, "Error compiling template: %s, error: %s\n", template->template_str, error->message);
           g_clear_error(&error);
+          log_template_unref(template);
           disk_queue_options_destroy(&options);
           return 1;
         }
-      g_free(template_string);
     }
 
   if (!template)
@@ -253,6 +256,7 @@ dqtool_cat(int argc, char *argv[])
       log_queue_disk_stop(lq, &persistent);
       log_queue_unref(lq);
     }
+  log_template_unref(template);
   disk_queue_options_destroy(&options);
   g_string_free(msg, TRUE);
   return 0;
