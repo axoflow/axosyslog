@@ -116,7 +116,6 @@ typedef struct _LogQueueFifo
 
   struct
   {
-    StatsClusterKey *capacity_sc_key;
     StatsCounterItem *capacity;
   } metrics;
 
@@ -684,6 +683,8 @@ log_queue_fifo_free_queue(struct iv_list_head *q)
 static inline void
 _register_counters(LogQueueFifo *self, gint stats_level, StatsClusterKeyBuilder *builder)
 {
+  StatsClusterKey *capacity_sc_key;
+
   if (!builder)
     return;
 
@@ -691,32 +692,27 @@ _register_counters(LogQueueFifo *self, gint stats_level, StatsClusterKeyBuilder 
     stats_cluster_key_builder_push(builder);
 
     stats_cluster_key_builder_set_name(builder, "capacity");
-    self->metrics.capacity_sc_key = stats_cluster_key_builder_build_single(builder);
+    capacity_sc_key = stats_cluster_key_builder_build_single(builder);
 
     stats_cluster_key_builder_pop(builder);
   }
 
   {
     stats_lock();
-    stats_register_counter(stats_level, self->metrics.capacity_sc_key, SC_TYPE_SINGLE_VALUE,
+    stats_register_counter(stats_level, capacity_sc_key, SC_TYPE_SINGLE_VALUE,
                            &self->metrics.capacity);
     stats_unlock();
   }
+
+  stats_cluster_key_free(capacity_sc_key);
 }
 
 static void
 _unregister_counters(LogQueueFifo *self)
 {
-  {
-    stats_lock();
-    if (self->metrics.capacity_sc_key)
-      {
-        stats_unregister_counter(&self->metrics.capacity);
-
-        stats_cluster_key_free(self->metrics.capacity_sc_key);
-      }
-    stats_unlock();
-  }
+  stats_lock();
+  stats_unregister_counter(&self->metrics.capacity);
+  stats_unlock();
 }
 
 static void

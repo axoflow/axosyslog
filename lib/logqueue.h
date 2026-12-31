@@ -40,10 +40,6 @@ typedef struct _LogQueueMetrics
 {
   struct
   {
-    StatsClusterKey *output_events_sc_key;
-    StatsClusterKey *memory_usage_sc_key;
-    StatsClusterKey *processing_latency_key;
-
     StatsCounterItem *queued_messages;
     StatsCounterItem *memory_usage;
     StatsCounterItem *dropped_messages;
@@ -52,10 +48,6 @@ typedef struct _LogQueueMetrics
 
   struct
   {
-    StatsClusterKey *events_sc_key;
-    StatsClusterKey *memory_usage_sc_key;
-    StatsClusterKey *processed_messages_sc_key;
-
     StatsCounterItem *queued_messages;
     StatsCounterItem *memory_usage;
     StatsCounterItem *processed_messages;

@@ -110,26 +110,9 @@ _unregister_counters(LogQueueDisk *self)
 {
   stats_lock();
   {
-    if (self->metrics.capacity_sc_key)
-      {
-        stats_unregister_counter(&self->metrics.capacity);
-
-        stats_cluster_key_free(self->metrics.capacity_sc_key);
-      }
-
-    if (self->metrics.disk_usage_sc_key)
-      {
-        stats_unregister_counter(&self->metrics.disk_usage);
-
-        stats_cluster_key_free(self->metrics.disk_usage_sc_key);
-      }
-
-    if (self->metrics.disk_allocated_sc_key)
-      {
-        stats_unregister_counter(&self->metrics.disk_allocated);
-
-        stats_cluster_key_free(self->metrics.disk_allocated_sc_key);
-      }
+    stats_unregister_counter(&self->metrics.capacity);
+    stats_unregister_counter(&self->metrics.disk_usage);
+    stats_unregister_counter(&self->metrics.disk_allocated);
   }
   stats_unlock();
 }
@@ -371,36 +354,31 @@ log_queue_disk_restart_corrupted(LogQueueDisk *self)
 }
 
 static void
+_register_counter(gint stats_level, StatsClusterKeyBuilder *builder, const gchar *name, StatsCounterItem **counter)
+{
+  stats_cluster_key_builder_set_name(builder, name);
+
+  StatsClusterKey *sc_key = stats_cluster_key_builder_build_single(builder);
+  stats_register_counter(stats_level, sc_key, SC_TYPE_SINGLE_VALUE, counter);
+  stats_cluster_key_free(sc_key);
+}
+
+static void
 _register_counters(LogQueueDisk *self, gint stats_level, StatsClusterKeyBuilder *builder)
 {
   if (!builder)
     return;
 
+  stats_lock();
   stats_cluster_key_builder_push(builder);
   {
     /* Up to 4 TiB with 32 bit atomic counters. */
     stats_cluster_key_builder_set_unit(builder, SCU_KIB);
-
-    stats_cluster_key_builder_set_name(builder, "capacity_bytes");
-    self->metrics.capacity_sc_key = stats_cluster_key_builder_build_single(builder);
-
-    stats_cluster_key_builder_set_name(builder, "disk_usage_bytes");
-    self->metrics.disk_usage_sc_key = stats_cluster_key_builder_build_single(builder);
-
-    stats_cluster_key_builder_set_name(builder, "disk_allocated_bytes");
-    self->metrics.disk_allocated_sc_key = stats_cluster_key_builder_build_single(builder);
+    _register_counter(stats_level, builder, "capacity_bytes", &self->metrics.capacity);
+    _register_counter(stats_level, builder, "disk_usage_bytes", &self->metrics.disk_usage);
+    _register_counter(stats_level, builder, "disk_allocated_bytes", &self->metrics.disk_allocated);
   }
   stats_cluster_key_builder_pop(builder);
-
-  stats_lock();
-  {
-    stats_register_counter(stats_level, self->metrics.capacity_sc_key, SC_TYPE_SINGLE_VALUE,
-                           &self->metrics.capacity);
-    stats_register_counter(stats_level, self->metrics.disk_usage_sc_key, SC_TYPE_SINGLE_VALUE,
-                           &self->metrics.disk_usage);
-    stats_register_counter(stats_level, self->metrics.disk_allocated_sc_key, SC_TYPE_SINGLE_VALUE,
-                           &self->metrics.disk_allocated);
-  }
   stats_unlock();
 }
 

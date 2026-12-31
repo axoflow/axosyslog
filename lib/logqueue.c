@@ -231,19 +231,23 @@ log_queue_check_items(LogQueue *self, gint *timeout, LogQueuePushNotifyFunc para
 static inline void
 _register_aggregated_stats(LogQueue *self, StatsClusterKeyBuilder *kb)
 {
+  StatsClusterKey *processing_latency_key;
+
   stats_cluster_key_builder_push(kb);
   {
     stats_cluster_key_builder_set_name(kb, METRIC(event_processing_latency_seconds));
     stats_cluster_key_builder_add_label(kb, stats_cluster_label("measurement_point", "output"));
     stats_cluster_key_builder_set_unit(kb, SCU_MILLISECONDS);
-    self->metrics.shared.processing_latency_key = stats_cluster_key_builder_build_hist(kb);
+    processing_latency_key = stats_cluster_key_builder_build_hist(kb);
   }
   stats_cluster_key_builder_pop(kb);
 
   stats_aggregator_lock();
-  stats_register_aggregator_hist(STATS_LEVEL2, self->metrics.shared.processing_latency_key, round_to_log2(1), 14,
+  stats_register_aggregator_hist(STATS_LEVEL2, processing_latency_key, round_to_log2(1), 14,
                                  &self->metrics.shared.processing_latency);
   stats_aggregator_unlock();
+
+  stats_cluster_key_free(processing_latency_key);
 }
 
 static inline void
@@ -252,44 +256,47 @@ _unregister_aggregated_stats(LogQueue *self)
   stats_aggregator_lock();
   stats_unregister_aggregator(&self->metrics.shared.processing_latency);
   stats_aggregator_unlock();
-
-  stats_cluster_key_free(self->metrics.shared.processing_latency_key);
 }
 
 static void
 _register_shared_counters(LogQueue *self, gint stats_level, StatsClusterKeyBuilder *builder)
 {
+  StatsClusterKey *output_events_sc_key, *memory_usage_sc_key;
+
   if (!builder)
     return;
 
   stats_cluster_key_builder_push(builder);
   {
     stats_cluster_key_builder_set_name(builder, METRIC(output_events_total));
-    self->metrics.shared.output_events_sc_key = stats_cluster_key_builder_build_logpipe(builder);
+    output_events_sc_key = stats_cluster_key_builder_build_logpipe(builder);
   }
   stats_cluster_key_builder_pop(builder);
 
   stats_cluster_key_builder_push(builder);
   {
     stats_cluster_key_builder_set_legacy_alias(builder,
-                                               self->metrics.shared.output_events_sc_key->legacy.component,
-                                               self->metrics.shared.output_events_sc_key->legacy.id,
-                                               self->metrics.shared.output_events_sc_key->legacy.instance);
+                                               output_events_sc_key->legacy.component,
+                                               output_events_sc_key->legacy.id,
+                                               output_events_sc_key->legacy.instance);
     stats_cluster_key_builder_set_legacy_alias_name(builder, "memory_usage");
-    self->metrics.shared.memory_usage_sc_key = stats_cluster_key_builder_build_single(builder);
+    memory_usage_sc_key = stats_cluster_key_builder_build_single(builder);
   }
   stats_cluster_key_builder_pop(builder);
 
   stats_lock();
   {
-    stats_register_counter(stats_level, self->metrics.shared.output_events_sc_key, SC_TYPE_QUEUED,
+    stats_register_counter(stats_level, output_events_sc_key, SC_TYPE_QUEUED,
                            &self->metrics.shared.queued_messages);
-    stats_register_counter(stats_level, self->metrics.shared.output_events_sc_key, SC_TYPE_DROPPED,
+    stats_register_counter(stats_level, output_events_sc_key, SC_TYPE_DROPPED,
                            &self->metrics.shared.dropped_messages);
-    stats_register_counter(stats_level, self->metrics.shared.memory_usage_sc_key, SC_TYPE_SINGLE_VALUE,
+    stats_register_counter(stats_level, memory_usage_sc_key, SC_TYPE_SINGLE_VALUE,
                            &self->metrics.shared.memory_usage);
   }
   stats_unlock();
+
+  stats_cluster_key_free(output_events_sc_key);
+  stats_cluster_key_free(memory_usage_sc_key);
 
   _register_aggregated_stats(self, builder);
 }
@@ -297,32 +304,38 @@ _register_shared_counters(LogQueue *self, gint stats_level, StatsClusterKeyBuild
 static void
 _register_owned_counters(LogQueue *self, gint stats_level, StatsClusterKeyBuilder *builder)
 {
+  StatsClusterKey *events_sc_key, *processed_messages_sc_key, *memory_usage_sc_key;
+
   if (!builder)
     return;
 
   stats_cluster_key_builder_push(builder);
   {
     stats_cluster_key_builder_set_name(builder, "events");
-    self->metrics.owned.events_sc_key = stats_cluster_key_builder_build_single(builder);
+    events_sc_key = stats_cluster_key_builder_build_single(builder);
 
     stats_cluster_key_builder_set_name(builder, "processed_events_total");
-    self->metrics.owned.processed_messages_sc_key = stats_cluster_key_builder_build_single(builder);
+    processed_messages_sc_key = stats_cluster_key_builder_build_single(builder);
 
     stats_cluster_key_builder_set_name(builder, "memory_usage_bytes");
-    self->metrics.owned.memory_usage_sc_key = stats_cluster_key_builder_build_single(builder);
+    memory_usage_sc_key = stats_cluster_key_builder_build_single(builder);
   }
   stats_cluster_key_builder_pop(builder);
 
   stats_lock();
   {
-    stats_register_counter(stats_level, self->metrics.owned.events_sc_key, SC_TYPE_SINGLE_VALUE,
+    stats_register_counter(stats_level, events_sc_key, SC_TYPE_SINGLE_VALUE,
                            &self->metrics.owned.queued_messages);
-    stats_register_counter(stats_level, self->metrics.owned.memory_usage_sc_key, SC_TYPE_SINGLE_VALUE,
+    stats_register_counter(stats_level, memory_usage_sc_key, SC_TYPE_SINGLE_VALUE,
                            &self->metrics.owned.memory_usage);
-    stats_register_counter(stats_level, self->metrics.owned.processed_messages_sc_key, SC_TYPE_SINGLE_VALUE,
+    stats_register_counter(stats_level, processed_messages_sc_key, SC_TYPE_SINGLE_VALUE,
                            &self->metrics.owned.processed_messages);
   }
   stats_unlock();
+
+  stats_cluster_key_free(events_sc_key);
+  stats_cluster_key_free(processed_messages_sc_key);
+  stats_cluster_key_free(memory_usage_sc_key);
 }
 
 static void
@@ -340,22 +353,14 @@ _unregister_shared_counters(LogQueue *self)
 {
   stats_lock();
   {
-    if (self->metrics.shared.output_events_sc_key)
-      {
-        log_queue_queued_messages_sub(self, stats_counter_get(self->metrics.owned.queued_messages));
-        stats_unregister_counter(&self->metrics.shared.queued_messages);
-        stats_unregister_counter(&self->metrics.shared.dropped_messages);
+    if (self->metrics.shared.queued_messages)
+      log_queue_queued_messages_sub(self, stats_counter_get(self->metrics.owned.queued_messages));
+    stats_unregister_counter(&self->metrics.shared.queued_messages);
+    stats_unregister_counter(&self->metrics.shared.dropped_messages);
 
-        stats_cluster_key_free(self->metrics.shared.output_events_sc_key);
-      }
-
-    if (self->metrics.shared.memory_usage_sc_key)
-      {
-        log_queue_memory_usage_sub(self, stats_counter_get(self->metrics.owned.memory_usage));
-        stats_unregister_counter(&self->metrics.shared.memory_usage);
-
-        stats_cluster_key_free(self->metrics.shared.memory_usage_sc_key);
-      }
+    if (self->metrics.shared.memory_usage)
+      log_queue_memory_usage_sub(self, stats_counter_get(self->metrics.owned.memory_usage));
+    stats_unregister_counter(&self->metrics.shared.memory_usage);
   }
   stats_unlock();
 
@@ -367,26 +372,9 @@ _unregister_owned_counters(LogQueue *self)
 {
   stats_lock();
   {
-    if (self->metrics.owned.events_sc_key)
-      {
-        stats_unregister_counter(&self->metrics.owned.queued_messages);
-
-        stats_cluster_key_free(self->metrics.owned.events_sc_key);
-      }
-
-    if (self->metrics.owned.memory_usage_sc_key)
-      {
-        stats_unregister_counter(&self->metrics.owned.memory_usage);
-
-        stats_cluster_key_free(self->metrics.owned.memory_usage_sc_key);
-      }
-
-    if (self->metrics.owned.processed_messages_sc_key)
-      {
-        stats_unregister_counter(&self->metrics.owned.processed_messages);
-
-        stats_cluster_key_free(self->metrics.owned.processed_messages_sc_key);
-      }
+    stats_unregister_counter(&self->metrics.owned.queued_messages);
+    stats_unregister_counter(&self->metrics.owned.memory_usage);
+    stats_unregister_counter(&self->metrics.owned.processed_messages);
   }
   stats_unlock();
 }

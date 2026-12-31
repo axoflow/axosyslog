@@ -175,7 +175,6 @@ struct _LogDestDriver
   StatsCounterItem *queued_global_messages;
 
   /* messages rejected while unreachable on a destination-failover path */
-  StatsClusterKey *rejected_messages_key;
   StatsCounterItem *rejected_messages;
 };
 

@@ -130,16 +130,9 @@ typedef struct _AltpMetrics
    * is kept until restart_with_state() names the Session Registry */
   StatsClusterKeyBuilder *kb;
 
-  StatsClusterKey *acknowledgements_key[ALTP_ACK_RESULTS];
   StatsCounterItem *acknowledgements[ALTP_ACK_RESULTS];
-
-  StatsClusterKey *takeovers_key;
   StatsCounterItem *takeovers;
-
-  StatsClusterKey *sessions_refused_key;
   StatsCounterItem *sessions_refused;
-
-  StatsClusterKey *replies_key[G_N_ELEMENTS(ALTP_REPLY_CODES)];
   StatsCounterItem *replies[G_N_ELEMENTS(ALTP_REPLY_CODES)];
 
   /* a gauge the Session Registry owns; the cluster is the proof that it really
@@ -351,15 +344,24 @@ _build_key(StatsClusterKeyBuilder *kb, const gchar *name, const gchar *label, co
   return key;
 }
 
+/* the stats lock has to be held */
+static void
+_register_counter(StatsClusterKeyBuilder *kb, const gchar *name, const gchar *label, const gchar *value,
+                  StatsCounterItem **counter)
+{
+  StatsClusterKey *key = _build_key(kb, name, label, value);
+
+  stats_register_counter(STATS_LEVEL1, key, SC_TYPE_SINGLE_VALUE, counter);
+  stats_cluster_key_free(key);
+}
+
 /* registered one by one, the first time the Receiver sends the code */
 static void
 _register_reply_counter(LogProtoAltpServer *self, guint slot)
 {
-  self->metrics.replies_key[slot] = _build_key(self->metrics.kb, METRIC(altp_replies_total),
-                                               "code", ALTP_REPLY_CODES[slot]);
   stats_lock();
-  stats_register_counter(STATS_LEVEL1, self->metrics.replies_key[slot], SC_TYPE_SINGLE_VALUE,
-                         &self->metrics.replies[slot]);
+  _register_counter(self->metrics.kb, METRIC(altp_replies_total), "code", ALTP_REPLY_CODES[slot],
+                    &self->metrics.replies[slot]);
   stats_unlock();
 }
 
@@ -372,23 +374,16 @@ _register_metrics(LogProtoAltpServer *self, AltpSessionRegistry *registry)
 
   StatsClusterKeyBuilder *kb = self->metrics.kb;
 
-  self->metrics.acknowledgements_key[ALTP_ACK_COMPLETE] =
-    _build_key(kb, METRIC(altp_acknowledgements_total), "result", "complete");
-  self->metrics.acknowledgements_key[ALTP_ACK_PARTIAL] =
-    _build_key(kb, METRIC(altp_acknowledgements_total), "result", "partial");
-  self->metrics.takeovers_key = _build_key(kb, METRIC(altp_session_takeovers_total), NULL, NULL);
-  self->metrics.sessions_refused_key = _build_key(kb, METRIC(altp_sessions_refused_total), NULL, NULL);
   self->metrics.sessions_key = _build_key(kb, METRIC(altp_sessions), NULL, NULL);
   self->metrics.sessions = altp_session_registry_get_session_count_ref(registry);
 
   stats_lock();
-  for (gint i = 0; i < ALTP_ACK_RESULTS; i++)
-    stats_register_counter(STATS_LEVEL1, self->metrics.acknowledgements_key[i], SC_TYPE_SINGLE_VALUE,
-                           &self->metrics.acknowledgements[i]);
-  stats_register_counter(STATS_LEVEL1, self->metrics.takeovers_key, SC_TYPE_SINGLE_VALUE,
-                         &self->metrics.takeovers);
-  stats_register_counter(STATS_LEVEL1, self->metrics.sessions_refused_key, SC_TYPE_SINGLE_VALUE,
-                         &self->metrics.sessions_refused);
+  _register_counter(kb, METRIC(altp_acknowledgements_total), "result", "complete",
+                    &self->metrics.acknowledgements[ALTP_ACK_COMPLETE]);
+  _register_counter(kb, METRIC(altp_acknowledgements_total), "result", "partial",
+                    &self->metrics.acknowledgements[ALTP_ACK_PARTIAL]);
+  _register_counter(kb, METRIC(altp_session_takeovers_total), NULL, NULL, &self->metrics.takeovers);
+  _register_counter(kb, METRIC(altp_sessions_refused_total), NULL, NULL, &self->metrics.sessions_refused);
   /* the registry owns the gauge and outlives us: we hold a reference */
   self->metrics.sessions_cluster =
     stats_register_external_counter(STATS_LEVEL1, self->metrics.sessions_key, SC_TYPE_SINGLE_VALUE,
@@ -401,30 +396,16 @@ _unregister_metrics(LogProtoAltpServer *self)
 {
   stats_lock();
   for (gint i = 0; i < ALTP_ACK_RESULTS; i++)
-    {
-      if (self->metrics.acknowledgements_key[i])
-        stats_unregister_counter(&self->metrics.acknowledgements[i]);
-    }
-  if (self->metrics.takeovers_key)
-    stats_unregister_counter(&self->metrics.takeovers);
-  if (self->metrics.sessions_refused_key)
-    stats_unregister_counter(&self->metrics.sessions_refused);
+    stats_unregister_counter(&self->metrics.acknowledgements[i]);
+  stats_unregister_counter(&self->metrics.takeovers);
+  stats_unregister_counter(&self->metrics.sessions_refused);
   if (self->metrics.sessions_cluster)
     stats_unregister_external_counter(self->metrics.sessions_key, SC_TYPE_SINGLE_VALUE, self->metrics.sessions);
   for (guint i = 0; i < G_N_ELEMENTS(ALTP_REPLY_CODES); i++)
-    {
-      if (self->metrics.replies_key[i])
-        stats_unregister_counter(&self->metrics.replies[i]);
-    }
+    stats_unregister_counter(&self->metrics.replies[i]);
   stats_unlock();
 
-  for (gint i = 0; i < ALTP_ACK_RESULTS; i++)
-    stats_cluster_key_free(self->metrics.acknowledgements_key[i]);
-  stats_cluster_key_free(self->metrics.takeovers_key);
-  stats_cluster_key_free(self->metrics.sessions_refused_key);
   stats_cluster_key_free(self->metrics.sessions_key);
-  for (guint i = 0; i < G_N_ELEMENTS(ALTP_REPLY_CODES); i++)
-    stats_cluster_key_free(self->metrics.replies_key[i]);
 
   StatsClusterKeyBuilder *kb = self->metrics.kb;
 
