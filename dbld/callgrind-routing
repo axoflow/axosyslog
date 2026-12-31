@@ -29,11 +29,17 @@ callgrind_setup_outdir callgrind-routing "$prof"
 # instrument everything once startup has finished, see lib/compat/valgrind.h
 export SYSLOG_NG_VALGRIND_INSTRUMENTATION=running
 
-# one input file per connection, with the same deterministic content
+# The timestamp of the messages is the top of the previous hour.  A fixed one
+# would share a slot of the time caches (lib/timeutils/cache.c, indexed by the
+# hour modulo 32) with the current time in every 32nd hour, and then each
+# message would miss the cache, ~1100 Ir/msg.
+stamp=$(LC_ALL=C date -d '1 hour ago' '+%b %e %H:00:00')
+
+# one input file per connection, with the same content
 for c in $(seq "$connections"); do
 	for i in $(seq "$messages"); do
-		printf '<38>Dec  3 10:00:00 localhost prg%05d[1234]: seq: %010d, thread: %04d, runid: 1764756000, stamp: 2026-12-03T10:00:00 PADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADD\n' \
-			"$c" "$i" "$c"
+		printf '<38>%s localhost prg%05d[1234]: seq: %010d, thread: %04d, runid: 1764756000, stamp: 2026-12-03T10:00:00 PADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADDPADD\n' \
+			"$stamp" "$c" "$i" "$c"
 	done > "$outdir/input-$c.log"
 done
 expected=$((connections * messages))
@@ -46,12 +52,15 @@ callgrind_start /dbld/callgrind-routing.conf \
 	--toggle-collect=log_writer_work_finished
 callgrind_wait_for_startup
 
+# Keep the connections open until syslog-ng has stopped: when a connection is
+# closed, its reader is freed by whoever drops the last reference, and that is
+# the writer if it still has messages of the reader to ack.  The teardown of
+# 0-4 readers would then be charged to the output side, depending on timing.
 senders=()
 for c in $(seq "$connections"); do
-	nc -q0 127.0.0.1 "$port" < "$outdir/input-$c.log" &
+	nc -q-1 127.0.0.1 "$port" < "$outdir/input-$c.log" &
 	senders+=($!)
 done
-wait "${senders[@]}"
 
 delivered() {
 	local written
@@ -63,6 +72,8 @@ delivered() {
 callgrind_wait_until 10 delivered || callgrind_abort "Not all of the $expected messages were delivered"
 
 callgrind_stop
+kill "${senders[@]}" 2>/dev/null || true
+wait "${senders[@]}" || true
 
 callgrind_annotate --auto=no --inclusive=yes --threshold=100 "$outdir/callgrind.out" > "$outdir/callgrind_annotate_inclusive.txt"
 callgrind_annotate_tree
