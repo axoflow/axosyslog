@@ -41,6 +41,9 @@ READING_PROGRAM = "exec cat >> output.log\n"
 UNWRITTEN_LOG = "<38>Feb 11 21:27:22 testhost testprogram[9999]: unwritten message "
 NEXT_LOG = "<38>Feb 11 21:27:23 testhost testprogram[9999]: next message"
 
+DESTINATION_GOT_THE_MESSAGE = "Outgoing message"
+SOURCE_SAVED_ITS_POSITION = "Last message got confirmed"
+
 
 # the smallest message that blocks: syslog-ng needs many seconds for megabytes in a light run
 def pipe_capacity():
@@ -60,7 +63,7 @@ def test_program_destination_restart_after_crash(config, syslog_ng):
     program.write_text(BLOCKED_PROGRAM)
     syslog_ng.start(config)
     input_file.write_message(UNWRITTEN_LOG + "x" * pipe_capacity())
-    syslog_ng.wait_for_message_in_console_log("Outgoing message")
+    syslog_ng.wait_for_messages_in_console_log([DESTINATION_GOT_THE_MESSAGE, SOURCE_SAVED_ITS_POSITION])
     syslog_ng.kill()
     Path("stop").touch()
 
