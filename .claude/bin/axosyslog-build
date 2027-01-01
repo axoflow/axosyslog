@@ -52,6 +52,9 @@
 #                                  sanitizer and rejects --sanitizer=address etc.,
 #                                  which would lower it to -O1. For benchmarks
 #                                  and profiling. Default: off.
+#            --lto                 link-time optimization (ThinLTO): inlining
+#                                  across source files (autotools only; needs
+#                                  --optimize, clang and lld)
 #            --no-cpp              build without C++ (--disable-cpp / -DENABLE_CPP=OFF);
 #                                  drops the grpc, cloud-auth and arrow-flight
 #                                  modules and the C++ examples. Default: on.
@@ -95,6 +98,7 @@ DO_CLANGD=0
 NO_JIT=0
 LLVM_STATIC=0
 OPTIMIZE=0
+LTO=0
 NO_CPP=0
 NO_LLD=0
 FUZZ=0
@@ -117,6 +121,7 @@ usage() {
 }
 
 have() { command -v "$1" >/dev/null 2>&1; }
+llvm_tool() { "$CC" -print-prog-name="llvm-$1"; }
 
 # presence hint only -- catches a host with no LLVM at all; the build systems do the real discovery
 have_llvm() {
@@ -164,6 +169,7 @@ while [ $# -gt 0 ]; do
     --no-jit)       NO_JIT=1 ;;
     --llvm-static)  LLVM_STATIC=1 ;;
     --optimize)     OPTIMIZE=1 ;;
+    --lto)          LTO=1 ;;
     --no-cpp)       NO_CPP=1 ;;
     --no-lld)       NO_LLD=1 ;;
     --fuzz)         FUZZ=1 ;;
@@ -216,7 +222,7 @@ if [ "$MONOLITHIC" -eq 1 ] && [ "$MODE" != autotools ] && [ "$MODE" != dbld ]; t
 fi
 
 if [ "$NO_LLD" -eq 1 ] && [ "$MODE" != cmake ]; then
-  fail "--no-lld is cmake-only; only the cmake build links with lld"
+  fail "--no-lld is cmake-only; only the cmake build links with lld by default"
 fi
 
 if [ "$LLVM_STATIC" -eq 1 ]; then
@@ -228,6 +234,15 @@ if [ "$OPTIMIZE" -eq 1 ]; then
   [ "$MODE" = autotools ] || [ "$MODE" = dbld ] || fail "--optimize is autotools/dbld only ($MODE picks its optimization from the build type)"
   [ "$FUZZ" -eq 0 ] || fail "--optimize builds without a sanitizer, but --fuzz needs one; drop one of them"
   [ "$SANITIZER" = none ] || fail "--optimize cannot be combined with --sanitizer=$SANITIZER; sanitizer builds are -O1"
+fi
+
+if [ "$LTO" -eq 1 ]; then
+  [ "$MODE" = autotools ] || fail "--lto is autotools only"
+  [ "$OPTIMIZE" -eq 1 ] || fail "--lto needs --optimize"
+  case "$CC:$CXX" in
+    *clang*:*clang*) ;;
+    *) fail "--lto needs clang (CC=$CC CXX=$CXX)" ;;
+  esac
 fi
 
 # --build-dir is a plain name at the checkout root: the autotools branch configures
@@ -338,6 +353,11 @@ require_tools() {
     have libtoolize || have glibtoolize || missing+=("libtool")
     have_ax_macros  || missing+=("autoconf-archive (autogen.sh needs its AX_* macros)")
     [ "$DO_CLANGD" -eq 1 ] && { have bear || missing+=("bear (for --clangd compile DB)"); }
+    if [ "$LTO" -eq 1 ]; then
+      have ld.lld || missing+=("lld (ld.lld; for --lto)")
+      have "$(llvm_tool ar)" && have "$(llvm_tool ranlib)" && have "$(llvm_tool nm)" \
+        || missing+=("llvm-ar, llvm-ranlib, llvm-nm (for --lto)")
+    fi
   fi
 
   [ "$NO_JIT" -eq 0 ] && { have_llvm || missing+=("llvm (llvm-config; the filterx JIT needs it) -- or pass --no-jit"); }
@@ -390,7 +410,7 @@ require_tools
 flavor_signature() {
   local sig="sanitizer=$SANITIZER optimize=$OPTIMIZE no_jit=$NO_JIT no_cpp=$NO_CPP fuzz=$FUZZ"
   case "$MODE" in
-    autotools) sig="$sig monolithic=$MONOLITHIC llvm_static=$LLVM_STATIC cc=$CC cxx=$CXX" ;;
+    autotools) sig="$sig monolithic=$MONOLITHIC llvm_static=$LLVM_STATIC lto=$LTO cc=$CC cxx=$CXX" ;;
     cmake)     sig="$sig no_lld=$NO_LLD cc=$CC cxx=$CXX" ;;
     dbld)      sig="$sig monolithic=$MONOLITHIC llvm_static=$LLVM_STATIC image=${DBLD_IMAGE:-default}" ;;
   esac
@@ -452,6 +472,11 @@ build_autotools() {
   local debug=--enable-debug
   [ "$OPTIMIZE" -eq 1 ] && debug=--disable-debug
   [ "$FUZZ" -eq 1 ] && extra+=(--enable-fuzzing)
+  if [ "$LTO" -eq 1 ]; then
+    extra+=(CFLAGS=-flto=thin CXXFLAGS=-flto=thin LDFLAGS="-flto=thin -fuse-ld=lld")
+    # the objects are LLVM bitcode: GNU ar writes no symbol index for them
+    extra+=(AR="$(llvm_tool ar)" RANLIB="$(llvm_tool ranlib)" NM="$(llvm_tool nm)")
+  fi
 
   if [ "$CLEAN" -eq 1 ]; then
     say "clean: wiping ${BUILD#"$ROOT"/}/"
