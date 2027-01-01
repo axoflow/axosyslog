@@ -38,6 +38,7 @@
 #include "afinter.h"
 #include "str-utils.h"
 #include "logscheduler-pipe.h"
+#include "logbalancer.h"
 
 #include "filter/filter-expr-parser.h"
 #include "filter/filter-pipe.h"
@@ -79,6 +80,7 @@ extern MsgFormatOptions *last_msg_format_options;
 extern LogDriver *last_driver;
 extern LogDriverPlugin *last_driver_plugin;
 extern LogSchedulerOptions *last_scheduler_options;
+extern LogBalancerOptions *last_balancer_options;
 extern LogParser *last_parser;
 extern FilterExprNode *last_filter_expr;
 extern LogTemplateOptions *last_template_options;

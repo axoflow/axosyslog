@@ -1472,6 +1472,29 @@ threaded_dest_driver_workers_option
         | KW_WORKER_PARTITION_AUTOSCALING_WFO '(' positive_integer ')' { log_threaded_dest_driver_set_worker_partition_autoscaling_wfo(last_driver, $3); }
         ;
 
+/* the options of LogBalancer, shared by everything that distributes
+ * messages with it */
+log_balancer_option
+        /* NOTE: plugins need to set "last_balancer_options" in order to incorporate this rule in their grammar */
+
+        : KW_WORKER_PARTITION_KEY '(' template_content ')'
+          {
+            log_balancer_options_set_partition_key_ref(last_balancer_options, $3);
+          }
+        | KW_WORKER_PARTITION_BUCKETS '(' template_content ')'
+          {
+            log_balancer_options_set_partition_buckets_ref(last_balancer_options, $3);
+          }
+        | KW_WORKER_PARTITION_AUTOSCALING '(' yesno ')'
+          {
+            last_balancer_options->partition_autoscaling = $3;
+          }
+        | KW_WORKER_PARTITION_AUTOSCALING_WFO '(' positive_integer ')'
+          {
+            last_balancer_options->partition_autoscaling_wfo = $3;
+          }
+        ;
+
 /* implies dest_driver_option */
 threaded_dest_driver_general_option
         : threaded_dest_driver_general_option_noflags
