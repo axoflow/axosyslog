@@ -52,7 +52,6 @@ typedef gboolean (*FilterXExprWalkFunc)(FilterXExpr *parent, FilterXExpr **child
 
 struct _FilterXExpr
 {
-  StatsCounterItem *eval_count;
   /* evaluate expression */
   FilterXObject *(*eval)(FilterXExpr *self);
 
@@ -109,6 +108,10 @@ guint32 ignore_falsy_result:1, suppress_from_trace:1, inited:1, optimized:1, sta
   const gchar *name;
   CFG_LTYPE *lloc;
   gchar *expr_text;
+
+  /* only set at stats level 3, eval() then counts and calls original_eval() */
+  StatsCounterItem *eval_count;
+  FilterXObject *(*original_eval)(FilterXExpr *self);
 };
 
 #define FILTERX_EXPR_TYPE_NAME(_type) filterx_expr_type_ ## _type
@@ -141,8 +144,6 @@ filterx_expr_eval(FilterXExpr *self)
 #if SYSLOG_NG_ENABLE_DEBUG
   g_assert(self->inited);
 #endif
-
-  stats_counter_inc(self->eval_count);
 
   FilterXObject *result = self->eval(self);
   if (!result)
