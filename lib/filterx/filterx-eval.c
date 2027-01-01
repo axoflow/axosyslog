@@ -92,20 +92,6 @@ _push_new_error(FilterXEvalContext *context)
   return error;
 }
 
-static void
-_update_error_location_from_expr(FilterXError *error, FilterXExpr *expr)
-{
-  /* we are propagating expr to the error if:
-   *
-   *   1) the expr associated with the error is unset
-   *   2) the expr associated with the error does not have a location
-   *   3) the expr is a statement
-   */
-  if ((!error->expr || !error->expr->lloc || expr->statement) && expr->lloc)
-    filterx_error_set_expr(error, expr);
-
-}
-
 void
 filterx_eval_update_error_location_from_expr(FilterXExpr *expr)
 {
@@ -115,7 +101,7 @@ filterx_eval_update_error_location_from_expr(FilterXExpr *expr)
     filterx_eval_push_error_info_printf("Expr returned failure without setting an error state",
                                         "expr type=%s name=%s", expr->type, expr->name ? : "(unset)");
   FilterXError *error = &context->errors[context->error_count - 1];
-  _update_error_location_from_expr(error, expr);
+  filterx_error_update_location_from_expr(error, expr);
 }
 
 void
@@ -307,7 +293,7 @@ _fill_failure_info(FilterXEvalContext *context, FilterXExpr *block, FilterXObjec
   if (!error->message && context->failure_info_collect_falsy)
     {
       filterx_falsy_error_set_values(&failure_info->errors[0], "Falsy expression", block_res);
-      _update_error_location_from_expr(&failure_info->errors[0], block);
+      filterx_error_update_location_from_expr(&failure_info->errors[0], block);
       failure_info->error_count = 1;
       return;
     }
