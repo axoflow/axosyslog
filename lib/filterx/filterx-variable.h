@@ -78,9 +78,12 @@ typedef struct _FilterXVariable
 /* NOTE: try to keep variable small */
 G_STATIC_ASSERT(sizeof(FilterXVariable) <= 16);
 
-void filterx_variable_init_instance(FilterXVariable *v,
-                                    FilterXVariableType variable_type,
-                                    FilterXVariableHandle handle);
+static inline void
+filterx_variable_init_instance(FilterXVariable *v, FilterXVariableType variable_type, FilterXVariableHandle handle)
+{
+  v->variable_type = variable_type;
+  v->handle = handle;
+}
 
 static inline void
 filterx_variable_clear(FilterXVariable *v)
