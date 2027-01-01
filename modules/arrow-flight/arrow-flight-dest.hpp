@@ -71,6 +71,20 @@ struct SchemaField
   }
 };
 
+struct TLSFile
+{
+  std::string path;
+  std::string content;
+};
+
+struct TLSOptions
+{
+  bool enabled = false;
+  TLSFile ca;
+  TLSFile cert;
+  TLSFile key;
+};
+
 class DestinationDriver final
 {
 public:
@@ -79,6 +93,7 @@ public:
   bool init();
   bool deinit();
   const gchar *format_persist_name();
+  const gchar *format_stats_key(StatsClusterKeyBuilder *kb);
   bool handle_response(const arrow::Status &status, LogThreadedResult *ltr);
 
   void set_url(std::string u)
@@ -86,9 +101,12 @@ public:
     this->url = u;
   }
 
-  const std::string &get_url() const
+  std::string get_url() const
   {
-    return this->url;
+    if (this->url.find("://") != std::string::npos)
+      return this->url;
+
+    return (this->tls.enabled ? "grpc+tls://" : "grpc://") + this->url;
   }
 
   const arrow::flight::Location &get_location() const
@@ -162,6 +180,31 @@ public:
     this->response_actions[status_code] = action;
   }
 
+  void enable_tls()
+  {
+    this->tls.enabled = true;
+  }
+
+  void set_tls_ca_file(std::string path)
+  {
+    this->tls.ca.path = path;
+  }
+
+  void set_tls_cert_file(std::string path)
+  {
+    this->tls.cert.path = path;
+  }
+
+  void set_tls_key_file(std::string path)
+  {
+    this->tls.key.path = path;
+  }
+
+  const TLSOptions &get_tls() const
+  {
+    return this->tls;
+  }
+
   LogTemplateOptions &get_template_options()
   {
     return this->template_options;
@@ -210,6 +253,9 @@ public:
   DestDriverMetrics metrics;
 
 private:
+  bool init_tls();
+  bool load_tls_file(TLSFile &file);
+
   ArrowFlightDestDriver *super;
 
   std::string url;
@@ -223,6 +269,7 @@ private:
   gint keepalive_timeout = -1;
   gint keepalive_max_pings_without_data = -1;
   gint idle_reconnect_timeout = 0;
+  TLSOptions tls;
   std::map<arrow::StatusCode, ArrowFlightDestResponseAction> response_actions;
 };
 

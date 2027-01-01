@@ -106,6 +106,9 @@ affile_sd_init(LogPipe *s)
   file_opener_options_init(&self->file_opener_options, cfg);
 
   file_opener_set_options(self->file_opener, &self->file_opener_options);
+
+  /* a failed reload initializes the old config again */
+  log_pipe_unref(&self->file_reader->super);
   self->file_reader = file_reader_new(self->filename->str, &self->file_reader_options,
                                       self->file_opener,
                                       &self->super, cfg);

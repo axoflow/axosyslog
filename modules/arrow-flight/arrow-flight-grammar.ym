@@ -80,6 +80,11 @@
 %token KW_KEY_ERROR
 %token KW_ALREADY_EXISTS
 %token KW_NOT_IMPLEMENTED
+%token KW_AUTH
+%token KW_TLS
+%token KW_CA_FILE
+%token KW_CERT_FILE
+%token KW_KEY_FILE
 
 %type <ptr> arrow_flight_dest
 %type <num> arrow_flight_dest_response
@@ -117,6 +122,7 @@ arrow_flight_dest_option
   | KW_IDLE_RECONNECT_TIMEOUT '(' nonnegative_integer ')' { arrow_flight_dd_set_idle_reconnect_timeout(last_driver, $3); }
   | KW_SCHEMA '(' arrow_flight_schema_fields ')'
   | KW_RESPONSE_ACTION '(' arrow_flight_dest_response_action_items ')'
+  | KW_AUTH '(' arrow_flight_auth_option ')'
   | threaded_dest_driver_general_option
   | threaded_dest_driver_workers_option
   | threaded_dest_driver_batch_option
@@ -132,6 +138,21 @@ arrow_flight_keepalive_option
   : KW_TIME '(' nonnegative_integer ')' { arrow_flight_dd_set_keepalive_time(last_driver, $3); }
   | KW_TIMEOUT '(' nonnegative_integer ')' { arrow_flight_dd_set_keepalive_timeout(last_driver, $3); }
   | KW_MAX_PINGS_WITHOUT_DATA '(' nonnegative_integer ')' { arrow_flight_dd_set_keepalive_max_pings(last_driver, $3); }
+  ;
+
+arrow_flight_auth_option
+  : KW_TLS { arrow_flight_dd_enable_tls(last_driver); } '(' arrow_flight_tls_options ')'
+  ;
+
+arrow_flight_tls_options
+  : arrow_flight_tls_option arrow_flight_tls_options
+  |
+  ;
+
+arrow_flight_tls_option
+  : KW_CA_FILE '(' path_check ')' { arrow_flight_dd_set_tls_ca_file(last_driver, $3); free($3); }
+  | KW_CERT_FILE '(' path_check ')' { arrow_flight_dd_set_tls_cert_file(last_driver, $3); free($3); }
+  | KW_KEY_FILE '(' path_secret ')' { arrow_flight_dd_set_tls_key_file(last_driver, $3); free($3); }
   ;
 
 arrow_flight_dest_response_action_items

@@ -24,9 +24,12 @@
 import datetime
 import time
 import uuid
+from pathlib import Path
 
 import pyarrow as pa
+import pytest
 from axosyslog_light.common.blocking import wait_until_true
+from axosyslog_light.helpers.tls.certificate_generator import generate_tls_certificates
 from axosyslog_light.syslog_ng_config.__init__ import stringify
 from axosyslog_light.syslog_ng_ctl.prometheus_stats_handler import MetricFilter
 
@@ -588,3 +591,148 @@ def test_arrow_flight_destination_idle_reconnect(config, syslog_ng, port_allocat
     assert arrow_flight_destination.get_stats()["dropped"] == 0
     assert arrow_flight_destination.get_row_count(ARROW_FLIGHT_PATH) == 2
     assert arrow_flight_destination.get_stream_count(ARROW_FLIGHT_PATH) == 2
+
+
+def tls_file_options(**paths):
+    return {"tls": {name.replace("_", "-"): stringify(str(path)) for name, path in paths.items()}}
+
+
+@pytest.mark.parametrize("url_scheme, mutual", [("", False), ("grpc+tls://", True)], ids=["tls", "mutual_tls"])
+def test_arrow_flight_destination_tls(config, syslog_ng, port_allocator, url_scheme, mutual):
+    certs = generate_tls_certificates(Path.cwd())
+    custom_msg = f"test message {uuid.uuid4()}"
+    generator_source = config.create_example_msg_generator_source(num=1, template=stringify(custom_msg))
+
+    port = port_allocator()
+    tls_files = {"ca_file": certs.ca_cert}
+    if mutual:
+        tls_files.update({"cert_file": certs.client_cert, "key_file": certs.client_key})
+    options = {
+        **ARROW_FLIGHT_OPTIONS,
+        "url": stringify(f"{url_scheme}localhost:{port}"),
+        "auth": tls_file_options(**tls_files),
+    }
+    arrow_flight_destination = config.create_arrow_flight_destination(port=port, **options)
+    config.create_logpath(statements=[generator_source, arrow_flight_destination])
+
+    arrow_flight_destination.start_listener(tls_certificates=certs, verify_client=mutual)
+    syslog_ng.start(config)
+
+    assert wait_until_true(lambda: arrow_flight_destination.get_stats().get("written", 0) == 1)
+    assert arrow_flight_destination.get_stats()["dropped"] == 0
+    assert arrow_flight_destination.read_logs(ARROW_FLIGHT_PATH) == [{"message": custom_msg}]
+
+
+def test_arrow_flight_destination_tls_untrusted_server(config, syslog_ng, port_allocator):
+    certs = generate_tls_certificates(Path.cwd())
+    other_ca_dir = Path.cwd() / "other_ca"
+    other_ca_dir.mkdir()
+    other_certs = generate_tls_certificates(other_ca_dir)
+    generator_source = config.create_example_msg_generator_source(num=1)
+
+    port = port_allocator()
+    options = {
+        **ARROW_FLIGHT_OPTIONS,
+        "url": stringify(f"localhost:{port}"),
+        "auth": tls_file_options(ca_file=other_certs.ca_cert),
+    }
+    arrow_flight_destination = config.create_arrow_flight_destination(port=port, **options)
+    config.create_logpath(statements=[generator_source, arrow_flight_destination])
+
+    arrow_flight_destination.start_listener(tls_certificates=certs)
+    syslog_ng.start(config)
+
+    assert wait_until_true(lambda: syslog_ng.is_message_in_console_log("Ssl handshake failed"))
+    assert arrow_flight_destination.get_stats()["written"] == 0
+    assert arrow_flight_destination.get_stats()["queued"] == 1
+    assert arrow_flight_destination.get_row_count(ARROW_FLIGHT_PATH) == 0
+
+
+def test_arrow_flight_destination_tls_reload_replaced_file(config, syslog_ng, port_allocator):
+    certs = generate_tls_certificates(Path.cwd())
+    other_ca_dir = Path.cwd() / "other_ca"
+    other_ca_dir.mkdir()
+    ca_file = generate_tls_certificates(other_ca_dir).ca_cert
+    file_source = config.create_file_source(file_name="input.log", flags="no-parse")
+
+    port = port_allocator()
+    options = {
+        **ARROW_FLIGHT_OPTIONS,
+        "url": stringify(f"localhost:{port}"),
+        "auth": tls_file_options(ca_file=ca_file),
+    }
+    arrow_flight_destination = config.create_arrow_flight_destination(port=port, **options)
+    config.create_logpath(statements=[file_source, arrow_flight_destination])
+
+    arrow_flight_destination.start_listener(tls_certificates=certs)
+    syslog_ng.start(config)
+
+    file_source.write_log("test message")
+    assert wait_until_true(lambda: syslog_ng.is_message_in_console_log("Ssl handshake failed"))
+    assert arrow_flight_destination.get_stats()["written"] == 0
+
+    ca_file.write_bytes(certs.ca_cert.read_bytes())
+    syslog_ng.reload(config)
+
+    assert wait_until_true(lambda: arrow_flight_destination.get_row_count(ARROW_FLIGHT_PATH) == 1)
+
+
+def test_arrow_flight_destination_tls_failed_reload(config, syslog_ng, syslog_ng_ctl, port_allocator):
+    certs = generate_tls_certificates(Path.cwd())
+    file_source = config.create_file_source(file_name="input.log", flags="no-parse")
+
+    port = port_allocator()
+    options = {
+        **ARROW_FLIGHT_OPTIONS,
+        "url": stringify(f"localhost:{port}"),
+        "auth": tls_file_options(ca_file=certs.ca_cert),
+    }
+    arrow_flight_destination = config.create_arrow_flight_destination(port=port, **options)
+    config.create_logpath(statements=[file_source, arrow_flight_destination])
+
+    arrow_flight_destination.start_listener(tls_certificates=certs)
+    syslog_ng.start(config)
+
+    certs.ca_cert.write_text("")
+    syslog_ng_ctl.reload()
+    syslog_ng.wait_for_message_in_console_log("Error initializing new configuration, reverting to old config")
+
+    file_source.write_log("after the failed reload")
+    assert wait_until_true(lambda: arrow_flight_destination.get_stats().get("written", 0) == 1)
+
+
+@pytest.mark.parametrize(
+    "url, tls_files, expected_error", [
+        ("grpc://localhost:1234", [], "auth(tls()) requires a grpc+tls:// url()"),
+        ("localhost:1234", ["cert_file"], "cert-file() and key-file() must be set together"),
+        ("localhost:1234", ["key_file"], "cert-file() and key-file() must be set together"),
+        ("localhost:1234", ["ca_file"], "TLS file is empty"),
+    ], ids=["plaintext_scheme", "cert_without_key", "key_without_cert", "empty_file"],
+)
+def test_arrow_flight_destination_tls_invalid_config(config, syslog_ng, url, tls_files, expected_error):
+    for name in tls_files:
+        Path(name).touch()
+
+    generator_source = config.create_example_msg_generator_source(num=1)
+    options = {
+        **ARROW_FLIGHT_OPTIONS,
+        "url": stringify(url),
+        "auth": tls_file_options(**{name: name for name in tls_files}),
+    }
+    arrow_flight_destination = config.create_arrow_flight_destination(**options)
+    config.create_logpath(statements=[generator_source, arrow_flight_destination])
+
+    with pytest.raises(Exception, match="syslog-ng is not running"):
+        syslog_ng.start(config)
+    assert syslog_ng.wait_for_message_in_console_log(expected_error) != []
+
+
+@pytest.mark.parametrize("ca_file", ["nonexistent.crt", ""], ids=["missing_file", "empty_path"])
+def test_arrow_flight_destination_tls_missing_file(config, syslog_ng, ca_file):
+    generator_source = config.create_example_msg_generator_source(num=1)
+    options = {**ARROW_FLIGHT_OPTIONS, "url": stringify("localhost:1234"), "auth": tls_file_options(ca_file=ca_file)}
+    arrow_flight_destination = config.create_arrow_flight_destination(**options)
+    config.create_logpath(statements=[generator_source, arrow_flight_destination])
+
+    with pytest.raises(Exception, match="syslog-ng config syntax error"):
+        syslog_ng.start(config)

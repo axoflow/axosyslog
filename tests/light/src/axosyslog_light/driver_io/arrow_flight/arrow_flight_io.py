@@ -23,9 +23,11 @@
 #############################################################################
 import logging
 import threading
+import typing
 
 import pyarrow as pa
 import pyarrow.flight as flight
+from axosyslog_light.helpers.tls.certificate_generator import TLSCertificates
 from tenacity import retry
 from tenacity import stop_after_delay
 from tenacity import wait_fixed
@@ -34,8 +36,8 @@ logger = logging.getLogger(__name__)
 
 
 class _FlightServer(flight.FlightServerBase):
-    def __init__(self, location):
-        super().__init__(location)
+    def __init__(self, location, **tls_options):
+        super().__init__(location, **tls_options)
         self._tables = {}
         self._stream_counts = {}
         self._batch_counts = {}
@@ -100,19 +102,49 @@ class _FlightServer(flight.FlightServerBase):
 
 
 class ArrowFlightIO():
-    def __init__(self, port: int, host: str = "0.0.0.0") -> None:
+    def __init__(
+        self,
+        port: int,
+        host: str = "0.0.0.0",
+        tls_certificates: typing.Optional[TLSCertificates] = None,
+        verify_client: bool = False,
+    ) -> None:
         self.__port = port
         self.__host = host
+        self.__tls_certificates = tls_certificates
+        self.__verify_client = verify_client
         self.__server = None
         self.__thread = None
 
     def start_listener(self) -> None:
-        location = f"grpc://{self.__host}:{self.__port}"
-        self.__server = _FlightServer(location)
+        self.__server = _FlightServer(f"{self.__scheme}://{self.__host}:{self.__port}", **self.__server_tls_options())
         self.__thread = threading.Thread(target=self.__server.serve, daemon=True)
         self.__thread.start()
         self.__wait_for_server_start()
         logger.info("Arrow Flight server started on port %d", self.__port)
+
+    @property
+    def __scheme(self) -> str:
+        return "grpc+tls" if self.__tls_certificates else "grpc"
+
+    def __server_tls_options(self) -> dict:
+        certs = self.__tls_certificates
+        if certs is None:
+            return {}
+        options = {"tls_certificates": [(certs.server_cert.read_bytes(), certs.server_key.read_bytes())]}
+        if self.__verify_client:
+            options.update({"verify_client": True, "root_certificates": certs.ca_cert.read_bytes()})
+        return options
+
+    def __client_tls_options(self) -> dict:
+        certs = self.__tls_certificates
+        if certs is None:
+            return {}
+        return {
+            "tls_root_certs": certs.ca_cert.read_bytes(),
+            "cert_chain": certs.client_cert.read_bytes(),
+            "private_key": certs.client_key.read_bytes(),
+        }
 
     def stop_listener(self) -> None:
         if self.__server is None:
@@ -150,7 +182,7 @@ class ArrowFlightIO():
 
     @retry(wait=wait_fixed(0.1), reraise=True, stop=stop_after_delay(10))
     def __wait_for_server_start(self):
-        client = flight.connect(f"grpc://localhost:{self.__port}")
+        client = flight.connect(f"{self.__scheme}://localhost:{self.__port}", **self.__client_tls_options())
         list(client.list_flights())
 
     def read_logs(self, path: str) -> list:

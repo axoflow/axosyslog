@@ -62,6 +62,11 @@ static CfgLexerKeyword arrow_flight_keywords[] =
   { "key_error",     KW_KEY_ERROR },
   { "already_exists", KW_ALREADY_EXISTS },
   { "not_implemented", KW_NOT_IMPLEMENTED },
+  { "auth",          KW_AUTH },
+  { "tls",           KW_TLS },
+  { "ca_file",       KW_CA_FILE },
+  { "cert_file",     KW_CERT_FILE },
+  { "key_file",      KW_KEY_FILE },
   { NULL }
 };
 
