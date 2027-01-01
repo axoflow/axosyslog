@@ -43,15 +43,22 @@ typedef struct _FilterXScope FilterXScope;
 struct _FilterXScope
 {
   /* owns_parent_and_layout: a filterx_scope_dup() result, which owns its
-   * parent scope and its layout, freed along with it */
-  guint16 dirty:1, syncable:1, owns_parent_and_layout:1;
+   * parent scope and its layout, freed along with it
+   *
+   * owns_msg: we hold a reference to @msg; a new scope borrows the message
+   * of its parent, which outlives it and does not change while it exists */
+  guint16 dirty:1, syncable:1, owns_parent_and_layout:1, owns_msg:1;
   /* the number of forks in progress on this scope, see filterx_eval_begin_fork() */
   guint16 forks;
   FilterXGenCounter generation;
   LogMessage *msg;
   FilterXScope *parent_scope;
+  /* the nearest ancestor worth visiting when looking up a variable */
+  FilterXScope *lookup_parent;
 
   FilterXScopeVariableLayout *layout;
+  /* the number of variables we own: not the borrowed ones, and not those
+   * that were moved to a descendant */
   guint32 variables_used;
   guint32 variables_size;
   FilterXVariable variables[0];
@@ -72,6 +79,7 @@ FilterXVariable *filterx_scope_pull_variable_from_parents(FilterXScope *self, Fi
 FilterXVariable *filterx_scope_register_variable(FilterXScope *self,
                                                  FilterXVariableType variable_type,
                                                  FilterXVariableHandle handle, gint scope_var_idx);
+void filterx_scope_take_borrowed_variable(FilterXScope *self, FilterXVariable *variable);
 
 /* variables and their objects must not be modified */
 gboolean filterx_scope_foreach_variable_readonly(FilterXScope *self, FilterXScopeForeachFunc func, gpointer user_data);
@@ -120,6 +128,9 @@ filterx_scope_get_variable(FilterXScope *self, FilterXVariable *v)
 static inline void
 filterx_scope_set_variable(FilterXScope *self, FilterXVariable *v, FilterXObject **value, gboolean assignment)
 {
+  if (G_UNLIKELY(v->borrowed))
+    filterx_scope_take_borrowed_variable(self, v);
+
   if (filterx_variable_is_floating(v))
     {
       G_STATIC_ASSERT(sizeof(v->generation) == sizeof(self->generation));
@@ -135,20 +146,36 @@ filterx_scope_set_variable(FilterXScope *self, FilterXVariable *v, FilterXObject
 static inline void
 filterx_scope_unset_variable(FilterXScope *self, FilterXVariable *v)
 {
+  if (G_UNLIKELY(v->borrowed))
+    filterx_scope_take_borrowed_variable(self, v);
+
   if (filterx_variable_is_floating(v))
     filterx_variable_unset_value(v, self->generation);
   else
     filterx_variable_unset_value(v, self->msg->generation);
 }
 
+/* @self takes a reference to @msg, even if this is the message it has
+ * borrowed from its parent so far */
 static inline void
 filterx_scope_set_message(FilterXScope *self, LogMessage *msg)
 {
-  if (msg == self->msg)
+  if (msg == self->msg && self->owns_msg)
     return;
-  if (self->msg)
+  if (self->msg && self->owns_msg)
     log_msg_unref(self->msg);
   self->msg = log_msg_ref(msg);
+  self->owns_msg = TRUE;
+}
+
+/* @self works on @msg from now on.  This is usually the message it has
+ * already, borrowed from its parent, which stays as it is: a reference is
+ * only taken for a different message. */
+static inline void
+filterx_scope_update_message(FilterXScope *self, LogMessage *msg)
+{
+  if (msg != self->msg)
+    filterx_scope_set_message(self, msg);
 }
 
 /*
