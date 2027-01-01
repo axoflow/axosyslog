@@ -107,7 +107,8 @@ DestinationDriver::init_tls()
   if (!this->tls.enabled)
     return true;
 
-  if (this->get_url().rfind("grpc+tls://", 0) != 0)
+  /* Arrow enables TLS by the scheme of the location it connects to */
+  if (this->location.scheme() != arrow::flight::kSchemeGrpcTls)
     {
       msg_error("Error initializing arrow-flight destination, auth(tls()) requires a grpc+tls:// url()",
                 evt_tag_str("url", this->url.c_str()),
@@ -137,9 +138,6 @@ DestinationDriver::init()
       return false;
     }
 
-  if (!this->init_tls())
-    return false;
-
   const std::string full_url = this->get_url();
   auto location_result = arrow::flight::Location::Parse(full_url);
   if (!location_result.ok())
@@ -151,6 +149,9 @@ DestinationDriver::init()
       return false;
     }
   this->location = *location_result;
+
+  if (!this->init_tls())
+    return false;
 
   std::vector<std::shared_ptr<arrow::Field>> fields;
   for (const auto &f : this->schema_fields)
