@@ -121,6 +121,7 @@ static struct
   const gchar *name;
   const gchar *user;
   gint uid;
+  gchar *account; /* name of the user in passwd, only set if --group is not set */
   const gchar *group;
   gint gid;
   const gchar *chroot_dir;
@@ -887,19 +888,22 @@ g_process_change_user(void)
 {
   g_process_keep_caps();
 
-  if (process_opts.gid >= 0)
+  /* Without --group, the group is only our default, so failing to change it is not fatal. It is in use if account is
+   * set. The gid can be negative then, because a gid_t above G_MAXINT does not fit into a gint. */
+  if (process_opts.gid >= 0 || process_opts.account)
     {
       if (setgid((gid_t) process_opts.gid) < 0)
         {
-          console_printf("Error in setgid(); group='%s', gid='%d', error='%s'", process_opts.group, process_opts.gid,
-                         g_strerror(errno));
-          if (getuid() == 0)
+          console_printf("Error in setgid(); group='%s', gid='%d', error='%s'",
+                         process_opts.group ? process_opts.group : "", process_opts.gid, g_strerror(errno));
+          if (getuid() == 0 && process_opts.group)
             return FALSE;
         }
-      if (process_opts.user && initgroups(process_opts.user, (gid_t) process_opts.gid) < 0)
+      const gchar *account = process_opts.account ? process_opts.account : process_opts.user;
+      if (account && initgroups(account, (gid_t) process_opts.gid) < 0)
         {
-          console_printf("Error in initgroups(); user='%s', error='%s'", process_opts.user, g_strerror(errno));
-          if (getuid() == 0)
+          console_printf("Error in initgroups(); user='%s', error='%s'", account, g_strerror(errno));
+          if (getuid() == 0 && process_opts.group)
             return FALSE;
         }
     }
@@ -966,6 +970,18 @@ g_process_change_caps(void)
 
 #endif
 
+/* setuid() does not change the groups, so without this the process would keep those of root */
+static void
+g_process_default_to_primary_group(void)
+{
+  if (process_opts.group || process_opts.uid < 0 || (uid_t) process_opts.uid == getuid())
+    return;
+
+  if (!resolve_primary_group(process_opts.user, process_opts.uid, &process_opts.account, &process_opts.gid))
+    console_printf("Error resolving the primary group of the user, keeping the current groups, use --group to set one; "
+                   "user='%s'", process_opts.user);
+}
+
 static gboolean
 g_process_resolve_names(void)
 {
@@ -982,6 +998,7 @@ g_process_resolve_names(void)
       process_opts.gid = -1;
       result = FALSE;
     }
+  g_process_default_to_primary_group();
   return result;
 }
 

@@ -274,6 +274,7 @@
                     </term>
           <listitem>
             <para>Switch to the specified user after initializing the configuration file (and optionally chrooting). Note that it is not possible to reload the syslog-ng configuration if the specified user has no privilege to create the <filename>/dev/log</filename> file.</para>
+            <para>Without the <parameter>--group</parameter> option, syslog-ng also tries to switch to the primary group of the user.</para>
           </listitem>
         </varlistentry>
         <varlistentry>

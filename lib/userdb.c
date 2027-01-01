@@ -50,6 +50,24 @@ resolve_user(const char *user, gint *uid)
   return TRUE;
 }
 
+/* Looks the user up by name first, as more than one user can have the same uid. The name is returned too, because
+ * user can be a number, which initgroups() does not understand. */
+gboolean
+resolve_primary_group(const char *user, gint uid, gchar **name, gint *gid)
+{
+  struct passwd *pw;
+
+  pw = getpwnam(user);
+  if (!pw || pw->pw_uid != (uid_t) uid)
+    pw = getpwuid((uid_t) uid);
+  if (!pw)
+    return FALSE;
+
+  *name = g_strdup(pw->pw_name);
+  *gid = pw->pw_gid;
+  return TRUE;
+}
+
 gboolean
 resolve_group(const char *group, gint *gid)
 {
