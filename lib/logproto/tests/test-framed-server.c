@@ -120,6 +120,7 @@ Test(log_proto, test_log_proto_framed_server_frame_len_max_value_not_rejected_as
    * exceeding max_msg_size(), not misflagged as an overflow. */
 
   proto_server_options.max_msg_size = 32;
+  proto_server_options.trim_large_messages = FALSE;
   proto = log_proto_framed_server_new(
             log_transport_mock_stream_new(
               "4294967295 X", -1,
@@ -134,12 +135,29 @@ Test(log_proto, test_log_proto_framed_server_too_long_line)
   LogProtoServer *proto;
 
   proto_server_options.max_msg_size = 32;
+  proto_server_options.trim_large_messages = FALSE;
   proto = log_proto_framed_server_new(
             log_transport_mock_stream_new(
               "48 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF", -1,
               LTM_EOF),
             get_inited_proto_server_options(), NULL);
   assert_proto_server_fetch_failure(&proto, LPS_ERROR, "Incoming frame larger than log_msg_size()");
+  log_proto_server_free(proto);
+}
+
+Test(log_proto, test_log_proto_framed_server_trims_too_long_frames_by_default)
+{
+  LogProtoServer *proto;
+
+  proto_server_options.max_msg_size = 32;
+  proto = log_proto_framed_server_new(
+            log_transport_mock_stream_new(
+              "48 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"
+              "10 0123456789", -1,
+              LTM_EOF),
+            get_inited_proto_server_options(), NULL);
+  assert_proto_server_fetch(&proto, "0123456789ABCDEF0123456789ABCDEF", 32);
+  assert_proto_server_fetch(&proto, "0123456789", 10);
   log_proto_server_free(proto);
 }
 
