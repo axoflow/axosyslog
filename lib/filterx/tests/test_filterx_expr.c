@@ -33,6 +33,7 @@
 #include "filterx/object-string.h"
 #include "filterx/object-dict.h"
 #include "filterx/object-list.h"
+#include "filterx/json-repr.h"
 #include "filterx/filterx-sequence.h"
 #include "filterx/filterx-mapping.h"
 #include "filterx/expr-assign.h"
@@ -386,6 +387,43 @@ Test(filterx_expr, test_filterx_setattr)
   assert_object_json_equals(dict, "{\"foo\":\"bar\"}");
 
   filterx_expr_unref(setattr);
+}
+
+static void
+_assign_dict(FilterXExpr *var, const gchar *json)
+{
+  FilterXObject *dict = filterx_object_from_json(json, -1, NULL);
+
+  cr_assert(filterx_expr_assign(var, &dict));
+  filterx_object_unref(dict);
+}
+
+Test(filterx_expr, test_filterx_getattr_with_a_stale_lookup_hint)
+{
+  FilterXExpr *var = filterx_msg_variable_expr_new("var");
+  FilterXExpr *getattr = filterx_getattr_new(filterx_expr_ref(var), filterx_string_new("foo", -1));
+
+  FilterXScopeVariableLayout *l = filterx_scope_variable_layout_new(getattr);
+  set_libtest_filterx_scope(filterx_scope_new(NULL, l));
+
+  _assign_dict(var, "{\"foo\": 1, \"bar\": 2}");
+  _assert_int_value_and_unref(init_and_eval_expr(getattr), 1);
+
+  _assign_dict(var, "{\"bar\": 3, \"foo\": 4}");
+  _assert_int_value_and_unref(init_and_eval_expr(getattr), 4);
+
+  _assign_dict(var, "{\"bar\": 5, \"baz\": 6}");
+  cr_assert(zero(ptr, init_and_eval_expr(getattr)));
+  cr_assert(eq(int, filterx_eval_get_error_count(), 1));
+  cr_assert(eq(str, filterx_eval_get_error(0), "Failed to get-attribute from object: Failed to evaluate key"));
+  filterx_eval_clear_errors();
+
+  _assign_dict(var, "{\"foo\": 7}");
+  _assert_int_value_and_unref(init_and_eval_expr(getattr), 7);
+
+  filterx_expr_unref(getattr);
+  filterx_expr_unref(var);
+  filterx_scope_variable_layout_free(l);
 }
 
 Test(filterx_expr, test_filterx_set_subscript)
