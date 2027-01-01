@@ -68,6 +68,7 @@ struct _PersistState
   gchar *committed_filename;
   gchar *temp_filename;
   gint fd;
+  gboolean committed;
   gint mapped_counter;
   GMutex mapped_lock;
   GCond mapped_release_cond;
@@ -94,6 +95,7 @@ PersistEntryHandle persist_state_lookup_entry(PersistState *self, const gchar *p
                                               guint8 *version);
 gboolean persist_state_entry_exists(PersistState *self, const gchar *persist_name);
 gboolean persist_state_remove_entry(PersistState *self, const gchar *persist_name);
+gboolean persist_state_sync_entry(PersistState *self, const gchar *persist_name);
 
 gchar *persist_state_lookup_string(PersistState *self, const gchar *key, gsize *length, guint8 *version);
 gboolean persist_state_rename_entry(PersistState *self, const gchar *old_key, const gchar *new_key);

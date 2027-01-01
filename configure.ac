@@ -910,6 +910,12 @@ AC_CHECK_DECLS(SO_MEMINFO,
                AC_DEFINE(ENABLE_AFSOCKET_MEMINFO_METRICS, 0, [enable SO_MEMINFO based metrics in afsocket]),
                [[#include <sys/socket.h>]])
 
+dnl macOS exports the symbol, but does not declare it
+AC_CHECK_DECLS([fdatasync], [], [], [[#include <unistd.h>]])
+
+AC_CHECK_DECLS([syncfs], [], [], [[#define _GNU_SOURCE 1
+#include <unistd.h>]])
+
 dnl ***************************************************************************
 dnl Checks for libraries
 AC_CHECK_LIB(m, round, BASE_LIBS="$BASE_LIBS -lm")

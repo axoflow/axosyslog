@@ -26,6 +26,7 @@
 #include "libtest/parameterized.h"
 #include "libtest/queue_utils_lib.h"
 #include "libtest/mock-function.h"
+#include "libtest/grab-logging.h"
 #include "test_diskq_tools.h"
 
 #include "logqueue.h"
@@ -35,6 +36,7 @@
 #include "logqueue-disk-non-reliable.h"
 #include "stats/stats-cluster-single.h"
 #include "diskq.h"
+#include "diskq-global-metrics.h"
 #include "logpipe.h"
 #include "apphook.h"
 #include "plugin.h"
@@ -48,6 +50,9 @@
 #include <iv.h>
 #include <iv_thread.h>
 #include <sys/stat.h>
+#include <sys/file.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #define OVERFLOW_SIZE 10000
 #ifdef PATH_QDISK
@@ -534,10 +539,20 @@ StaticParameterizedTest(diskq_tester_parameters_t *parameters, test_diskq_statis
   disk_queue_options_destroy(&options);
 }
 
+static GQueue next_filenames = G_QUEUE_INIT;
+
 gchar *
 MOCK_FUNCTION(qdisk_get_next_filename)(const gchar *dir, gboolean reliable)
 {
-  return NULL;
+  return g_queue_pop_head(&next_filenames);
+}
+
+static void
+_add_next_filename(const gchar *filename)
+{
+  /* the name is reserved by creating the file */
+  cr_assert(g_file_set_contents(filename, "", 0, NULL));
+  g_queue_push_tail(&next_filenames, g_strdup(filename));
 }
 
 Test(diskq, test_no_next_filename_in_acquire)
@@ -561,6 +576,329 @@ Test(diskq, test_no_next_filename_in_acquire)
 
   persist_state_cancel(configuration->state);
   unlink(persist_filename);
+}
+
+#define QUEUE_PERSIST_NAME "test_queue"
+
+/* these have to follow the naming scheme of the queue files */
+#define LOCKED_NEW_FILE "syslog-ng-91001.rqf"
+#define SECOND_NEW_FILE "syslog-ng-91002.rqf"
+#define LOCKED_OLD_FILE "syslog-ng-92001.rqf"
+#define REPLACEMENT_FILE "syslog-ng-92002.rqf"
+#define UNLOCKED_FILE "syslog-ng-93001.rqf"
+#define MOVED_FILE "syslog-ng-94001.rqf"
+#define MOVED_REPLACEMENT_FILE "syslog-ng-94002.rqf"
+#define READ_ONLY_FILE "syslog-ng-95001.rqf"
+
+/* the tests run in parallel, so they need separate persist files */
+static LogDestDriver *
+_lock_test_init(const gchar *persist_filename)
+{
+  unlink(persist_filename);
+  configuration->state = persist_state_new(persist_filename);
+  cr_assert(persist_state_start(configuration->state));
+  diskq_global_metrics_init();
+
+  LogDestDriver *driver = g_new0(LogDestDriver, 1);
+  log_dest_driver_init_instance(driver, configuration);
+
+  DiskQDestPlugin *plugin = diskq_dest_plugin_new();
+  DiskQueueOptions *options = diskq_get_options(plugin);
+  disk_queue_options_capacity_bytes_set(options, MIN_CAPACITY_BYTES);
+  disk_queue_options_reliable_set(options, TRUE);
+  disk_queue_options_set_dir(options, ".");
+  cr_assert(log_driver_add_plugin(&driver->super, (LogDriverPlugin *) plugin));
+  cr_assert(log_pipe_init(&driver->super.super));
+  return driver;
+}
+
+static LogQueue *
+_acquire_queue(LogDestDriver *driver)
+{
+  StatsClusterKeyBuilder *driver_sck_builder = stats_cluster_key_builder_new();
+  StatsClusterKeyBuilder *queue_sck_builder = stats_cluster_key_builder_new();
+  LogQueue *queue = log_dest_driver_acquire_queue(driver, QUEUE_PERSIST_NAME, STATS_LEVEL0, driver_sck_builder,
+                                                  queue_sck_builder);
+  stats_cluster_key_builder_free(driver_sck_builder);
+  stats_cluster_key_builder_free(queue_sck_builder);
+  cr_assert(not(zero(ptr, queue)));
+
+  gchar *persist_qfile_name = persist_state_lookup_string(configuration->state, QUEUE_PERSIST_NAME, NULL, NULL);
+  cr_assert_str_eq(persist_qfile_name, log_queue_disk_get_filename(queue));
+  g_free(persist_qfile_name);
+  return queue;
+}
+
+static void
+_lock_test_deinit(LogDestDriver *driver, const gchar *persist_filename)
+{
+  cr_assert(log_pipe_deinit(&driver->super.super));
+  cr_assert(log_pipe_unref(&driver->super.super));
+  persist_state_cancel(configuration->state);
+  unlink(persist_filename);
+}
+
+static gint
+_lock_as_another_process(const gchar *filename)
+{
+  /* a separate open() is the same as another process for the lock */
+  gint fd = open(filename, O_RDWR);
+  cr_assert(ge(int, fd, 0));
+  cr_assert(eq(int, flock(fd, LOCK_EX | LOCK_NB), 0));
+  return fd;
+}
+
+/* a queue file with one message in it, assigned to the queue in the persist state */
+static void
+_create_file_from_previous_run(const gchar *filename)
+{
+  DiskQueueOptions options = {0};
+  disk_queue_options_set_default_options(&options);
+  disk_queue_options_capacity_bytes_set(&options, MIN_CAPACITY_BYTES);
+  disk_queue_options_reliable_set(&options, TRUE);
+
+  unlink(filename);
+  LogQueue *queue = log_queue_disk_reliable_new(&options, filename, NULL, STATS_LEVEL0, NULL, NULL);
+  cr_assert(log_queue_disk_start(queue));
+  feed_some_messages(queue, 1);
+  gboolean persistent;
+  cr_assert(log_queue_disk_stop(queue, &persistent));
+  log_queue_unref(queue);
+  disk_queue_options_destroy(&options);
+
+  persist_state_alloc_string(configuration->state, QUEUE_PERSIST_NAME, filename, -1);
+}
+
+static gdouble
+_seconds_since(gint64 start)
+{
+  return (gdouble) (g_get_monotonic_time() - start) / G_USEC_PER_SEC;
+}
+
+Test(diskq, another_name_is_used_if_the_new_file_is_locked)
+{
+  LogDestDriver *driver = _lock_test_init("lock_test_new.persist");
+  _add_next_filename(LOCKED_NEW_FILE);
+  _add_next_filename(SECOND_NEW_FILE);
+  gint fd = _lock_as_another_process(LOCKED_NEW_FILE);
+
+  gint64 start = g_get_monotonic_time();
+  LogQueue *queue = _acquire_queue(driver);
+  cr_assert(lt(dbl, _seconds_since(start), 3.0), "There is no need to wait for a new file");
+  cr_assert_str_eq(log_queue_disk_get_filename(queue), SECOND_NEW_FILE);
+
+  close(fd);
+  _lock_test_deinit(driver, "lock_test_new.persist");
+  unlink(LOCKED_NEW_FILE);
+  unlink(SECOND_NEW_FILE);
+}
+
+Test(diskq, new_file_is_started_if_the_old_one_is_locked_for_too_long, .timeout = 30)
+{
+  LogDestDriver *driver = _lock_test_init("lock_test_old.persist");
+  _create_file_from_previous_run(LOCKED_OLD_FILE);
+  _add_next_filename(REPLACEMENT_FILE);
+  gint fd = _lock_as_another_process(LOCKED_OLD_FILE);
+
+  gchar *content_before, *content_after;
+  gsize len_before, len_after;
+  cr_assert(g_file_get_contents(LOCKED_OLD_FILE, &content_before, &len_before, NULL));
+
+  gint64 start = g_get_monotonic_time();
+  LogQueue *queue = _acquire_queue(driver);
+  cr_assert(ge(dbl, _seconds_since(start), 5.0));
+  cr_assert(lt(dbl, _seconds_since(start), 9.0), "Waited more than once");
+  cr_assert_str_eq(log_queue_disk_get_filename(queue), REPLACEMENT_FILE);
+  cr_assert(eq(i64, log_queue_get_length(queue), 0));
+
+  cr_assert(g_file_get_contents(LOCKED_OLD_FILE, &content_after, &len_after, NULL));
+  cr_assert(len_before == len_after && memcmp(content_before, content_after, len_before) == 0,
+            "The locked file was changed");
+  g_free(content_before);
+  g_free(content_after);
+
+  close(fd);
+  _lock_test_deinit(driver, "lock_test_old.persist");
+  unlink(LOCKED_OLD_FILE);
+  unlink(REPLACEMENT_FILE);
+}
+
+static gpointer
+_unlock_after_a_while(gpointer user_data)
+{
+  g_usleep(G_USEC_PER_SEC / 2);
+  close(GPOINTER_TO_INT(user_data));
+  return NULL;
+}
+
+Test(diskq, old_file_is_used_once_it_is_unlocked, .timeout = 30)
+{
+  LogDestDriver *driver = _lock_test_init("lock_test_unlocked.persist");
+  _create_file_from_previous_run(UNLOCKED_FILE);
+  gint fd = _lock_as_another_process(UNLOCKED_FILE);
+  GThread *thread = g_thread_new("unlock", _unlock_after_a_while, GINT_TO_POINTER(fd));
+
+  LogQueue *queue = _acquire_queue(driver);
+  cr_assert_str_eq(log_queue_disk_get_filename(queue), UNLOCKED_FILE);
+  cr_assert(eq(i64, log_queue_get_length(queue), 1));
+
+  g_thread_join(thread);
+  _lock_test_deinit(driver, "lock_test_unlocked.persist");
+  unlink(UNLOCKED_FILE);
+}
+
+static gpointer
+_move_and_unlock_after_a_while(gpointer user_data)
+{
+  g_usleep(G_USEC_PER_SEC / 2);
+  cr_assert(eq(int, rename(MOVED_FILE, MOVED_FILE ".moved"), 0));
+  close(GPOINTER_TO_INT(user_data));
+  return NULL;
+}
+
+Test(diskq, new_file_is_started_if_the_old_one_was_moved_while_locked, .timeout = 30)
+{
+  LogDestDriver *driver = _lock_test_init("lock_test_moved.persist");
+  _create_file_from_previous_run(MOVED_FILE);
+  _add_next_filename(MOVED_REPLACEMENT_FILE);
+  gint fd = _lock_as_another_process(MOVED_FILE);
+  GThread *thread = g_thread_new("move", _move_and_unlock_after_a_while, GINT_TO_POINTER(fd));
+
+  LogQueue *queue = _acquire_queue(driver);
+  cr_assert_str_eq(log_queue_disk_get_filename(queue), MOVED_REPLACEMENT_FILE);
+
+  g_thread_join(thread);
+  _lock_test_deinit(driver, "lock_test_moved.persist");
+  unlink(MOVED_FILE ".moved");
+  unlink(MOVED_REPLACEMENT_FILE);
+}
+
+Test(diskq, locked_file_can_be_read)
+{
+  LogDestDriver *driver = _lock_test_init("lock_test_read.persist");
+  _create_file_from_previous_run(READ_ONLY_FILE);
+  gint fd = _lock_as_another_process(READ_ONLY_FILE);
+
+  DiskQueueOptions options = { .read_only = TRUE, .reliable = TRUE };
+  LogQueue *queue = log_queue_disk_reliable_new(&options, READ_ONLY_FILE, NULL, STATS_LEVEL0, NULL, NULL);
+  gint64 start = g_get_monotonic_time();
+  cr_assert(log_queue_disk_start(queue));
+  cr_assert(lt(dbl, _seconds_since(start), 3.0));
+  cr_assert(eq(i64, log_queue_get_length(queue), 1));
+  log_queue_unref(queue);
+
+  close(fd);
+  _lock_test_deinit(driver, "lock_test_read.persist");
+  unlink(READ_ONLY_FILE);
+}
+
+typedef struct _ReloadParams
+{
+  gboolean reliable;
+  /* flow-control-window-bytes(), -1 if it is not set in the configuration */
+  gint old_window;
+  gint new_window;
+  gboolean is_kept;
+  gchar filename[32];
+} ReloadParams;
+
+static ReloadParams reload_params[] =
+{
+  { .reliable = TRUE,  .old_window = -1,   .new_window = -1,   .is_kept = TRUE,  .filename = "syslog-ng-96001.rqf" },
+  { .reliable = TRUE,  .old_window = 1000, .new_window = 1000, .is_kept = TRUE,  .filename = "syslog-ng-96002.rqf" },
+  { .reliable = TRUE,  .old_window = 1000, .new_window = 2000, .is_kept = FALSE, .filename = "syslog-ng-96003.rqf" },
+  { .reliable = TRUE,  .old_window = 1000, .new_window = -1,   .is_kept = FALSE, .filename = "syslog-ng-96004.rqf" },
+  { .reliable = FALSE, .old_window = -1,   .new_window = -1,   .is_kept = TRUE,  .filename = "syslog-ng-96005.qf" },
+};
+
+static LogDestDriver *
+_create_driver_of_new_config(gboolean reliable, gint flow_control_window_bytes)
+{
+  LogDestDriver *driver = g_new0(LogDestDriver, 1);
+  log_dest_driver_init_instance(driver, configuration);
+
+  DiskQDestPlugin *plugin = diskq_dest_plugin_new();
+  DiskQueueOptions *options = diskq_get_options(plugin);
+  disk_queue_options_capacity_bytes_set(options, MIN_CAPACITY_BYTES);
+  disk_queue_options_reliable_set(options, reliable);
+  disk_queue_options_set_dir(options, ".");
+  if (flow_control_window_bytes >= 0)
+    disk_queue_options_flow_control_window_bytes_set(options, flow_control_window_bytes);
+  cr_assert(log_driver_add_plugin(&driver->super, (LogDriverPlugin *) plugin));
+  cr_assert(log_pipe_init(&driver->super.super));
+  return driver;
+}
+
+StaticParameterizedTest(ReloadParams *params, reload_params, diskq,
+                        queue_is_only_reopened_at_reload_if_its_options_changed)
+{
+  /* must not look like a queue file */
+  gchar *persist_filename = g_strdup_printf("reload_test_%d.persist", atoi(params->filename + strlen("syslog-ng-")));
+  unlink(persist_filename);
+  configuration->state = persist_state_new(persist_filename);
+  cr_assert(persist_state_start(configuration->state));
+  configuration->persist = persist_config_new();
+  diskq_global_metrics_init();
+  _add_next_filename(params->filename);
+  start_grabbing_messages();
+
+  LogDestDriver *driver = _create_driver_of_new_config(params->reliable, params->old_window);
+  _acquire_queue(driver);
+  assert_grabbed_log_contains("disk-buffer state");
+  cr_assert(log_pipe_deinit(&driver->super.super));
+
+  reset_grabbed_messages();
+  LogDestDriver *new_driver = _create_driver_of_new_config(params->reliable, params->new_window);
+  LogQueue *queue = _acquire_queue(new_driver);
+  cr_assert(eq(int, !find_grabbed_message("disk-buffer state"), params->is_kept));
+  cr_assert_str_eq(log_queue_disk_get_filename(queue), params->filename);
+
+  stop_grabbing_messages();
+  /* the same order as in the main loop: the queues use the options of the driver until they are freed */
+  persist_config_free(configuration->persist);
+  configuration->persist = NULL;
+  cr_assert(log_pipe_unref(&driver->super.super));
+  cr_assert(log_pipe_deinit(&new_driver->super.super));
+  cr_assert(log_pipe_unref(&new_driver->super.super));
+  persist_state_cancel(configuration->state);
+  unlink(persist_filename);
+  unlink(params->filename);
+  g_free(persist_filename);
+}
+
+/* these have to follow the naming scheme of the queue files */
+#define UNUSABLE_FILE "syslog-ng-97001.rqf"
+#define STARTED_FILE "syslog-ng-97002.rqf"
+#define UNNEEDED_FILE "syslog-ng-97003.rqf"
+
+Test(diskq, only_one_new_file_is_started_if_the_old_one_cannot_be_opened)
+{
+  const gchar *persist_filename = "unusable_file_test.persist";
+  unlink(persist_filename);
+  configuration->state = persist_state_new(persist_filename);
+  cr_assert(persist_state_start(configuration->state));
+  diskq_global_metrics_init();
+
+  cr_assert(g_file_set_contents(UNUSABLE_FILE, "this is not a queue file", -1, NULL));
+  persist_state_alloc_string(configuration->state, QUEUE_PERSIST_NAME, UNUSABLE_FILE, -1);
+  _add_next_filename(STARTED_FILE);
+  _add_next_filename(UNNEEDED_FILE);
+  start_grabbing_messages();
+
+  LogDestDriver *driver = _create_driver_of_new_config(TRUE, -1);
+  LogQueue *queue = _acquire_queue(driver);
+  cr_assert_str_eq(log_queue_disk_get_filename(queue), STARTED_FILE);
+  cr_assert(eq(uint, g_queue_get_length(&next_filenames), 1), "A file was created, but it is not used");
+  assert_grabbed_log_contains("a new one started; old_filename='" UNUSABLE_FILE "', new_filename='" STARTED_FILE "'");
+
+  stop_grabbing_messages();
+  cr_assert(log_pipe_deinit(&driver->super.super));
+  cr_assert(log_pipe_unref(&driver->super.super));
+  persist_state_cancel(configuration->state);
+  unlink(persist_filename);
+  unlink(UNUSABLE_FILE);
+  unlink(STARTED_FILE);
+  unlink(UNNEEDED_FILE);
 }
 
 static void

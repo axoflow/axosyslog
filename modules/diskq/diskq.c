@@ -36,6 +36,9 @@
 
 #define DISKQ_PLUGIN_NAME "diskq"
 
+/* pessimistic default for reliable disk queue 10000 x 16 kbyte */
+#define PESSIMISTIC_FLOW_CONTROL_WINDOW_BYTES (10000 * 16 * 1024)
+
 struct _DiskQDestPlugin
 {
   LogDriverPlugin super;
@@ -92,46 +95,36 @@ _create_and_start_disk_queue_with_filename_from_persist(DiskQDestPlugin *self, c
     return queue;
 
   log_queue_unref(queue);
-
-  gchar *new_qfile_name = qdisk_get_next_filename(self->options.dir, self->options.reliable);
-  if (!new_qfile_name)
-    return NULL;
-
-  queue = _create_disk_queue(self, persist_qfile_name, persist_name, stats_level, driver_sck_builder, queue_sck_builder);
-  if (log_queue_disk_start(queue))
-    {
-      msg_error("Error opening disk-queue file, a new one started",
-                evt_tag_str("old_filename", persist_qfile_name),
-                evt_tag_str("new_filename", log_queue_disk_get_filename(queue)));
-      g_free(new_qfile_name);
-      return queue;
-    }
-
-  msg_error("Error initializing log queue");
-
-  log_queue_unref(queue);
-  g_free(new_qfile_name);
   return NULL;
 }
 
 static LogQueue *
-_create_and_start_disk_queue_with_new_filename(DiskQDestPlugin *self, const gchar *new_qfile_name,
-                                               const gchar *persist_name, gint stats_level,
+_create_and_start_disk_queue_with_new_filename(DiskQDestPlugin *self, const gchar *persist_name, gint stats_level,
                                                StatsClusterKeyBuilder *driver_sck_builder,
                                                StatsClusterKeyBuilder *queue_sck_builder)
 {
-  if (!new_qfile_name)
-    return NULL;
+  while (TRUE)
+    {
+      gchar *new_qfile_name = qdisk_get_next_filename(self->options.dir, self->options.reliable);
+      if (!new_qfile_name)
+        return NULL;
 
-  LogQueue *queue = _create_disk_queue(self, new_qfile_name, persist_name, stats_level, driver_sck_builder,
-                                       queue_sck_builder);
-  if (log_queue_disk_start(queue))
-    return queue;
+      LogQueue *queue = _create_disk_queue(self, new_qfile_name, persist_name, stats_level, driver_sck_builder,
+                                           queue_sck_builder);
+      g_free(new_qfile_name);
+      if (log_queue_disk_start(queue))
+        return queue;
 
-  msg_error("Error initializing log queue");
+      gboolean in_use = qdisk_is_in_use(((LogQueueDisk *) queue)->qdisk);
+      log_queue_unref(queue);
 
-  log_queue_unref(queue);
-  return NULL;
+      /* another process was faster to lock the file, so use another one */
+      if (!in_use)
+        {
+          msg_error("Error initializing log queue");
+          return NULL;
+        }
+    }
 }
 
 static LogQueue *
@@ -141,7 +134,7 @@ _acquire_queue(LogDestDriver *dd, const gchar *persist_name, gint stats_level,
   DiskQDestPlugin *self = log_driver_get_plugin(&dd->super, DiskQDestPlugin, DISKQ_PLUGIN_NAME);
   GlobalConfig *cfg = log_pipe_get_config(&dd->super.super);
   LogQueue *queue = NULL;
-  gchar *persist_qfile_name, *new_qfile_name = NULL;
+  gchar *persist_qfile_name;
 
   if (persist_name)
     queue = cfg_persist_config_fetch(cfg, persist_name);
@@ -166,9 +159,12 @@ _acquire_queue(LogDestDriver *dd, const gchar *persist_name, gint stats_level,
 
   if (!queue)
     {
-      new_qfile_name = qdisk_get_next_filename(self->options.dir, self->options.reliable);
-      queue = _create_and_start_disk_queue_with_new_filename(self, new_qfile_name, persist_name, stats_level,
-                                                             driver_sck_builder, queue_sck_builder);
+      queue = _create_and_start_disk_queue_with_new_filename(self, persist_name, stats_level, driver_sck_builder,
+                                                             queue_sck_builder);
+      if (queue && persist_qfile_name)
+        msg_error("Error opening disk-queue file, a new one started",
+                  evt_tag_str("old_filename", persist_qfile_name),
+                  evt_tag_str("new_filename", log_queue_disk_get_filename(queue)));
     }
 
   if (queue)
@@ -178,11 +174,16 @@ _acquire_queue(LogDestDriver *dd, const gchar *persist_name, gint stats_level,
       const gchar *qfile_name = log_queue_disk_get_filename(queue);
       diskq_global_metrics_file_acquired(qfile_name);
       if (persist_name && qfile_name)
-        persist_state_alloc_string(cfg->state, persist_name, qfile_name, -1);
+        {
+          persist_state_alloc_string(cfg->state, persist_name, qfile_name, -1);
+
+          /* we would not find the messages in the queue file without this entry */
+          if (g_strcmp0(persist_qfile_name, qfile_name) != 0)
+            persist_state_sync_entry(cfg->state, persist_name);
+        }
     }
 
   g_free(persist_qfile_name);
-  g_free(new_qfile_name);
 
   return queue;
 }
@@ -306,8 +307,12 @@ _attach(LogDriverPlugin *s, LogDriver *d)
       self->options.capacity_bytes = MIN_CAPACITY_BYTES;
     }
 
+  /* set the defaults before acquiring a queue, as it is only kept at reload if its options are the same */
   if (self->options.front_cache_size < 0)
     self->options.front_cache_size = 1000;
+
+  if (self->options.reliable && self->options.flow_control_window_bytes < 0)
+    self->options.flow_control_window_bytes = PESSIMISTIC_FLOW_CONTROL_WINDOW_BYTES;
 
   if (!_set_truncate_size_ratio_and_prealloc(self, dd))
     return FALSE;

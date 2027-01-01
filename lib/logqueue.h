@@ -232,6 +232,7 @@ void log_queue_queued_messages_dec(LogQueue *self);
 void log_queue_queued_messages_reset(LogQueue *self);
 
 void log_queue_dropped_messages_inc(LogQueue *self);
+void log_queue_dropped_messages_add(LogQueue *self, gsize value);
 
 void log_queue_push_notify(LogQueue *self);
 void log_queue_reset_parallel_push(LogQueue *self);

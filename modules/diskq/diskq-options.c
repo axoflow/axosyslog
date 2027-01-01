@@ -84,10 +84,22 @@ disk_queue_options_set_prealloc(DiskQueueOptions *self, gboolean prealloc)
 }
 
 void
+disk_queue_options_set_fsync(DiskQueueOptions *self, gboolean use_fsync)
+{
+  self->use_fsync = use_fsync;
+}
+
+void
 disk_queue_options_check_plugin_settings(DiskQueueOptions *self)
 {
   if (!self->reliable && self->flow_control_window_bytes > 0)
     msg_warning("WARNING: flow-control-window-bytes/mem-buf-size parameter was ignored as it is not compatible with non-reliable queue");
+
+  if (!self->reliable && self->use_fsync)
+    {
+      msg_warning("WARNING: fsync(yes) was ignored in disk-buffer(), as it requires reliable(yes)");
+      self->use_fsync = FALSE;
+    }
 }
 
 gchar *
@@ -123,6 +135,7 @@ disk_queue_options_set_default_options(DiskQueueOptions *self)
   self->dir = g_strdup(get_installation_path_for(SYSLOG_NG_PATH_LOCALSTATEDIR));
   self->truncate_size_ratio = -1;
   self->prealloc = -1;
+  self->use_fsync = FALSE;
 }
 
 void

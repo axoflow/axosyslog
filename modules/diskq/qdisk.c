@@ -22,6 +22,7 @@
  */
 
 #include "qdisk.h"
+#include "diskq-global-sync.h"
 #include "logpipe.h"
 #include "messages.h"
 #include "serialize.h"
@@ -31,6 +32,8 @@
 #include "compat/lfs.h"
 #include "scratch-buffers.h"
 #include "str-utils.h"
+#include "fdhelpers.h"
+#include "pathutils.h"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -52,7 +55,7 @@
 
 #define PATH_QDISK              PATH_LOCALSTATEDIR
 
-#define QDISK_HDR_VERSION_CURRENT 3
+#define QDISK_HDR_VERSION_CURRENT 4
 
 #define QDISK_FILENAME_PREFIX "syslog-ng-"
 #define QDISK_FILENAME_IDX_FMT "%05d"
@@ -68,6 +71,9 @@
 
 #define DIRLOCK_FILENAME "syslog-ng-disk-buffer.dirlock"
 
+#define LOCK_TIMEOUT_SEC 5
+#define LOCK_RETRY_DELAY_USEC (100 * 1000)
+
 static GMutex filename_lock;
 
 struct _QDisk
@@ -78,7 +84,69 @@ struct _QDisk
   gint64 cached_file_size;
   QDiskFileHeader *hdr;
   DiskQueueOptions *options;
+
+  /* number of messages missing from the file when it was loaded */
+  gint64 lost_messages;
+  /* a record could not be read, see _check_records() */
+  gboolean damaged;
+  /* the file could not be opened, as another process has it locked */
+  gboolean in_use;
+  /* the file was stopped cleanly, but it is not marked yet, see diskq-global-sync.c */
+  gboolean stopped_by_this_process;
+
+  /* fsync(yes) only: heads in the header that was last synced to the disk,
+   * a power loss may take us back to these */
+  struct
+  {
+    gint64 backlog_head;
+    gint64 write_head;
+  } synced;
+
+#if SYSLOG_NG_ENABLE_DEBUG
+  QDiskDebugHook debug_hook;
+  gpointer debug_hook_user_data;
+#endif
 };
+
+/* The header is updated through a mapping, so its fields must change in the
+ * order we have them in the code, even if we are killed between two of them. */
+#define _keep_order_of_updates() __asm__ __volatile__ ("" : : : "memory")
+
+/* see QDiskDebugHook in the header */
+#if SYSLOG_NG_ENABLE_DEBUG
+
+void
+qdisk_set_debug_hook(QDisk *self, QDiskDebugHook hook, gpointer user_data)
+{
+  self->debug_hook = hook;
+  self->debug_hook_user_data = user_data;
+}
+
+static gboolean
+_run_debug_hook(QDisk *self, const gchar *point)
+{
+  if (!self->debug_hook || self->debug_hook(self, point, self->debug_hook_user_data))
+    return TRUE;
+
+  errno = EIO;
+  return FALSE;
+}
+
+#define QDISK_CRASH_POINT(self, point) \
+  do \
+    { \
+      _keep_order_of_updates(); \
+      _run_debug_hook(self, point); \
+    } \
+  while (0)
+#define QDISK_FAIL_POINT(self, point) (!_run_debug_hook(self, point))
+
+#else
+
+#define QDISK_CRASH_POINT(self, point) _keep_order_of_updates()
+#define QDISK_FAIL_POINT(self, point) (FALSE)
+
+#endif
 
 #define QDISK_ERROR qdisk_error_quark()
 #define QDISK_ERROR_SERIALIZE 0
@@ -114,6 +182,114 @@ pwrite_strict(gint fd, const void *buf, size_t count, off_t offset)
   return result;
 }
 
+
+/*
+ * fsync(yes)
+ *
+ * The kernel writes the header and the records back in any order, so after a
+ * power loss we may find the header last synced with newer records or a newer
+ * header with the records last synced.  Both have to be usable, therefore:
+ *
+ *   - a record is synced before the header starts to refer to it, and
+ *   - the header is synced before we overwrite or truncate anything that the
+ *     header on the disk still refers to.
+ */
+
+static inline gboolean
+_is_fsync_enabled(QDisk *self)
+{
+  return self->options->use_fsync && !self->options->read_only;
+}
+
+static inline void
+_forget_synced_header(QDisk *self)
+{
+  /* the header on the disk may refer to anything */
+  self->synced.backlog_head = QDISK_RESERVED_SPACE;
+  self->synced.write_head = G_MAXINT64;
+
+  /* A failed sync may leave the page of the header clean, without writing it to the disk.  Make it dirty again,
+   * otherwise the next msync() has nothing to write, and succeeds. */
+  volatile gint64 *write_head = &self->hdr->write_head;
+  *write_head = *write_head;
+}
+
+static gboolean
+_sync_records(QDisk *self)
+{
+  if (QDISK_FAIL_POINT(self, "sync-records") || !g_fd_datasync(self->fd))
+    {
+      msg_error("Error syncing disk-queue file",
+                evt_tag_str("filename", self->filename),
+                evt_tag_error("error"));
+      _forget_synced_header(self);
+      return FALSE;
+    }
+
+  /* the records are on the disk, the header may or may not be */
+  QDISK_CRASH_POINT(self, "records-synced");
+  return TRUE;
+}
+
+static gboolean
+_sync_header(QDisk *self)
+{
+  if (QDISK_FAIL_POINT(self, "sync-header") || msync((void *) self->hdr, sizeof(QDiskFileHeader), MS_SYNC) < 0)
+    {
+      msg_error("Error syncing the header of disk-queue file",
+                evt_tag_str("filename", self->filename),
+                evt_tag_error("error"));
+      _forget_synced_header(self);
+      return FALSE;
+    }
+
+  self->synced.backlog_head = self->hdr->backlog_head;
+  self->synced.write_head = self->hdr->write_head;
+  QDISK_CRASH_POINT(self, "header-synced");
+  return TRUE;
+}
+
+static inline gboolean
+_does_synced_header_refer_to(QDisk *self, gint64 start, gint64 end)
+{
+  if (self->synced.backlog_head == self->synced.write_head)
+    return FALSE;
+
+  if (self->synced.backlog_head < self->synced.write_head)
+    return start < self->synced.write_head && end > self->synced.backlog_head;
+
+  return start < self->synced.write_head || end > self->synced.backlog_head;
+}
+
+static gboolean
+_sync_header_if_range_is_referenced(QDisk *self, gint64 start, gint64 end)
+{
+  if (!_does_synced_header_refer_to(self, start, end))
+    return TRUE;
+
+  return _sync_header(self);
+}
+
+static void
+_sync_directory(QDisk *self)
+{
+  if (!sync_directory_of_file(self->filename))
+    msg_warning("Error syncing the directory of disk-queue file, a new file may disappear at a power loss",
+                evt_tag_str("filename", self->filename),
+                evt_tag_error("error"));
+}
+
+/* Failures are not fatal here: the header is synced again before the first
+ * push, which fails if the error persists. */
+static void
+_sync_whole_file(QDisk *self)
+{
+  _forget_synced_header(self);
+
+  if (_sync_records(self))
+    _sync_header(self);
+  _sync_directory(self);
+}
 
 static inline gboolean
 _has_position_reached_max_size(QDisk *self, gint64 position)
@@ -163,7 +339,7 @@ _create_file(const gchar *filename)
       return FALSE;
     }
 
-  gint fd = open(filename, O_RDWR | O_LARGEFILE | O_CREAT, 0600);
+  gint fd = open(filename, O_RDWR | O_LARGEFILE | O_CREAT | O_CLOEXEC, 0600);
   if (fd < 0)
     {
       msg_error("Error creating disk-queue file",
@@ -192,7 +368,7 @@ _grab_dirlock(const gchar *dir, gint *fd)
 
   g_mutex_lock(&filename_lock);
 
-  *fd = open(dirlock_file_path, O_RDWR | O_CREAT, 0600);
+  *fd = open(dirlock_file_path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
   if (*fd < 0)
     {
       msg_error("Failed to open disk-buffer dirlock file",
@@ -402,10 +578,14 @@ _possible_size_reduction_reaches_truncate_threshold(QDisk *self, gint64 expected
 static void
 _truncate_file(QDisk *self, gint64 expected_size)
 {
+  if (_is_fsync_enabled(self) && !_sync_header_if_range_is_referenced(self, expected_size, G_MAXINT64))
+    return;
+
   msg_debug("Truncating queue file", evt_tag_str("filename", self->filename), evt_tag_long("new size", expected_size));
 
-  if (ftruncate(self->fd, (off_t) expected_size) == 0)
+  if (!QDISK_FAIL_POINT(self, "truncate-file") && ftruncate(self->fd, (off_t) expected_size) == 0)
     {
+      QDISK_CRASH_POINT(self, "file-truncated");
       self->cached_file_size = expected_size;
       return;
     }
@@ -784,20 +964,37 @@ qdisk_push_tail(QDisk *self, GString *record)
        * then check the available space compared to the new position.
        */
       self->hdr->write_head = QDISK_RESERVED_SPACE;
+      QDISK_CRASH_POINT(self, "write-head-wrapped-before-push");
     }
 
   if (!qdisk_is_space_avail(self, record->len))
     return FALSE;
 
-  if (!pwrite_strict(self->fd, record->str, record->len, self->hdr->write_head))
+  gint64 record_position = self->hdr->write_head;
+
+  if (_is_fsync_enabled(self) &&
+      !_sync_header_if_range_is_referenced(self, record_position, record_position + record->len))
+    return FALSE;
+
+  if (QDISK_FAIL_POINT(self, "write-record") ||
+      !pwrite_strict(self->fd, record->str, record->len, record_position))
     {
       msg_error("Error writing disk-queue file",
                 evt_tag_error("error"));
       return FALSE;
     }
 
-  self->hdr->write_head = self->hdr->write_head + record->len;
+  /* the header does not refer to the record yet */
+  QDISK_CRASH_POINT(self, "record-written");
 
+  if (_is_fsync_enabled(self) && !_sync_records(self))
+    return FALSE;
+
+  /* keep these together, truncating the file below may sync the header */
+  self->hdr->write_head = record_position + record->len;
+  QDISK_CRASH_POINT(self, "push-header-partial");
+  self->hdr->length++;
+  QDISK_CRASH_POINT(self, "record-pushed");
 
   /* NOTE: we only wrap around if the read head is before the write,
    * otherwise we'd truncate the data the read head is still processing, e.g.
@@ -845,9 +1042,19 @@ qdisk_push_tail(QDisk *self, GString *record)
            * capacity_bytes.
            */
           self->hdr->write_head = QDISK_RESERVED_SPACE;
+          QDISK_CRASH_POINT(self, "write-head-wrapped-after-push");
         }
     }
-  self->hdr->length++;
+
+  if (_is_fsync_enabled(self) && !_sync_header(self))
+    {
+      self->hdr->write_head = record_position;
+      QDISK_CRASH_POINT(self, "rollback-header-partial");
+      self->hdr->length--;
+      QDISK_CRASH_POINT(self, "record-rolled-back");
+      return FALSE;
+    }
+
   return TRUE;
 }
 
@@ -907,20 +1114,24 @@ _try_reading_record_length(QDisk *self, gint64 position, guint32 *record_length)
   gssize bytes_read = _read_record_length_from_disk(self, position, &read_record_length);
 
   if (!_is_record_length_valid(self, bytes_read, read_record_length, position))
-    return FALSE;
+    {
+      self->damaged = TRUE;
+      return FALSE;
+    }
 
   *record_length = read_record_length;
   return TRUE;
 }
 
 static inline gboolean
-_read_record_from_disk(QDisk *self, GString *record, guint32 record_length)
+_read_record_from_disk(QDisk *self, gint64 position, GString *record, guint32 record_length)
 {
   g_string_set_size(record, record_length);
 
-  gssize bytes_read = pread(self->fd, record->str, record_length, self->hdr->read_head + sizeof(record_length));
+  gssize bytes_read = pread(self->fd, record->str, record_length, position + sizeof(record_length));
   if (bytes_read != record_length)
     {
+      self->damaged = TRUE;
       msg_error("Error reading disk-queue file",
                 evt_tag_str("filename", self->filename),
                 evt_tag_str("error", bytes_read < 0 ? g_strerror(errno) : "short read"),
@@ -980,10 +1191,21 @@ qdisk_peek_head(QDisk *self, GString *record)
   if (!_try_reading_record_length(self, self->hdr->read_head, &record_length))
     return FALSE;
 
-  if (!_read_record_from_disk(self, record, record_length))
+  if (!_read_record_from_disk(self, self->hdr->read_head, record, record_length))
     return FALSE;
 
   return TRUE;
+}
+
+/* The sum of the two lengths must not be less than the number of records in
+ * the file at any point, see _check_records(). */
+static inline void
+_move_message_to_backlog(QDisk *self)
+{
+  self->hdr->backlog_len++;
+  QDISK_CRASH_POINT(self, "backlog-header-partial");
+  self->hdr->length--;
+  QDISK_CRASH_POINT(self, "record-popped");
 }
 
 gboolean
@@ -999,12 +1221,12 @@ qdisk_pop_head(QDisk *self, GString *record)
   if (!_try_reading_record_length(self, self->hdr->read_head, &record_length))
     return FALSE;
 
-  if (!_read_record_from_disk(self, record, record_length))
+  if (!_read_record_from_disk(self, self->hdr->read_head, record, record_length))
     return FALSE;
 
   _update_position_after_read(self, record_length, &self->hdr->read_head);
-  self->hdr->length--;
-  self->hdr->backlog_len++;
+  QDISK_CRASH_POINT(self, "pop-header-partial");
+  _move_message_to_backlog(self);
 
   _maybe_apply_non_reliable_corrections(self);
   return TRUE;
@@ -1036,8 +1258,8 @@ qdisk_remove_head(QDisk *self)
 
   if (success)
     {
-      self->hdr->length--;
-      self->hdr->backlog_len++;
+      QDISK_CRASH_POINT(self, "remove-header-partial");
+      _move_message_to_backlog(self);
       _maybe_apply_non_reliable_corrections(self);
     }
 
@@ -1056,7 +1278,9 @@ qdisk_ack_backlog(QDisk *self)
       return FALSE;
     }
 
+  QDISK_CRASH_POINT(self, "ack-header-partial");
   self->hdr->backlog_len--;
+  QDISK_CRASH_POINT(self, "record-acked");
   if (G_UNLIKELY(_is_capacity_bytes_change_pending(self)))
     _apply_pending_capacity_bytes_change(self);
   return TRUE;
@@ -1082,9 +1306,13 @@ qdisk_rewind_backlog(QDisk *self, guint rewind_count)
         }
     }
 
-  self->hdr->backlog_len = number_of_messages_stay_in_backlog;
-  self->hdr->read_head = new_read_head;
+  /* the order matters the same way as in _move_message_to_backlog() */
   self->hdr->length = self->hdr->length + rewind_count;
+  QDISK_CRASH_POINT(self, "rewind-header-partial-1");
+  self->hdr->read_head = new_read_head;
+  QDISK_CRASH_POINT(self, "rewind-header-partial-2");
+  self->hdr->backlog_len = number_of_messages_stay_in_backlog;
+  QDISK_CRASH_POINT(self, "backlog-rewound");
   return TRUE;
 }
 
@@ -1154,7 +1382,7 @@ exit:
 static FILE *
 _create_stream(QDisk *self, gint64 offset)
 {
-  int fd_copy = dup(self->fd);
+  int fd_copy = fcntl(self->fd, F_DUPFD_CLOEXEC, 0);
   FILE *f = fdopen(fd_copy, "r");
   if (!f)
     {
@@ -1205,6 +1433,7 @@ _load_queue(QDisk *self,
                         evt_tag_long("num_of_messages", q_count),
                         evt_tag_long("invalid_index", i),
                         evt_tag_int("lost_messages", q_count - i));
+              self->lost_messages += q_count - i;
               log_msg_unref(msg);
               break;
             }
@@ -1272,12 +1501,22 @@ _reset_queue_pointers(QDisk *self)
   _clear(self->hdr->flow_control_window_pos);
 };
 
+static inline gboolean
+_has_to_check_records(QDisk *self)
+{
+  /* we do not know for sure where the file wraps with use_v1_wrap_condition */
+  return !self->options->read_only && !self->hdr->stopped_cleanly && !self->stopped_by_this_process &&
+         !self->hdr->use_v1_wrap_condition;
+}
+
 static gboolean
 qdisk_header_is_inconsistent(QDisk *self)
 {
-  return ((self->hdr->read_head < QDISK_RESERVED_SPACE) ||
-          (self->hdr->write_head < QDISK_RESERVED_SPACE) ||
-          (self->hdr->read_head == self->hdr->write_head && self->hdr->length != 0));
+  if (self->hdr->read_head < QDISK_RESERVED_SPACE || self->hdr->write_head < QDISK_RESERVED_SPACE)
+    return TRUE;
+
+  /* _check_records() fixes the length */
+  return !_has_to_check_records(self) && self->hdr->read_head == self->hdr->write_head && self->hdr->length != 0;
 }
 
 #define STRING_BUFFER_MEMORY_LIMIT (8 * 1024)
@@ -1441,33 +1680,105 @@ _ensure_header_byte_order(QDisk *self)
     }
 }
 
-static gboolean
-_open_file(const gchar *filename, gboolean read_only, gint *fd)
+/*
+ * Everyone who changes a queue file has to lock it, so that two processes (another syslog-ng or dqtool) do not write it
+ * at the same time.  Reading does not need the lock: the metrics and dqtool may read the file of a live queue.
+ *
+ * The lock is released when the file is closed, even if the process is killed.
+ *
+ * Returns FALSE if another process has the lock.
+ */
+gboolean
+qdisk_lock_file(gint fd, const gchar *filename, gint timeout_sec)
 {
-  g_assert(filename);
+  gint64 deadline = g_get_monotonic_time() + timeout_sec * G_USEC_PER_SEC;
+  gboolean waiting = FALSE;
 
-  gint local_fd = open(filename, O_LARGEFILE | (read_only ? O_RDONLY : O_RDWR), 0600);
-  if (local_fd < 0)
+  while (flock(fd, LOCK_EX | LOCK_NB) < 0)
+    {
+      if (errno == EINTR)
+        continue;
+
+      if (errno != EWOULDBLOCK)
+        {
+          msg_warning("Cannot lock disk-queue file, make sure that it is not used by another process",
+                      evt_tag_str("filename", filename),
+                      evt_tag_error("error"));
+          return TRUE;
+        }
+
+      if (g_get_monotonic_time() >= deadline)
+        {
+          msg_error("Disk-queue file is locked by another process",
+                    evt_tag_str("filename", filename));
+          return FALSE;
+        }
+
+      if (!waiting)
+        {
+          msg_warning("Disk-queue file is locked by another process, waiting for it",
+                      evt_tag_str("filename", filename),
+                      evt_tag_int("timeout", timeout_sec));
+          waiting = TRUE;
+        }
+      g_usleep(LOCK_RETRY_DELAY_USEC);
+    }
+
+  return TRUE;
+}
+
+/* the previous owner of the lock may have moved or removed the file while we were waiting */
+static gboolean
+_is_file_still_there(const gchar *filename, const struct stat *opened)
+{
+  struct stat st;
+
+  return stat(filename, &st) == 0 && st.st_dev == opened->st_dev && st.st_ino == opened->st_ino;
+}
+
+static gboolean
+_open_file(QDisk *self, gint lock_timeout_sec)
+{
+  g_assert(self->filename);
+
+  gboolean read_only = self->options->read_only;
+  gint fd = open(self->filename, O_LARGEFILE | O_CLOEXEC | (read_only ? O_RDONLY : O_RDWR), 0600);
+  if (fd < 0)
     {
       msg_error("Error opening disk-queue file",
-                evt_tag_str("filename", filename),
+                evt_tag_str("filename", self->filename),
                 evt_tag_error("error"));
       return FALSE;
     }
 
-  struct stat st;
-  if (fstat(local_fd, &st) != 0)
+  if (!read_only && !qdisk_lock_file(fd, self->filename, lock_timeout_sec))
     {
-      msg_error("Error loading disk-queue file. Cannot stat",
-                evt_tag_str("filename", filename),
-                evt_tag_error("fstat error"),
-                evt_tag_int("size", st.st_size));
-      close(local_fd);
-      return FALSE;
+      self->in_use = TRUE;
+      goto error;
     }
 
-  *fd = local_fd;
+  struct stat st;
+  if (fstat(fd, &st) != 0)
+    {
+      msg_error("Error loading disk-queue file. Cannot stat",
+                evt_tag_str("filename", self->filename),
+                evt_tag_error("fstat error"));
+      goto error;
+    }
+
+  if (!_is_file_still_there(self->filename, &st))
+    {
+      msg_error("Error opening disk-queue file, it was moved or removed by another process",
+                evt_tag_str("filename", self->filename));
+      goto error;
+    }
+
+  self->fd = fd;
   return TRUE;
+
+error:
+  close(fd);
+  return FALSE;
 }
 
 static gboolean
@@ -1536,6 +1847,12 @@ _upgrade_header(QDisk *self)
   if (self->hdr->version < 3)
     {
       self->hdr->capacity_bytes = self->options->capacity_bytes;
+    }
+
+  if (self->hdr->version < 4)
+    {
+      /* an older version changed the file since this was set, but it only knows about the version */
+      self->hdr->stopped_cleanly = FALSE;
     }
 
   self->hdr->version = QDISK_HDR_VERSION_CURRENT;
@@ -1665,28 +1982,296 @@ _autodetect_capacity_bytes(QDisk *self)
   return FALSE;
 }
 
-static gboolean
-_ensure_capacity_bytes(QDisk *self)
+/*
+ * Checking the records at load
+ *
+ * If the queue was not stopped cleanly, the file may be in the middle of an
+ * update.  After a power loss the header may even refer to records that did
+ * not reach the disk: the file is too short, or there are zeros or already
+ * processed records in their place.
+ *
+ * The reader cannot get over such a part of the file, so anything pushed after
+ * it would be lost too.  To avoid that, follow the records from the backlog
+ * head, which has to take us exactly to the write head.  If it does not, move
+ * the write head back to the end of the last good record.
+ *
+ * This needs a read for each record in the queue, so it is only done if the
+ * queue was not stopped cleanly.
+ */
+
+/* where the reader continues once it is at this position */
+static inline gint64
+_wrap_position(QDisk *self, gint64 position)
 {
-  if (self->hdr->capacity_bytes == -1 && !_autodetect_capacity_bytes(self))
+  if (position > self->hdr->write_head && _has_position_reached_max_size(self, position))
+    return QDISK_RESERVED_SPACE;
+
+  return position;
+}
+
+static gboolean
+_find_end_of_record(QDisk *self, gint64 position, gint64 file_size, gint64 *end)
+{
+  guint32 record_length;
+  if (_read_record_length_from_disk(self, position, &record_length) != sizeof(record_length))
     return FALSE;
 
-  qdisk_update_capacity_bytes_if_needed(self);
+  if (record_length == 0 || _is_record_length_reached_hard_limit(record_length))
+    return FALSE;
 
+  *end = position + sizeof(record_length) + record_length;
+  if (position < self->hdr->write_head && *end > self->hdr->write_head)
+    return FALSE;
+
+  return *end <= file_size;
+}
+
+static gboolean
+_deserialize_and_drop_message(SerializeArchive *sa, gpointer user_data)
+{
+  LogMessage *msg = log_msg_deserialize(sa);
+  if (!msg)
+    return FALSE;
+
+  log_msg_unref(msg);
   return TRUE;
+}
+
+/* The part of the record in its last disk block is missing, if it is all zeros.
+ * A string cut like this can still be deserialized. */
+static gboolean
+_is_last_block_missing(const GString *record, gint64 end)
+{
+  const gint block_size = 4096;
+  /* a record may have this many zeros at its end: the terminating NUL of a string and padding */
+  const gint max_padding = 8;
+
+  gsize len_in_last_block = MIN((gsize) (end % block_size), record->len);
+  if (len_in_last_block <= max_padding)
+    return FALSE;
+
+  for (gsize i = record->len - len_in_last_block; i < record->len; i++)
+    {
+      if (record->str[i])
+        return FALSE;
+    }
+  return TRUE;
+}
+
+static gboolean
+_is_record_content_valid(QDisk *self, gint64 position, gint64 end)
+{
+  GString *record = g_string_new(NULL);
+  GError *error = NULL;
+  gboolean valid = _read_record_from_disk(self, position, record, end - position - sizeof(guint32)) &&
+                   !_is_last_block_missing(record, end) &&
+                   qdisk_deserialize(record, _deserialize_and_drop_message, NULL, &error);
+
+  g_clear_error(&error);
+  g_string_free(record, TRUE);
+  return valid;
+}
+
+/* The lengths are first: if we are stopped after that, the file is empty, so the heads are reset at the next load.
+ * Otherwise we would follow old records from the backlog head. */
+static void
+_reset_heads(QDisk *self)
+{
+  self->hdr->length = 0;
+  QDISK_CRASH_POINT(self, "recovered-empty-header-partial-1");
+  self->hdr->backlog_len = 0;
+  QDISK_CRASH_POINT(self, "recovered-empty-header-partial-2");
+  self->hdr->read_head = QDISK_RESERVED_SPACE;
+  QDISK_CRASH_POINT(self, "recovered-empty-header-partial-3");
+  self->hdr->write_head = QDISK_RESERVED_SPACE;
+  QDISK_CRASH_POINT(self, "recovered-empty-header-partial-4");
+  self->hdr->backlog_head = QDISK_RESERVED_SPACE;
+}
+
+typedef struct _RecordChain
+{
+  gint64 messages;
+  gint64 end;
+
+  /* number of messages before the read head, -1 if the read head is not at a record */
+  gint64 backlog_len;
+
+  gint64 last_record;
+  gint64 last_record_end;
+  gboolean damaged;
+} RecordChain;
+
+static void
+_follow_records(QDisk *self, gint64 backlog_head, gint64 read_head, gint64 file_size, RecordChain *chain)
+{
+  *chain = (RecordChain)
+  {
+    .end = backlog_head, .backlog_len = -1
+  };
+
+  while (TRUE)
+    {
+      if (chain->end == read_head)
+        chain->backlog_len = chain->messages;
+
+      if (chain->end == self->hdr->write_head)
+        return;
+
+      gint64 record_end;
+      if (!_find_end_of_record(self, chain->end, file_size, &record_end))
+        {
+          chain->damaged = TRUE;
+          return;
+        }
+
+      chain->last_record = chain->end;
+      chain->last_record_end = record_end;
+      chain->end = _wrap_position(self, record_end);
+      chain->messages++;
+    }
+}
+
+static void
+_check_records(QDisk *self)
+{
+  if (qdisk_is_file_empty(self))
+    {
+      /* we may have been stopped while resetting the heads, or while pushing the first record, which is
+       * not acknowledged yet */
+      _reset_heads(self);
+      return;
+    }
+
+  struct stat st;
+  if (fstat(self->fd, &st) < 0)
+    {
+      msg_error("Error checking disk-queue file, cannot stat",
+                evt_tag_str("filename", self->filename),
+                evt_tag_error("error"));
+      return;
+    }
+
+  gint64 stored_messages = self->hdr->length + self->hdr->backlog_len;
+  msg_info("Disk-queue file was not stopped cleanly, checking its messages",
+           evt_tag_str("filename", self->filename),
+           evt_tag_long("number_of_messages", stored_messages));
+
+  gint64 backlog_head = _wrap_position(self, self->hdr->backlog_head);
+  gint64 read_head = _wrap_position(self, self->hdr->read_head);
+  RecordChain chain;
+  _follow_records(self, backlog_head, read_head, st.st_size, &chain);
+
+  if (chain.damaged)
+    {
+      gint64 damaged_position = chain.end;
+
+      if (chain.messages > 0 && !_is_record_content_valid(self, chain.last_record, chain.last_record_end))
+        {
+          /* the damaged part starts within this record */
+          chain.end = chain.last_record;
+          chain.messages--;
+        }
+
+      if (chain.backlog_len < 0 || chain.backlog_len > chain.messages)
+        {
+          read_head = chain.end;
+          chain.backlog_len = chain.messages;
+        }
+
+      gint64 lost_messages = MAX(stored_messages - chain.messages, 0);
+      self->lost_messages += lost_messages;
+      msg_error("Disk-queue file is damaged, probably by a power loss, keeping the messages before the damaged part",
+                evt_tag_str("filename", self->filename),
+                evt_tag_long("offset", damaged_position),
+                evt_tag_long("kept_messages", chain.messages),
+                evt_tag_long("lost_messages", lost_messages));
+    }
+  else if (chain.backlog_len < 0)
+    {
+      /* we do not know what was processed, deliver everything again */
+      read_head = backlog_head;
+      chain.backlog_len = 0;
+    }
+
+  if (chain.messages == 0)
+    {
+      _reset_heads(self);
+      return;
+    }
+
+  self->hdr->backlog_head = backlog_head;
+  QDISK_CRASH_POINT(self, "recovered-header-partial-1");
+  self->hdr->read_head = read_head;
+  QDISK_CRASH_POINT(self, "recovered-header-partial-2");
+  self->hdr->write_head = chain.end;
+  QDISK_CRASH_POINT(self, "recovered-header-partial-3");
+  self->hdr->backlog_len = chain.backlog_len;
+  QDISK_CRASH_POINT(self, "recovered-header-partial-4");
+  self->hdr->length = chain.messages - chain.backlog_len;
+}
+
+static void
+_mark_file_in_use(QDisk *self)
+{
+  gboolean stopped_cleanly = self->hdr->stopped_cleanly;
+
+  self->hdr->stopped_cleanly = FALSE;
+
+  if (_is_fsync_enabled(self))
+    _sync_whole_file(self);
+  else if (stopped_cleanly)
+    diskq_global_sync_file_started(self->filename);
+}
+
+static void
+_mark_file_as_stopped_cleanly(QDisk *self)
+{
+  if (self->damaged)
+    return;
+
+  if (!_is_fsync_enabled(self))
+    diskq_global_sync_file_stopped(self->filename);
+  else if (_sync_records(self))
+    self->hdr->stopped_cleanly = TRUE;
+}
+
+/* The records must be on the disk by now.  The mark is not synced: if it is lost, the records are checked at the next
+ * start. */
+gboolean
+qdisk_mark_file_as_stopped_cleanly(const gchar *filename)
+{
+  const guint8 stopped_cleanly = TRUE;
+  gint fd = open(filename, O_LARGEFILE | O_CLOEXEC | O_RDWR);
+  if (fd < 0)
+    return FALSE;
+
+  gboolean success = qdisk_lock_file(fd, filename, 0) &&
+                     pwrite(fd, &stopped_cleanly, sizeof(stopped_cleanly),
+                            offsetof(QDiskFileHeader, stopped_cleanly)) == sizeof(stopped_cleanly);
+  close(fd);
+  return success;
 }
 
 static gboolean
 _load_qdisk_file(QDisk *self, QDiskMemQLoadFunc func, gpointer user_data)
 {
-  if (!_open_file(self->filename, self->options->read_only, &self->fd))
+  if (!_open_file(self, LOCK_TIMEOUT_SEC))
     goto error;
 
   if (!_load_state(self, func, user_data))
     goto error;
 
-  if (!_ensure_capacity_bytes(self))
+  if (self->hdr->capacity_bytes == -1 && !_autodetect_capacity_bytes(self))
     goto error;
+
+  if (_has_to_check_records(self))
+    _check_records(self);
+
+  /* must precede the capacity change, which may truncate the file */
+  if (!self->options->read_only)
+    _mark_file_in_use(self);
+
+  qdisk_update_capacity_bytes_if_needed(self);
 
   return TRUE;
 
@@ -1703,6 +2288,9 @@ _init_qdisk_file(QDisk *self)
 
   if (self->options->prealloc && !_preallocate_qdisk_file(self, self->options->capacity_bytes))
     return FALSE;
+
+  if (_is_fsync_enabled(self))
+    _sync_whole_file(self);
 
   return TRUE;
 }
@@ -1722,7 +2310,7 @@ _create_qdisk_file(QDisk *self)
   if (!_create_file(self->filename))
     goto error;
 
-  if (!_open_file(self->filename, self->options->read_only, &self->fd))
+  if (!_open_file(self, LOCK_TIMEOUT_SEC))
     goto error;
 
   if (!_init_qdisk_file(self))
@@ -1738,7 +2326,8 @@ error:
 static gboolean
 _init_qdisk_file_from_empty_file(QDisk *self)
 {
-  if (!_open_file(self->filename, self->options->read_only, &self->fd))
+  /* this is a new file, there is nothing to wait for, the caller can use another one */
+  if (!_open_file(self, 0))
     goto error;
 
   if (!_init_qdisk_file(self))
@@ -1761,7 +2350,7 @@ qdisk_load_hdr(QDisk *self)
   gboolean file_exists = stat(self->filename, &st) != -1;
   if (!file_exists || (st.st_size == 0))
     return FALSE;
-  if (!_open_file(self->filename, self->options->read_only, &self->fd))
+  if (!_open_file(self, LOCK_TIMEOUT_SEC))
     goto error;
 
   if (!_load_header(self))
@@ -1790,6 +2379,11 @@ qdisk_start(QDisk *self, QDiskMemQLoadFunc func, gpointer user_data)
   g_assert(!qdisk_started(self));
   g_assert(self->filename);
 
+  self->lost_messages = 0;
+  self->damaged = FALSE;
+  self->in_use = FALSE;
+  self->stopped_by_this_process = !self->options->read_only && diskq_global_sync_forget_stopped_file(self->filename);
+
   struct stat st;
   gboolean file_exists = stat(self->filename, &st) != -1;
 
@@ -1808,7 +2402,11 @@ qdisk_stop(QDisk *self, QDiskMemQSaveFunc func, gpointer user_data)
   gboolean result = TRUE;
 
   if (!self->options->read_only)
-    result = _save_state(self, func, user_data);
+    {
+      result = _save_state(self, func, user_data);
+      if (result)
+        _mark_file_as_stopped_cleanly(self);
+    }
 
   _close_file(self);
 
@@ -1822,8 +2420,11 @@ qdisk_reset_file_if_empty(QDisk *self)
     return;
 
   self->hdr->read_head = QDISK_RESERVED_SPACE;
+  QDISK_CRASH_POINT(self, "reset-header-partial-1");
   self->hdr->write_head = QDISK_RESERVED_SPACE;
+  QDISK_CRASH_POINT(self, "reset-header-partial-2");
   self->hdr->backlog_head = QDISK_RESERVED_SPACE;
+  QDISK_CRASH_POINT(self, "empty-file-reset");
 
   _maybe_truncate_file(self, QDISK_RESERVED_SPACE);
   self->hdr->use_v1_wrap_condition = FALSE;
@@ -1851,6 +2452,19 @@ gint64
 qdisk_get_length(QDisk *self)
 {
   return self->hdr->length;
+}
+
+/* qdisk_start() failed because of another process */
+gboolean
+qdisk_is_in_use(QDisk *self)
+{
+  return self->in_use;
+}
+
+gint64
+qdisk_get_lost_messages(QDisk *self)
+{
+  return self->lost_messages;
 }
 
 gint64
@@ -1918,7 +2532,13 @@ qdisk_free(QDisk *self)
 void
 qdisk_set_options(QDisk *self, DiskQueueOptions *options)
 {
+  gboolean was_fsync_enabled = _is_fsync_enabled(self);
+
   self->options = options;
+
+  /* the records that are already in the file were not synced */
+  if (qdisk_started(self) && _is_fsync_enabled(self) && !was_fsync_enabled)
+    _sync_whole_file(self);
 }
 
 gboolean

@@ -22,6 +22,7 @@
  */
 #include "fdhelpers.h"
 
+#include <errno.h>
 #include <unistd.h>
 #include <fcntl.h>
 
@@ -61,4 +62,36 @@ g_fd_set_cloexec(int fd, gboolean enable)
       return FALSE;
     }
   return TRUE;
+}
+
+/* Wait until the contents of the file are on the disk, including what was
+ * written through a shared mapping. */
+gboolean
+g_fd_datasync(int fd)
+{
+#if SYSLOG_NG_HAVE_DECL_FDATASYNC
+  return fdatasync(fd) == 0;
+#else
+  return fsync(fd) == 0;
+#endif
+}
+
+/* Wait until everything is on the disk in the filesystem of this file, no
+ * matter who wrote it.  This is much faster than syncing many files one by
+ * one, but it has to wait for the data of other processes too.
+ *
+ * Without syncfs() everything is synced on the computer, but sync() may
+ * return before the data is on the disk, so this fails with ENOSYS then.
+ *
+ * Linux only reports write errors here since 5.8. */
+gboolean
+g_fd_sync_filesystem(int fd)
+{
+#if SYSLOG_NG_HAVE_DECL_SYNCFS
+  return syncfs(fd) == 0;
+#else
+  sync();
+  errno = ENOSYS;
+  return FALSE;
+#endif
 }

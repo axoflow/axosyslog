@@ -31,6 +31,7 @@
 #include "reloc.h"
 #include "qdisk.h"
 #include "scratch-buffers.h"
+#include "hostname.h"
 
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -91,6 +92,8 @@ log_queue_disk_start(LogQueue *s)
   if (self->start(self))
     {
       log_queue_queued_messages_add(s, log_queue_get_length(s));
+      /* messages missing from the file after a power loss, found while loading it */
+      log_queue_dropped_messages_add(s, qdisk_get_lost_messages(self->qdisk));
       log_queue_disk_update_disk_related_counters(self);
       return TRUE;
     }
@@ -113,6 +116,7 @@ _unregister_counters(LogQueueDisk *self)
     stats_unregister_counter(&self->metrics.capacity);
     stats_unregister_counter(&self->metrics.disk_usage);
     stats_unregister_counter(&self->metrics.disk_allocated);
+    stats_unregister_counter(&self->metrics.damaged_events);
   }
   stats_unlock();
 }
@@ -134,6 +138,24 @@ log_queue_disk_update_disk_related_counters(LogQueueDisk *self)
   stats_counter_set(self->metrics.capacity, B_TO_KiB(qdisk_get_max_useful_space(self->qdisk)));
   stats_counter_set(self->metrics.disk_usage, B_TO_KiB(qdisk_get_used_useful_space(self->qdisk)));
   stats_counter_set(self->metrics.disk_allocated, B_TO_KiB(qdisk_get_file_size(self->qdisk)));
+}
+
+/*
+ * The destination acks and rewinds messages by their number, so it has to get something for each record in the file.
+ * This also makes it visible at the receiving end that a message is missing.
+ */
+static LogMessage *
+_create_placeholder_for_damaged_message(LogQueueDisk *self, gint64 position, gsize length)
+{
+  gchar *text = g_strdup_printf("A message was damaged in the disk-buffer file, it cannot be delivered; "
+                                "filename='%s', offset='%" G_GINT64_FORMAT "', length='%" G_GSIZE_FORMAT "'",
+                                qdisk_get_filename(self->qdisk), position, length);
+
+  LogMessage *msg = log_msg_new_internal(LOG_SYSLOG | LOG_ERR, text);
+  log_msg_set_value(msg, LM_V_HOST, get_local_hostname_short(), -1);
+
+  g_free(text);
+  return msg;
 }
 
 static gboolean
@@ -161,7 +183,8 @@ _pop_disk(LogQueueDisk *self, LogMessage **msg)
       msg_error("Cannot read correct message from disk-queue file",
                 evt_tag_str("filename", qdisk_get_filename(self->qdisk)),
                 evt_tag_int("read_head", read_head));
-      *msg = NULL;
+      *msg = _create_placeholder_for_damaged_message(self, read_head, read_serialized->len);
+      stats_counter_inc(self->metrics.damaged_events);
     }
 
   scratch_buffers_reclaim_marked(marker);
@@ -194,7 +217,7 @@ _peek_disk(LogQueueDisk *self, LogMessage **msg)
       msg_error("Cannot read correct message from disk-queue file",
                 evt_tag_str("filename", qdisk_get_filename(self->qdisk)),
                 evt_tag_int("read_head", read_head));
-      *msg = NULL;
+      *msg = _create_placeholder_for_damaged_message(self, read_head, read_serialized->len);
     }
 
   scratch_buffers_reclaim_marked(marker);
@@ -206,32 +229,22 @@ LogMessage *
 log_queue_disk_read_message(LogQueueDisk *self, LogPathOptions *path_options)
 {
   LogMessage *msg = NULL;
-  do
+
+  if (qdisk_get_length(self->qdisk) == 0)
+    return NULL;
+
+  if (!_pop_disk(self, &msg))
     {
-      if (qdisk_get_length(self->qdisk) == 0)
-        {
-          break;
-        }
-      if (!_pop_disk(self, &msg))
-        {
-          msg_error("Error reading from disk-queue file, dropping disk queue",
-                    evt_tag_str("filename", qdisk_get_filename(self->qdisk)));
+      msg_error("Error reading from disk-queue file, dropping disk queue",
+                evt_tag_str("filename", qdisk_get_filename(self->qdisk)));
 
-          if (!qdisk_is_read_only(self->qdisk))
-            log_queue_disk_restart_corrupted(self);
+      if (!qdisk_is_read_only(self->qdisk))
+        log_queue_disk_restart_corrupted(self);
 
-          if (msg)
-            log_msg_unref(msg);
-          msg = NULL;
-
-          return NULL;
-        }
+      return NULL;
     }
-  while (msg == NULL);
 
-  if (msg)
-    path_options->ack_needed = FALSE;
-
+  path_options->ack_needed = FALSE;
   return msg;
 }
 
@@ -239,28 +252,20 @@ LogMessage *
 log_queue_disk_peek_message(LogQueueDisk *self)
 {
   LogMessage *msg = NULL;
-  do
+
+  if (qdisk_get_length(self->qdisk) == 0)
+    return NULL;
+
+  if (!_peek_disk(self, &msg))
     {
-      if (qdisk_get_length(self->qdisk) == 0)
-        {
-          break;
-        }
-      if (!_peek_disk(self, &msg))
-        {
-          msg_error("Error reading from disk-queue file, dropping disk queue",
-                    evt_tag_str("filename", qdisk_get_filename(self->qdisk)));
+      msg_error("Error reading from disk-queue file, dropping disk queue",
+                evt_tag_str("filename", qdisk_get_filename(self->qdisk)));
 
-          if (!qdisk_is_read_only(self->qdisk))
-            log_queue_disk_restart_corrupted(self);
+      if (!qdisk_is_read_only(self->qdisk))
+        log_queue_disk_restart_corrupted(self);
 
-          if (msg)
-            log_msg_unref(msg);
-          msg = NULL;
-
-          return NULL;
-        }
+      return NULL;
     }
-  while (msg == NULL);
 
   return msg;
 }
@@ -348,8 +353,16 @@ _restart_diskq(LogQueueDisk *self)
 void
 log_queue_disk_restart_corrupted(LogQueueDisk *self)
 {
+  gsize queued_messages = stats_counter_get(self->super.metrics.owned.queued_messages);
+
   _restart_diskq(self);
   log_queue_queued_messages_reset(&self->super);
+
+  /* a non-reliable queue keeps the messages that are in the memory */
+  gsize kept_messages = stats_counter_get(self->super.metrics.owned.queued_messages);
+  if (queued_messages > kept_messages)
+    log_queue_dropped_messages_add(&self->super, queued_messages - kept_messages);
+
   log_queue_disk_update_disk_related_counters(self);
 }
 
@@ -377,6 +390,9 @@ _register_counters(LogQueueDisk *self, gint stats_level, StatsClusterKeyBuilder 
     _register_counter(stats_level, builder, "capacity_bytes", &self->metrics.capacity);
     _register_counter(stats_level, builder, "disk_usage_bytes", &self->metrics.disk_usage);
     _register_counter(stats_level, builder, "disk_allocated_bytes", &self->metrics.disk_allocated);
+
+    stats_cluster_key_builder_set_unit(builder, SCU_NONE);
+    _register_counter(stats_level, builder, "damaged_events_total", &self->metrics.damaged_events);
   }
   stats_cluster_key_builder_pop(builder);
   stats_unlock();

@@ -46,6 +46,7 @@ struct _LogQueueDisk
     StatsCounterItem *capacity;
     StatsCounterItem *disk_usage;
     StatsCounterItem *disk_allocated;
+    StatsCounterItem *damaged_events;
   } metrics;
 
   gboolean compaction;

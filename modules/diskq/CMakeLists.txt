@@ -13,6 +13,8 @@ set(SYSLOG_NG_DISK_BUFFER_SOURCES
     qdisk.c
     diskq-global-metrics.h
     diskq-global-metrics.c
+    diskq-global-sync.h
+    diskq-global-sync.c
 )
 
 add_library(syslog-ng-disk-buffer STATIC ${SYSLOG_NG_DISK_BUFFER_SOURCES})

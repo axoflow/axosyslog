@@ -64,6 +64,9 @@ typedef union _QDiskFileHeader
 
     guint8 use_v1_wrap_condition;
     gint64 capacity_bytes;
+
+    /* set once everything is on the disk at stop, the records are checked at load without this */
+    guint8 stopped_cleanly;
   };
   gchar _pad2[QDISK_RESERVED_SPACE];
 } QDiskFileHeader;
@@ -74,6 +77,22 @@ typedef gboolean (*QDiskMemQLoadFunc)(QDiskMemoryQueueType type, LogMessage *msg
 typedef gboolean (*QDiskMemQSaveFunc)(QDiskMemoryQueueType type, LogMessage **pmsg, gpointer *iter, gpointer user_data);
 
 typedef struct _QDisk QDisk;
+
+#if SYSLOG_NG_ENABLE_DEBUG
+/*
+ * Called at the debug points of qdisk.c, which mark
+ *
+ *   - crash points: the queue file is in an intermediate state, and has to be
+ *     usable even if we do not get any further, and
+ *   - fail points: the next operation fails with EIO if this returns FALSE.
+ *
+ * Each point has its own name, so that a test can tell which ones it reached.
+ * The ones that split the update of the header have "-header-partial" in it.
+ */
+typedef gboolean (*QDiskDebugHook)(QDisk *self, const gchar *point, gpointer user_data);
+
+void qdisk_set_debug_hook(QDisk *self, QDiskDebugHook hook, gpointer user_data);
+#endif
 
 QDisk *qdisk_new(DiskQueueOptions *options, const gchar *file_id, const gchar *filename);
 
@@ -103,6 +122,8 @@ gboolean qdisk_is_compatible(QDisk *self, DiskQueueOptions *options);
 
 DiskQueueOptions *qdisk_get_options(QDisk *self);
 gint64 qdisk_get_length(QDisk *self);
+gint64 qdisk_get_lost_messages(QDisk *self);
+gboolean qdisk_is_in_use(QDisk *self);
 gint64 qdisk_get_hdr_total_length(QDisk *self);
 gint64 qdisk_get_maximum_size(QDisk *self);
 gint64 qdisk_get_writer_head(QDisk *self);
@@ -114,6 +135,8 @@ gboolean qdisk_is_read_only(QDisk *self);
 const gchar *qdisk_get_filename(QDisk *self);
 gint64 qdisk_get_file_size(QDisk *self);
 
+gboolean qdisk_mark_file_as_stopped_cleanly(const gchar *filename);
+gboolean qdisk_lock_file(gint fd, const gchar *filename, gint timeout_sec);
 gchar *qdisk_get_next_filename(const gchar *dir, gboolean reliable);
 gboolean qdisk_is_file_a_disk_buffer_file(const gchar *filename);
 gboolean qdisk_is_disk_buffer_file_reliable(const gchar *filename, gboolean *reliable);

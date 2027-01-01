@@ -21,6 +21,7 @@
 #
 #############################################################################
 import logging
+import subprocess
 
 import psutil
 from axosyslog_light.common.file import File
@@ -59,13 +60,16 @@ class CommandExecutor(object):
     def __init__(self, timeout=10):
         self.__start_timeout = timeout
 
-    def run(self, command, stdout_path, stderr_path, timeout=None):
+    def run(self, command, stdout_path, stderr_path, timeout=None, stdin_content=None):
         printable_command = prepare_printable_command(command)
         executable_command = prepare_executable_command(command)
         stdout, stderr = prepare_std_outputs(stdout_path, stderr_path)
         logger.debug("The following command will be executed:\n{}\n".format(printable_command))
         try:
-            cmd = psutil.Popen(executable_command, stdout=stdout.open(mode="w"), stderr=stderr.open(mode="w"))
+            stdin = None if stdin_content is None else subprocess.PIPE
+            cmd = psutil.Popen(executable_command, stdin=stdin, stdout=stdout.open(mode="w"), stderr=stderr.open(mode="w"))
+            if stdin_content is not None:
+                self.__write_stdin(cmd, stdin_content)
             exit_code = self.__wait_for_exit(cmd, printable_command, self.__start_timeout if timeout is None else timeout)
         finally:
             stdout.close()
@@ -74,6 +78,13 @@ class CommandExecutor(object):
         stdout_content, stderr_content = self.__process_std_outputs(stdout, stderr)
         self.__process_exit_code(printable_command, exit_code, stdout_content, stderr_content)
         return {"exit_code": exit_code, "stdout": stdout_content, "stderr": stderr_content}
+
+    def __write_stdin(self, cmd, stdin_content):
+        try:
+            with cmd.stdin as stdin:
+                stdin.write(stdin_content.encode())
+        except BrokenPipeError:
+            pass  # exited without reading it
 
     def __wait_for_exit(self, cmd, printable_command, timeout):
         try:

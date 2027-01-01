@@ -341,7 +341,7 @@ _move_messages_from_overflow(LogQueueDiskNonReliable *self)
     }
 }
 
-static gboolean
+static void
 _move_messages_from_disk_to_front_cache_queue(LogQueueDiskNonReliable *self, LogQueueDiskMemoryQueue *queue)
 {
   while (queue->len < queue->limit)
@@ -353,7 +353,7 @@ _move_messages_from_disk_to_front_cache_queue(LogQueueDiskNonReliable *self, Log
       LogMessage *msg = log_queue_disk_read_message(&self->super, &path_options);
 
       if (!msg)
-        return FALSE;
+        break;
 
       _push_to_memory_queue_tail(queue, msg, &path_options);
       log_queue_memory_usage_add(&self->super.super, log_msg_get_size(msg));
@@ -361,20 +361,18 @@ _move_messages_from_disk_to_front_cache_queue(LogQueueDiskNonReliable *self, Log
 
       log_queue_disk_update_disk_related_counters(&self->super);
     }
-
-  return TRUE;
 }
 
-static inline gboolean
+static inline void
 _move_messages_from_disk_to_front_cache(LogQueueDiskNonReliable *self)
 {
-  return _move_messages_from_disk_to_front_cache_queue(self, &self->front_cache);
+  _move_messages_from_disk_to_front_cache_queue(self, &self->front_cache);
 }
 
-static inline gboolean
+static inline void
 _move_messages_from_disk_to_front_cache_output(LogQueueDiskNonReliable *self)
 {
-  return _move_messages_from_disk_to_front_cache_queue(self, &self->front_cache_output);
+  _move_messages_from_disk_to_front_cache_queue(self, &self->front_cache_output);
 }
 
 /*
@@ -397,28 +395,23 @@ _is_front_cache_enabled(LogQueueDiskNonReliable *self)
 /*
  * Must be called with lock held.
  */
-static inline gboolean
+static inline void
 _maybe_move_messages_among_queue_segments(LogQueueDiskNonReliable *self)
 {
-  gboolean ret = TRUE;
-
   if (qdisk_is_read_only(self->super.qdisk))
-    return TRUE;
+    return;
 
   if (_is_front_cache_enabled(self))
     {
       if (self->front_cache_output.len == 0 && self->front_cache.len > 0)
         _move_items_from_front_cache_queue_to_output_queue(self);
 
-      ret = _move_messages_from_disk_to_front_cache_output(self);
-      if (ret)
-        ret = _move_messages_from_disk_to_front_cache(self);
+      _move_messages_from_disk_to_front_cache_output(self);
+      _move_messages_from_disk_to_front_cache(self);
     }
 
   if (self->flow_control_window.len > 0)
     _move_messages_from_overflow(self);
-
-  return ret;
 }
 
 /* runs only in the output thread */
@@ -549,7 +542,6 @@ _pop_head(LogQueue *s, LogPathOptions *path_options)
   LogQueueDiskNonReliable *self = (LogQueueDiskNonReliable *)s;
   LogMessage *msg = NULL;
   LogMessageQueueNode *node = NULL;
-  gboolean stats_update = TRUE;
 
   msg = _pop_head_memory_queue(self, &self->front_cache_output, &node, path_options);
   if (msg && self->front_cache_output.len != 0)
@@ -563,6 +555,7 @@ _pop_head(LogQueue *s, LogPathOptions *path_options)
        * Let's just return the message without grabbing the lock
        * and moving messages around in the queue segments.
        */
+      log_queue_queued_messages_dec(s);
       goto fast_success;
     }
 
@@ -589,10 +582,9 @@ _pop_head(LogQueue *s, LogPathOptions *path_options)
     }
 
 slow_success:
-  if (!_maybe_move_messages_among_queue_segments(self))
-    {
-      stats_update = FALSE;
-    }
+  /* this message is not lost, even if the queue turns out to be corrupted when moving the others */
+  log_queue_queued_messages_dec(s);
+  _maybe_move_messages_among_queue_segments(self);
 
   log_queue_disk_update_disk_related_counters(&self->super);
   g_mutex_unlock(&s->lock);
@@ -606,9 +598,6 @@ fast_success:
     }
   else
     _push_tail_backlog(self, msg, path_options);
-
-  if (stats_update)
-    log_queue_queued_messages_dec(s);
 
   return msg;
 }

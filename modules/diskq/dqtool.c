@@ -30,11 +30,13 @@
 #include "logqueue-disk.h"
 #include "logqueue-disk-reliable.h"
 #include "logqueue-disk-non-reliable.h"
+#include "diskq-global-sync.h"
 #include "logmsg/logmsg-serialize.h"
 #include "scratch-buffers.h"
 #include "mainloop.h"
 #include "pathutils.h"
 #include "persist-state.h"
+#include "hostname.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -42,6 +44,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <errno.h>
 
 gchar *template_string;
 gchar *new_diskq_path;
@@ -51,6 +54,7 @@ gboolean relocate_all;
 gboolean display_version;
 gboolean assign_help;
 gboolean truncate_confirm;
+gboolean recover_confirmed;
 
 static GOptionEntry cat_options[] =
 {
@@ -69,6 +73,15 @@ static GOptionEntry info_options[] =
 static GOptionEntry truncate_options[] =
 {
   { "force", 'f', 0, G_OPTION_ARG_NONE, &truncate_confirm },
+  { NULL, 0, 0, G_OPTION_ARG_NONE, NULL, NULL }
+};
+
+static GOptionEntry recover_options[] =
+{
+  {
+    "yes", 'y', 0, G_OPTION_ARG_NONE, &recover_confirmed,
+    "Change the files without asking for confirmation"
+  },
   { NULL, 0, 0, G_OPTION_ARG_NONE, NULL, NULL }
 };
 
@@ -149,6 +162,44 @@ open_queue(char *filename, LogQueue **lq, DiskQueueOptions *options, gboolean re
   return TRUE;
 }
 
+/*
+ * syslog-ng keeps its queue files locked, changing them while it is running would ruin them.  Commands that only read
+ * the file work on a live queue, so they do not need this.
+ *
+ * Returns the descriptor that holds the lock, or -1 if the file must not be changed.
+ */
+static gint
+_lock_file(const gchar *filename)
+{
+  gint fd = open(filename, O_RDWR | O_CLOEXEC);
+  if (fd < 0)
+    {
+      fprintf(stderr, "Failed to open %s, reason: %s\n", filename, strerror(errno));
+      return -1;
+    }
+
+  if (!qdisk_lock_file(fd, filename, 0))
+    {
+      fprintf(stderr, "%s is in use by another process, probably by syslog-ng, refusing to change it\n", filename);
+      close(fd);
+      return -1;
+    }
+
+  return fd;
+}
+
+/* the queue locks the file for itself when it is opened, this is to tell it early, without waiting for the lock */
+static gboolean
+_is_file_in_use(const gchar *filename)
+{
+  gint fd = _lock_file(filename);
+  if (fd < 0)
+    return TRUE;
+
+  close(fd);
+  return FALSE;
+}
+
 static inline off_t
 get_file_size(const char *path)
 {
@@ -169,8 +220,15 @@ dqtool_truncate(int argc, char *argv[])
       return 1;
     }
 
+  gint result = 0;
   for (gint i = optind; i < argc; i++)
     {
+      if (_is_file_in_use(argv[i]))
+        {
+          result = 1;
+          continue;
+        }
+
       LogQueue *lq;
       DiskQueueOptions options = {0};
       disk_queue_options_set_default_options(&options);
@@ -179,7 +237,11 @@ dqtool_truncate(int argc, char *argv[])
       off_t orig_size = get_file_size(argv[i]);
 
       if (!open_queue(argv[i], &lq, &options, FALSE))
-        continue;
+        {
+          disk_queue_options_destroy(&options);
+          result = 1;
+          continue;
+        }
 
       gboolean persistent;
       log_queue_disk_stop(lq, &persistent);
@@ -193,7 +255,130 @@ dqtool_truncate(int argc, char *argv[])
       disk_queue_options_destroy(&options);
     }
 
-  return 0;
+  return result;
+}
+
+static gboolean
+_read_header(const gchar *filename, QDiskFileHeader *header)
+{
+  FILE *f = fopen(filename, "rb");
+  if (!f)
+    {
+      fprintf(stderr, "Failed to open %s, reason: %s\n", filename, strerror(errno));
+      return FALSE;
+    }
+
+  gboolean success = fread(header, sizeof(*header), 1, f) == 1 &&
+                     (memcmp(header->magic, "SLRQ", 4) == 0 || memcmp(header->magic, "SLQF", 4) == 0);
+  fclose(f);
+
+  if (!success)
+    fprintf(stderr, "%s is not a disk-buffer file\n", filename);
+  return success;
+}
+
+static gboolean
+_confirm_recovery(const gchar *filename)
+{
+  printf("%s was not stopped cleanly.\n"
+         "\n"
+         "Recovery is NOT read-only, it CHANGES this file. If a part of the file is damaged, only the messages before\n"
+         "that part are kept, the rest cannot be read anymore. Copy the file first if you may need the original.\n"
+         "\n"
+         "Change %s? [y/N] ", filename, filename);
+  fflush(stdout);
+
+  gchar answer[16];
+  if (!fgets(answer, sizeof(answer), stdin))
+    {
+      printf("\n");
+      return FALSE;
+    }
+
+  g_strstrip(answer);
+  return g_ascii_strcasecmp(answer, "y") == 0 || g_ascii_strcasecmp(answer, "yes") == 0;
+}
+
+static gboolean
+_recover_queue(gchar *filename)
+{
+  LogQueue *lq;
+  DiskQueueOptions options = {0};
+  disk_queue_options_set_default_options(&options);
+
+  /* only change what is necessary */
+  options.truncate_size_ratio = 1;
+  options.prealloc = FALSE;
+
+  /* this checks the records, just like the start of syslog-ng */
+  gboolean success = open_queue(filename, &lq, &options, FALSE);
+  if (success)
+    {
+      QDisk *qdisk = ((LogQueueDisk *) lq)->qdisk;
+      gint64 kept = log_queue_get_length(lq) + qdisk_get_backlog_count(qdisk);
+      gint64 lost = qdisk_get_lost_messages(qdisk);
+
+      gboolean persistent;
+      success = log_queue_disk_stop(lq, &persistent);
+      log_queue_unref(lq);
+
+      if (success)
+        printf("%s has been recovered, messages kept: %" G_GINT64_FORMAT ", lost: %" G_GINT64_FORMAT "\n",
+               filename, kept, lost);
+    }
+
+  disk_queue_options_destroy(&options);
+  return success;
+}
+
+static gboolean
+_recover_file(gchar *filename)
+{
+  QDiskFileHeader header;
+
+  if (!_read_header(filename, &header) || _is_file_in_use(filename))
+    return FALSE;
+
+  /* older versions leave this set when they change the file */
+  if (header.version >= 4 && header.stopped_cleanly)
+    {
+      printf("%s was stopped cleanly, there is nothing to recover\n", filename);
+      return TRUE;
+    }
+
+  if (header.version < 2 || header.use_v1_wrap_condition)
+    {
+      fprintf(stderr, "%s cannot be recovered, it was written by an old version, its layout is not known exactly\n",
+              filename);
+      return FALSE;
+    }
+
+  /* the file is not locked while waiting for the answer, as syslog-ng would start a new one instead of this */
+  if (!recover_confirmed && !_confirm_recovery(filename))
+    {
+      fprintf(stderr, "%s was not changed\n", filename);
+      return FALSE;
+    }
+
+  return _recover_queue(filename);
+}
+
+static gint
+dqtool_recover(int argc, char *argv[])
+{
+  if (optind >= argc)
+    {
+      fprintf(stderr, "missing disk-buffer file\n");
+      return 1;
+    }
+
+  gint result = 0;
+  for (gint i = optind; i < argc; i++)
+    {
+      if (!_recover_file(argv[i]))
+        result = 1;
+    }
+  return result;
 }
 
 static gint
@@ -206,19 +391,23 @@ dqtool_cat(int argc, char *argv[])
   DiskQueueOptions options = {0};
   disk_queue_options_set_default_options(&options);
   gint i;
+  gint result = 0;
 
   if (template_string)
     {
-      template_string = g_strcompress(template_string);
+      gchar *unescaped_template = g_strcompress(template_string);
       template = log_template_new(configuration, NULL);
-      if (!log_template_compile(template, template_string, &error))
+      gboolean success = log_template_compile(template, unescaped_template, &error);
+      g_free(unescaped_template);
+
+      if (!success)
         {
           fprintf(stderr, "Error compiling template: %s, error: %s\n", template->template_str, error->message);
           g_clear_error(&error);
+          log_template_unref(template);
           disk_queue_options_destroy(&options);
           return 1;
         }
-      g_free(template_string);
     }
 
   if (!template)
@@ -234,7 +423,10 @@ dqtool_cat(int argc, char *argv[])
       LogQueue *lq;
 
       if (!open_queue(argv[i], &lq, &options, TRUE))
-        continue;
+        {
+          result = 1;
+          continue;
+        }
 
       log_queue_rewind_backlog_all(lq);
 
@@ -253,30 +445,36 @@ dqtool_cat(int argc, char *argv[])
       log_queue_disk_stop(lq, &persistent);
       log_queue_unref(lq);
     }
+  log_template_unref(template);
   disk_queue_options_destroy(&options);
   g_string_free(msg, TRUE);
-  return 0;
+  return result;
 }
 
 static gint
 dqtool_info(int argc, char *argv[])
 {
   gint i;
+  gint result = 0;
+
   for (i = optind; i < argc; i++)
     {
       LogQueue *lq;
       DiskQueueOptions options = {0};
       disk_queue_options_set_default_options(&options);
 
-      if (!open_queue(argv[i], &lq, &options, TRUE))
-        continue;
+      if (open_queue(argv[i], &lq, &options, TRUE))
+        {
+          gboolean persistent;
+          log_queue_disk_stop(lq, &persistent);
+          log_queue_unref(lq);
+        }
+      else
+        result = 1;
 
-      gboolean persistent;
-      log_queue_disk_stop(lq, &persistent);
-      log_queue_unref(lq);
       disk_queue_options_destroy(&options);
     }
-  return 0;
+  return result;
 }
 
 static gboolean
@@ -488,11 +686,14 @@ exit:
   return result;
 }
 
-static void
-_relocate_qfile(PersistState *state, const gchar *name)
+static gboolean
+_relocate_qfile(PersistState *state, const gchar *name, gboolean *relocated)
 {
+  gboolean success = TRUE;
+
   if (_is_persist_entry_holds_diskq_file(state, name))
     {
+      success = FALSE;
       gchar *qfile = persist_state_lookup_string(state, name, NULL, NULL);
       printf("found qfile, key: %s, path: %s\n", name, qfile);
       gchar *base = g_path_get_basename(qfile);
@@ -503,27 +704,41 @@ _relocate_qfile(PersistState *state, const gchar *name)
           goto exit;
         }
 
+      gint lock_fd = _lock_file(qfile);
+      if (lock_fd < 0)
+        goto exit;
+
       if (_move_file(qfile, relocated_qfile))
         {
           printf("new qfile_path: %s\n", relocated_qfile);
           persist_state_alloc_string(state, name, relocated_qfile, -1);
+          *relocated = TRUE;
+          success = TRUE;
         }
       else
         {
           fprintf(stderr, "Failed to move file to new qfile_path: %s\n", relocated_qfile);
         }
+      close(lock_fd);
 exit:
       g_free(base);
       g_free(qfile);
       g_free(relocated_qfile);
     }
+
+  return success;
 }
 
 static void
 _persist_foreach_relocate_all_qfiles(gchar *name, gint size, gpointer entry, gpointer userdata)
 {
-  PersistState *state = (PersistState *)userdata;
-  _relocate_qfile(state, name);
+  gpointer *args = (gpointer *)userdata;
+  PersistState *state = (PersistState *)args[0];
+  gboolean *success = (gboolean *)args[1];
+  gboolean *relocated = (gboolean *)args[2];
+
+  if (!_relocate_qfile(state, name, relocated))
+    *success = FALSE;
 }
 
 static void
@@ -534,18 +749,32 @@ _persist_foreach_relocate_selected_qfiles(gchar *name, gint size, gpointer entry
   gint argc = GPOINTER_TO_INT(args[1]);
   const gchar **argv = (const gchar **)args[2];
   gint argc_start = GPOINTER_TO_INT(args[3]);
+  gboolean *success = (gboolean *)args[4];
+  gboolean *relocated = (gboolean *)args[5];
   gchar *qfile = persist_state_lookup_string(state, name, NULL, NULL);
 
   for (gint i = argc_start; i < argc; i++)
     {
       if (!strcmp(qfile, argv[i]))
         {
-          _relocate_qfile(state, name);
+          if (!_relocate_qfile(state, name, relocated))
+            *success = FALSE;
           break;
         }
     }
 
   g_free(qfile);
+}
+
+static gboolean
+_save_and_free_persist_state(PersistState *state)
+{
+  gboolean success = persist_state_commit(state);
+  if (!success)
+    fprintf(stderr, "Failed to save persist file %s, reason: %s\n", persist_file_path, strerror(errno));
+
+  persist_state_free(state);
+  return success;
 }
 
 static gint
@@ -569,20 +798,27 @@ dqtool_relocate(int argc, char *argv[])
       return 1;
     }
 
+  gboolean success = TRUE;
+  gboolean relocated = FALSE;
   if (relocate_all)
     {
-      persist_state_foreach_entry(state, _persist_foreach_relocate_all_qfiles, state);
+      gpointer args[] = { state, &success, &relocated };
+      persist_state_foreach_entry(state, _persist_foreach_relocate_all_qfiles, args);
     }
   else
     {
-      gpointer args[] = { state, GINT_TO_POINTER(argc), argv, GINT_TO_POINTER(optind) };
+      gpointer args[] = { state, GINT_TO_POINTER(argc), argv, GINT_TO_POINTER(optind), &success, &relocated };
       persist_state_foreach_entry(state, _persist_foreach_relocate_selected_qfiles, args);
     }
 
-  persist_state_commit(state);
-  persist_state_free(state);
+  /* Saving the persist file replaces it.  A running syslog-ng would go on with the old one, and lose everything it
+   * stores there. */
+  if (!relocated)
+    persist_state_free(state);
+  else if (!_save_and_free_persist_state(state))
+    success = FALSE;
 
-  return 0;
+  return success ? 0 : 1;
 }
 
 static gboolean
@@ -646,10 +882,7 @@ dqtool_assign(int argc, char *argv[])
   persist_state_alloc_string(state, assign_persist_name, diskq_full_path, -1);
   g_free(diskq_full_path);
 
-  persist_state_commit(state);
-  persist_state_free(state);
-
-  return 0;
+  return _save_and_free_persist_state(state) ? 0 : 1;
 
 error:
   g_free(diskq_full_path);
@@ -686,6 +919,11 @@ static struct
   { "relocate", relocate_options, "Relocate(rename) diskq file. Note that this option modifies the persist file.", dqtool_relocate },
   { "assign", assign_options, "Assign diskq file to the given persist file with the given persist name.", dqtool_assign },
   { "truncate", truncate_options, "Truncate unused space in abandoned disk queues", dqtool_truncate },
+  {
+    "recover", recover_options,
+    "Drop the damaged part of a disk queue file that was not stopped cleanly. Note that this modifies the file.",
+    dqtool_recover
+  },
   { NULL, NULL },
 };
 
@@ -782,18 +1020,21 @@ main(int argc, char *argv[])
 
   main_loop_thread_resource_init();
   msg_init(TRUE);
+  hostname_global_init();
   stats_init();
   scratch_buffers_global_init();
   scratch_buffers_allocator_init();
   log_template_global_init();
   log_msg_global_init();
-  modes[mode].main(argc, argv);
+  gint result = modes[mode].main(argc, argv);
+  if (!diskq_global_sync_run())
+    result = 1;
   log_msg_global_deinit();
   scratch_buffers_allocator_deinit();
   scratch_buffers_global_deinit();
   stats_destroy();
+  hostname_global_deinit();
   msg_deinit();
   main_loop_thread_resource_deinit();
-  return 0;
-
+  return result;
 }

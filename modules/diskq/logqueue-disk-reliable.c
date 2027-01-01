@@ -28,8 +28,6 @@
 #include "messages.h"
 #include "scratch-buffers.h"
 
-/*pessimistic default for reliable disk queue 10000 x 16 kbyte*/
-#define PESSIMISTIC_FLOW_CONTROL_WINDOW_BYTES 10000 * 16 *1024
 #define ENTRIES_PER_MSG_IN_MEM_Q 3
 
 #define LOG_PATH_OPTIONS_FOR_BACKLOG GINT_TO_POINTER(0x80000000)
@@ -366,6 +364,36 @@ _is_space_available_in_front_cache(LogQueueDiskReliable *self)
 }
 
 static void
+_report_failed_push(LogQueueDiskReliable *self, gsize record_len, const LogPathOptions *path_options)
+{
+  LogQueue *s = &self->super.super;
+
+  if (qdisk_is_space_avail(self->super.qdisk, record_len))
+    {
+      /* the queue is not full, the cause of the error is already logged */
+      msg_error("Error storing message in reliable disk-buffer, dropping message",
+                evt_tag_str("filename", qdisk_get_filename(self->super.qdisk)),
+                evt_tag_str("persist_name", s->persist_name));
+      return;
+    }
+
+  EVTTAG *suggestion = NULL;
+  if (path_options->flow_control_requested)
+    {
+      suggestion = evt_tag_str("suggestion", "consider increasing flow-control-window-bytes() or decreasing "
+                               "log-iw-size() values on the source side to avoid message loss");
+    }
+
+  msg_error("Destination reliable queue full, dropping message",
+            evt_tag_str("filename", qdisk_get_filename(self->super.qdisk)),
+            evt_tag_long("queue_len", log_queue_get_length(s)),
+            evt_tag_int("flow_control_window_bytes", qdisk_get_flow_control_window_bytes(self->super.qdisk)),
+            evt_tag_long("capacity_bytes", qdisk_get_maximum_size(self->super.qdisk)),
+            evt_tag_str("persist_name", s->persist_name),
+            suggestion);
+}
+
+static void
 _push_tail(LogQueue *s, LogMessage *msg, const LogPathOptions *path_options)
 {
   LogQueueDiskReliable *self = (LogQueueDiskReliable *)s;
@@ -387,21 +415,7 @@ _push_tail(LogQueue *s, LogMessage *msg, const LogPathOptions *path_options)
   gint64 message_position = qdisk_get_next_tail_position(self->super.qdisk);
   if (!qdisk_push_tail(self->super.qdisk, serialized_msg))
     {
-      EVTTAG *suggestion = NULL;
-      if (path_options->flow_control_requested)
-        {
-          suggestion = evt_tag_str("suggestion", "consider increasing flow-control-window-bytes() or decreasing "
-                                   "log-iw-size() values on the source side to avoid message loss");
-        }
-
-      /* we were not able to store the msg, warn */
-      msg_error("Destination reliable queue full, dropping message",
-                evt_tag_str("filename", qdisk_get_filename(self->super.qdisk)),
-                evt_tag_long("queue_len", log_queue_get_length(s)),
-                evt_tag_int("flow_control_window_bytes", qdisk_get_flow_control_window_bytes(self->super.qdisk)),
-                evt_tag_long("capacity_bytes", qdisk_get_maximum_size(self->super.qdisk)),
-                evt_tag_str("persist_name", s->persist_name),
-                suggestion);
+      _report_failed_push(self, serialized_msg->len, path_options);
 
       if (path_options->flow_control_requested)
         log_queue_disk_drop_msg_and_suspend_src(&self->super, msg, path_options);
@@ -544,10 +558,6 @@ log_queue_disk_reliable_new(DiskQueueOptions *options, const gchar *filename, co
   LogQueueDiskReliable *self = g_new0(LogQueueDiskReliable, 1);
   log_queue_disk_init_instance(&self->super, options, "SLRQ", filename, persist_name, stats_level,
                                driver_sck_builder, queue_sck_builder);
-  if (options->flow_control_window_bytes < 0)
-    {
-      options->flow_control_window_bytes = PESSIMISTIC_FLOW_CONTROL_WINDOW_BYTES;
-    }
   self->flow_control_window = g_queue_new();
   self->backlog = g_queue_new();
   self->front_cache = g_queue_new();
