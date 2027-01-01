@@ -36,7 +36,8 @@ void filterx_metrics_labels_deinit(FilterXMetricsLabels *self, GlobalConfig *cfg
 void filterx_metrics_labels_free(FilterXMetricsLabels *self);
 
 gboolean filterx_metrics_labels_format(FilterXMetricsLabels *self, DynMetricsStore *store,
-                                       StatsClusterLabel **labels, gsize *len, FilterXObject **owner);
+                                       StatsClusterLabel **labels, gsize *len, StatsClusterLabelsBlob *blob,
+                                       FilterXObject **owner);
 gboolean filterx_metrics_labels_is_const(FilterXMetricsLabels *self);
 
 gboolean filterx_metrics_labels_walk_children(FilterXMetricsLabels *self, FilterXExpr *parent,

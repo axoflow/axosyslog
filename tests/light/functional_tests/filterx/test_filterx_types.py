@@ -268,8 +268,9 @@ def test_type_metrics_labels(config, syslog_ng):
     assert file_final.get_stats()["processed"] == 1
     msg = json.loads(file_final.read_log())
     assert msg["repr"] == """metrics_labels('{foo="foovalue",bar="barvalue"}')"""
-    assert msg["string"] == msg["repr"]
-    assert msg["json"] == '{"foo":"foovalue","bar":"barvalue"}'
+    # reading the labels sorts and dedups them
+    assert msg["string"] == """metrics_labels('{bar="barvalue",foo="foovalue"}')"""
+    assert msg["json"] == '{"bar":"barvalue","foo":"foovalue"}'
 
 
 def test_type_otel_array(config, syslog_ng):

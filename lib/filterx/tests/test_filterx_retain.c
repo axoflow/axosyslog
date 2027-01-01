@@ -536,7 +536,7 @@ Test(filterx_retain, storing_an_allocator_element_into_a_heap_container_is_a_con
 Test(filterx_retain, storing_an_allocator_value_into_heap_metrics_labels_is_a_contract_violation, .signal = SIGABRT)
 {
   _disable_allocator();
-  FilterXObject *ml = filterx_object_metrics_labels_new(1);
+  FilterXObject *ml = filterx_object_metrics_labels_new();
   filterx_object_cow_prepare(&ml);
 
   _enable_allocator();
@@ -580,7 +580,7 @@ Test(filterx_retain, heap_slice_of_an_allocator_string_does_not_borrow_from_it)
 static FilterXObject *
 _new_metrics_labels(FilterXObject *value)
 {
-  FilterXObject *ml = filterx_object_metrics_labels_new(1);
+  FilterXObject *ml = filterx_object_metrics_labels_new();
   FILTERX_STRING_DECLARE_ON_STACK(key, "label-name", -1);
   cr_assert(filterx_object_set_subscript(ml, key, &value));
   filterx_object_unref(value);
@@ -638,14 +638,14 @@ Test(filterx_retain, metrics_labels_keeps_a_copy_of_a_message_backed_key)
 {
   FilterXObject *value = filterx_string_new("label-value", -1);
 
-  FilterXObject *expected = filterx_object_metrics_labels_new(1);
+  FilterXObject *expected = filterx_object_metrics_labels_new();
   FILTERX_STRING_DECLARE_ON_STACK(expected_key, "nvtable-string-value", -1);
   cr_assert(filterx_object_set_subscript(expected, expected_key, &value));
   FILTERX_STRING_CLEAR_FROM_STACK(expected_key);
 
   LogMessage *msg = _new_message_with_values();
   FilterXObject *key = filterx_extract_object_from_logmsg(msg, log_msg_get_value_handle("str"));
-  FilterXObject *ml = filterx_object_metrics_labels_new(1);
+  FilterXObject *ml = filterx_object_metrics_labels_new();
   cr_assert(filterx_object_set_subscript(ml, key, &value));
   filterx_object_unref(key);
   filterx_object_unref(value);
