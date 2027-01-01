@@ -204,24 +204,16 @@ _inherit_libfilterx_function_attributes(FilterXJIT *self, FilterXIRValue dest)
     _copy_attrs_at_index(tmpl, dest, paramidx);
 }
 
-static const guint8 _fx_jit_var_uninitialized;
-
 static inline LLVMTypeRef
 _variable_storage_type(FilterXJIT *self)
 {
   return LLVMArrayType(self->ffi.ptr_ty, self->current_block_variables_size);
 }
 
-static FilterXIRValue
-_variable_uninitialized_sentinel(FilterXJIT *self)
-{
-  return fx_jit_emit_const_ptr(self, &_fx_jit_var_uninitialized);
-}
-
 FilterXIRValue
 filterx_jit_ir_is_variable_uninitialized(FilterXJIT *self, FilterXIRValue variable)
 {
-  return LLVMBuildICmp(self->ir, LLVMIntEQ, variable, _variable_uninitialized_sentinel(self), "var_is_unloaded");
+  return LLVMBuildIsNull(self->ir, variable, "var_is_unloaded");
 }
 
 static void
@@ -230,14 +222,7 @@ _reset_variables(FilterXJIT *self)
   if (!self->current_block_variables)
     return;
 
-  FilterXIRValue sentinel = _variable_uninitialized_sentinel(self);
-
-  LLVMValueRef *elements = g_newa(LLVMValueRef, self->current_block_variables_size);
-  for (guint32 i = 0; i < self->current_block_variables_size; i++)
-    elements[i] = sentinel;
-
-  LLVMBuildStore(self->ir, LLVMConstArray(self->ffi.ptr_ty, elements, self->current_block_variables_size),
-                 self->current_block_variables);
+  LLVMBuildStore(self->ir, LLVMConstNull(_variable_storage_type(self)), self->current_block_variables);
 }
 
 static inline void

@@ -224,3 +224,34 @@ def test_plus_assign_fails_when_the_result_cannot_be_stored(syslog_ng, config):
     errors = _get_errors_of_failing_block(syslog_ng, config, '$PRIORITY += "x";')
     assert len(errors) == 1
     assert "Macro based variable cannot be changed" in errors[0]
+
+
+def test_assignment_adds_no_error_to_a_failed_right_hand_side(syslog_ng, config):
+    errors = _get_errors_of_failing_block(syslog_ng, config, "b = nonexisting;")
+    assert errors == ['No such variable: "nonexisting"']
+
+
+@pytest.mark.parametrize(
+    "suppressed_read", [
+        "a =?? nonexisting;",
+        "nonexisting.foo =?? null;",
+    ], ids=[
+        "nullv_assign",
+        "setattr_null",
+    ],
+)
+def test_variable_read_pushes_its_error_after_a_suppressed_failed_read(syslog_ng, config, suppressed_read):
+    errors = _get_errors_of_failing_block(syslog_ng, config, suppressed_read + " b = nonexisting;")
+    assert errors == ['No such variable: "nonexisting"']
+
+
+def test_variable_stays_readable_after_a_failed_typed_read(syslog_ng, config):
+    source = config.create_example_msg_generator_source(num=1)
+    rewrite = config.create_rewrite_set("int('not-a-number')", value="X")
+    filterx = config.create_filterx("a =?? $X.foo; $MSG = $X;")
+    destination = config.create_file_destination(file_name="output.log", template='"$MSG\n"')
+
+    config.create_logpath(statements=[source, rewrite, filterx, destination])
+
+    syslog_ng.start(config)
+    assert destination.read_log() == "not-a-number"
