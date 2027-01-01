@@ -51,6 +51,8 @@ typedef struct _FilterXArea
 typedef struct _FilterXAllocator
 {
   GPtrArray *areas;
+  /* areas[active_area], NULL while there is no area */
+  FilterXArea *active;
   gint active_area;
   gint position_index;
   guint16 id;
@@ -112,8 +114,8 @@ filterx_allocator_malloc(FilterXAllocator *allocator, gsize size, gsize zero_siz
 
   g_assert(filterx_allocator_alloc_size_supported(allocator, size));
 
-  if (G_LIKELY(allocator->areas->len > 0))
-    res = filterx_area_alloc((FilterXArea *) g_ptr_array_index(allocator->areas, allocator->active_area), size);
+  if (G_LIKELY(allocator->active))
+    res = filterx_area_alloc(allocator->active, size);
   if (G_UNLIKELY(!res))
     res = filterx_allocator_malloc_from_next_area(allocator, size);
   memset(res, 0, FILTERX_ALLOCATOR_ALIGN_SIZE(zero_size));

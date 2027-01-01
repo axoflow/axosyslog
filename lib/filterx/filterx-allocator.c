@@ -147,6 +147,7 @@ filterx_allocator_malloc_from_next_area(FilterXAllocator *allocator, gsize size)
           area = g_ptr_array_index(allocator->areas, allocator->active_area);
           filterx_area_reset(area, 0);
         }
+      allocator->active = area;
       res = filterx_area_alloc(area, size);
     }
   return res;
@@ -187,8 +188,7 @@ filterx_allocator_shrink_for_debug_purposes(FilterXAllocator *allocator, FilterX
 {
   /* free all the areas past the current one */
   g_ptr_array_set_size(allocator->areas, pos->area + 1);
-  FilterXArea *area = g_ptr_array_index(allocator->areas, pos->area);
-  filterx_area_shrink_for_debug_purposes(area, pos->area_used);
+  filterx_area_shrink_for_debug_purposes(allocator->active, pos->area_used);
 }
 #endif
 
@@ -210,13 +210,13 @@ filterx_allocator_restore_position(FilterXAllocator *allocator, FilterXAllocator
       if (pos->area < 0)
         pos = &pos_zero;
 
+      allocator->active_area = pos->area;
+      allocator->active = g_ptr_array_index(allocator->areas, pos->area);
 #if !SYSLOG_NG_ENABLE_DEBUG
-      FilterXArea *area = g_ptr_array_index(allocator->areas, pos->area);
-      filterx_area_reset(area, pos->area_used);
+      filterx_area_reset(allocator->active, pos->area_used);
 #else
       filterx_allocator_shrink_for_debug_purposes(allocator, pos);
 #endif
-      allocator->active_area = pos->area;
     }
 }
 
@@ -233,10 +233,12 @@ filterx_allocator_empty(FilterXAllocator *allocator)
                 evt_tag_int("area", allocator->active_area),
                 evt_tag_int("used", area->used));
       filterx_area_reset(area, 0);
+      allocator->active = area;
     }
   allocator->active_area = 0;
 #if SYSLOG_NG_ENABLE_DEBUG
   g_ptr_array_set_size(allocator->areas, 0);
+  allocator->active = NULL;
 #endif
 }
 
@@ -263,6 +265,7 @@ filterx_allocator_init_ext(FilterXAllocator *allocator, guint16 id, gsize initia
   g_assert(initial_area_size > sizeof(FilterXArea));
 
   allocator->areas = g_ptr_array_new_full(16, (GDestroyNotify) filterx_area_free);
+  allocator->active = NULL;
   allocator->active_area = 0;
   allocator->position_index = 0;
   allocator->id = id;
@@ -284,4 +287,5 @@ filterx_allocator_clear(FilterXAllocator *allocator)
   if (allocator->areas)
     g_ptr_array_free(allocator->areas, TRUE);
   allocator->areas = NULL;
+  allocator->active = NULL;
 }
