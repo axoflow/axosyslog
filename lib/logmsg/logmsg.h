@@ -533,6 +533,16 @@ log_msg_is_handle_macro(NVHandle handle)
   return !!(flags & LM_VF_MACRO);
 }
 
+/* 0 (M_NONE in template/macros.h) if @handle is not a macro */
+static inline gint
+log_msg_get_macro_id(NVHandle handle)
+{
+  guint16 flags;
+
+  flags = nv_registry_get_handle_flags(logmsg_registry, handle);
+  return (flags & LM_VF_MACRO) ? flags >> 8 : 0;
+}
+
 static inline gboolean
 log_msg_is_handle_sdata(NVHandle handle)
 {
