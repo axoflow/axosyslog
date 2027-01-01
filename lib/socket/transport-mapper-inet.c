@@ -374,6 +374,7 @@ transport_mapper_network_apply_transport(TransportMapper *s, GlobalConfig *cfg)
   const gchar *transport = self->super.transport;
   self->server_port = NETWORK_PORT;
   self->delegate_tls_start_to_logproto = FALSE;
+  g_clear_pointer(&self->super.transport_name, g_free);
   if (strcasecmp(transport, "udp") == 0)
     {
       self->super.logproto = "dgram";
@@ -487,6 +488,7 @@ transport_mapper_syslog_apply_transport(TransportMapper *s, GlobalConfig *cfg)
     return FALSE;
 
   self->delegate_tls_start_to_logproto = FALSE;
+  g_clear_pointer(&self->super.transport_name, g_free);
   if (strcasecmp(transport, "udp") == 0)
     {
       if (cfg_is_config_version_older(cfg, VERSION_VALUE_3_3))

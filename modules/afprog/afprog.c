@@ -601,6 +601,7 @@ afprogram_dd_init(LogPipe *s)
   if (!log_pipe_init((LogPipe *) self->writer))
     {
       log_pipe_unref((LogPipe *) self->writer);
+      self->writer = NULL;
       return FALSE;
     }
   log_pipe_append(&self->super.super.super, (LogPipe *) self->writer);

@@ -710,6 +710,7 @@ afsocket_dd_setup_writer(AFSocketDestDriver *self)
   if (!log_pipe_init((LogPipe *) self->writer))
     {
       log_pipe_unref((LogPipe *) self->writer);
+      self->writer = NULL;
       return FALSE;
     }
   log_pipe_append(&self->super.super.super, (LogPipe *) self->writer);
