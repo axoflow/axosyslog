@@ -129,6 +129,30 @@ Test(macro, test__asterisk_returns_the_matches_as_a_list)
   log_msg_unref(msg);
 }
 
+static gboolean
+_assert_integer_value_matches_the_type(NVHandle handle, const gchar *name, gpointer user_data)
+{
+  LogMessage *msg = (LogMessage *) user_data;
+  gint id = log_msg_get_macro_id(handle);
+  GString *resolved = g_string_new("");
+  LogMessageValueType type;
+  gint64 value;
+
+  cr_assert(log_macro_expand_simple(id, msg, resolved, &type));
+  cr_assert_eq(log_macro_get_integer(id, msg, &value), type == LM_VT_INTEGER, "macro: %s", name);
+
+  g_string_free(resolved, TRUE);
+  return TRUE;
+}
+
+Test(macro, test_exactly_the_integer_macros_have_an_integer_value)
+{
+  LogMessage *msg = log_msg_new_empty();
+
+  log_msg_macros_foreach(_assert_integer_value_matches_the_type, msg);
+  log_msg_unref(msg);
+}
+
 Test(macro, test_ipv4_saddr_related_macros)
 {
   LogMessage *msg = log_msg_new_empty();
@@ -138,6 +162,7 @@ Test(macro, test_ipv4_saddr_related_macros)
   log_msg_set_daddr_ref(msg, g_sockaddr_inet_new("127.0.127.1", 2020));
   assert_macro_value(M_SOURCE_IP, msg, "127.0.0.1", LM_VT_STRING);
   assert_macro_value(M_SOURCE_PORT, msg, "2000", LM_VT_INTEGER);
+  assert_macro_value(M_PEER_PORT, msg, "2000", LM_VT_INTEGER);
   assert_macro_value(M_DEST_IP, msg, "127.0.127.1", LM_VT_STRING);
   assert_macro_value(M_DEST_PORT, msg, "2020", LM_VT_INTEGER);
   assert_macro_value(M_IP_PROTOCOL, msg, "4", LM_VT_INTEGER);
