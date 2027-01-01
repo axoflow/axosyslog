@@ -44,8 +44,10 @@ typedef struct _FilterXVariableExpr
 } FilterXVariableExpr;
 
 static FilterXObject *
-_eval_macro(FilterXVariableExpr *self, FilterXEvalContext *context)
+_eval_macro(FilterXExpr *s)
 {
+  FilterXVariableExpr *self = (FilterXVariableExpr *) s;
+  FilterXEvalContext *context = filterx_eval_get_context();
   gint64 number;
   if (log_macro_get_integer(self->macro_id, context->msg, &number))
     return filterx_integer_new(number);
@@ -88,21 +90,11 @@ _borrow_variable_value(FilterXVariableExpr *self, FilterXEvalContext *context)
 }
 
 static FilterXObject *
-_eval_variable_in_scope(FilterXVariableExpr *self, FilterXEvalContext *context)
-{
-  return filterx_object_ref(_borrow_variable_value(self, context));
-}
-
-static FilterXObject *
 _eval_variable(FilterXExpr *s)
 {
   FilterXVariableExpr *self = (FilterXVariableExpr *) s;
-  FilterXEvalContext *context = filterx_eval_get_context();
 
-  if (self->handle_is_macro)
-    return _eval_macro(self, context);
-
-  return _eval_variable_in_scope(self, context);
+  return filterx_object_ref(_borrow_variable_value(self, filterx_eval_get_context()));
 }
 
 static void
@@ -272,7 +264,9 @@ __attribute__((used))
 FilterXObject *
 fx_jit_eval_variable(FilterXExpr *s)
 {
-  return _eval_variable(s);
+  FilterXVariableExpr *self = (FilterXVariableExpr *) s;
+
+  return self->handle_is_macro ? _eval_macro(s) : _eval_variable(s);
 }
 
 __attribute__((used))
@@ -382,7 +376,6 @@ filterx_variable_expr_new(const gchar *name, FilterXVariableType variable_type)
   self->super.walk_children = _variable_walk;
   self->super.init = _init;
   self->super.free_fn = _free;
-  self->super.eval = _eval_variable;
   self->super.get_path = _variable_get_path;
 #if SYSLOG_NG_ENABLE_JIT
   self->super.infer_types = filterx_expr_infer_types_from_path;
@@ -405,6 +398,7 @@ filterx_variable_expr_new(const gchar *name, FilterXVariableType variable_type)
     }
   else
     self->variable_name = filterx_string_new_frozen(name);
+  self->super.eval = self->handle_is_macro ? _eval_macro : _eval_variable;
 
   /* NOTE: name borrows the string value from the string object */
   self->super.name = filterx_string_get_value_ref_and_assert_nul(self->variable_name, NULL);
