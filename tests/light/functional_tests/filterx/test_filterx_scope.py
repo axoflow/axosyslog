@@ -445,6 +445,34 @@ def test_vars_does_not_list_variables_unset_in_a_branch(config, syslog_ng):
     assert file_final.read_log() == '{"kept":"kept"}'
 
 
+def test_dedup_metrics_labels_in_an_abandoned_branch_is_ignored(config, syslog_ng):
+    (file_true, file_false, file_final) = create_config(
+        config, init_exprs=[
+            """
+                declare labels = metrics_labels();
+                labels["foo"] = "first";
+                labels["foo"] = "second";
+                declare len_before = len(labels);
+            """,
+        ], true_exprs=[
+            # nothing else is written here, the change must not reach the other branch
+            """
+                dedup_metrics_labels(labels);
+                false;
+            """,
+        ], false_exprs=[
+            """
+                $MSG = string(len(labels) == len_before);
+            """,
+        ],
+    )
+    syslog_ng.start(config)
+
+    assert "processed" not in file_true.get_stats()
+    assert file_false.get_stats()["processed"] == 1
+    assert file_false.read_log() == "true"
+
+
 def test_changes_in_abandoned_branches_are_ignored(config, syslog_ng):
     (file_true, file_false, file_final) = create_config(
         config, init_exprs=[
@@ -535,6 +563,31 @@ def test_sync_through_linear_filterx_block_chain_moved_variable_left_in_parent_s
     assert file_true.get_stats()["processed"] == 1
     assert "processed" not in file_false.get_stats()
     assert file_true.read_log() == "kecske"
+
+
+def test_sync_through_linear_filterx_block_chain_variable_unmarshalled_by_a_read_only_block(config, syslog_ng):
+    (file_true, file_false, _) = create_config(
+        config, [
+            # assigned, but $foo is still in the form the message has it
+            """
+            $foo = ${values.json};
+            """,
+            # only reads $foo, but has to unmarshal it to do so, which is stored in the variable
+            """
+            $foo.emb_key1 == "emb_key1 value";
+            """,
+            # the first block must not have a $foo of its own at this point: it would be synced after this one
+            """
+            $foo.emb_key1 = "changed";
+            """,
+        ],
+        template="'$foo\n'",
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert file_true.read_log() == """{"emb_key1":"changed","emb_key2":"emb_key2 value"}"""
 
 
 def test_sync_stops_at_fork_point_when_branch_is_abandoned(config, syslog_ng):

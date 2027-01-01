@@ -429,7 +429,7 @@ filterx_eval_begin_context(FilterXEvalContext *context,
                            FilterXScope *scope,
                            LogMessage *msg)
 {
-  filterx_scope_set_message(scope, msg);
+  filterx_scope_update_message(scope, msg);
 
   _zero_context(context);
   context->msg = msg;
@@ -447,6 +447,7 @@ filterx_eval_begin_context(FilterXEvalContext *context,
            * they reach a fork point.
            */
           filterx_allocator_save_position(context->allocator, &context->allocator_position);
+          context->allocator_position_saved = TRUE;
         }
       context->failure_info = previous_context->failure_info;
       context->failure_info_collect_falsy = previous_context->failure_info_collect_falsy;
@@ -481,13 +482,28 @@ filterx_eval_end_context(FilterXEvalContext *context)
           g_array_free(context->failure_info, TRUE);
         }
     }
-  else if (filterx_scope_is_fork_point(context->previous_context->scope))
+  else if (context->allocator_position_saved)
     {
       /* we can only drop our weakrefs/allocator if we are not reusing variables
        * from previous scopes (this is only allowed until a fork point is reached).
+       *
+       * NOTE: the fork may end while we are running (see
+       * filterx_scope_unmark_fork_point()), our descendants may move
+       * variables out of the previous scopes from then on.  The position saved in
+       * filterx_eval_begin_context() is discarded then instead of being
+       * restored: our allocations are released by the outermost context,
+       * like those of a scope that did not start at a fork point.  It has
+       * to be dropped all the same, as the positions are restored in order.
        */
-      g_ptr_array_set_size(context->weak_refs, context->weak_refs_offset);
-      filterx_allocator_restore_position(context->allocator, &context->allocator_position);
+      if (filterx_scope_is_fork_point(context->previous_context->scope))
+        {
+          g_ptr_array_set_size(context->weak_refs, context->weak_refs_offset);
+          filterx_allocator_restore_position(context->allocator, &context->allocator_position);
+        }
+      else
+        {
+          filterx_allocator_discard_position(context->allocator, &context->allocator_position);
+        }
     }
 
   context->failure_info = NULL;
@@ -505,7 +521,7 @@ filterx_eval_make_message_writable(FilterXEvalContext *context)
   if (log_msg_is_write_protected(context->msg))
     {
       g_assert(context->path_options);
-      filterx_scope_set_message(context->scope, log_msg_make_writable(&context->msg, context->path_options));
+      filterx_scope_update_message(context->scope, log_msg_make_writable(&context->msg, context->path_options));
     }
   return context->msg;
 }
@@ -628,7 +644,7 @@ filterx_eval_context_dup(FilterXEvalContext *context, FilterXEnvironment *config
   g_assert(config_env);
 
   /* A snapshot is a fork that runs later, so sync first, like
-   * filterx_eval_prepare_for_fork(). */
+   * filterx_eval_begin_fork(). */
   g_assert(context->path_options || !log_msg_is_write_protected(context->msg));
 
   /* The dirty flag gates filterx_scope_sync(), but an assignment does not set

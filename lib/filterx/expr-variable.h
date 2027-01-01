@@ -30,7 +30,7 @@
 
 FilterXExpr *filterx_msg_variable_expr_new(const gchar *name);
 FilterXExpr *filterx_floating_variable_expr_new(const gchar *name);
-void filterx_variable_expr_declare(FilterXExpr *s);
+void filterx_variable_expr_declare(FilterXExpr *s, GlobalConfig *cfg);
 
 FilterXVariableHandle filterx_variable_expr_get_handle(FilterXExpr *s);
 gboolean filterx_variable_expr_is_macro(FilterXExpr *s);

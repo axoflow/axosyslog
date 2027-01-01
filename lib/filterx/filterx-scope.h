@@ -43,13 +43,22 @@ typedef struct _FilterXScope FilterXScope;
 struct _FilterXScope
 {
   /* owns_parent_and_layout: a filterx_scope_dup() result, which owns its
-   * parent scope and its layout, freed along with it */
-  guint16 fork_point:1, dirty:1, syncable:1, owns_parent_and_layout:1;
+   * parent scope and its layout, freed along with it
+   *
+   * owns_msg: we hold a reference to @msg; a new scope borrows the message
+   * of its parent, which outlives it and does not change while it exists */
+  guint16 dirty:1, syncable:1, owns_parent_and_layout:1, owns_msg:1;
+  /* the number of forks in progress on this scope, see filterx_eval_begin_fork() */
+  guint16 forks;
   FilterXGenCounter generation;
   LogMessage *msg;
   FilterXScope *parent_scope;
+  /* the nearest ancestor worth visiting when looking up a variable */
+  FilterXScope *lookup_parent;
 
   FilterXScopeVariableLayout *layout;
+  /* the number of variables we own: not the borrowed ones, and not those
+   * that were moved to a descendant */
   guint32 variables_used;
   guint32 variables_size;
   FilterXVariable variables[0];
@@ -65,10 +74,12 @@ typedef FilterXObject *(*FilterXScopeValueSnapshotFunc)(FilterXObject *value);
 
 void filterx_scope_sync(FilterXScope *self, LogMessage **pmsg, const LogPathOptions *path_options);
 
-FilterXVariable *filterx_scope_lookup_variable(FilterXScope *self, FilterXVariableHandle handle, gint scope_var_idx);
+FilterXVariable *filterx_scope_pull_variable_from_parents(FilterXScope *self, FilterXVariableHandle handle,
+                                                          FilterXVariable *output, gboolean for_overwrite);
 FilterXVariable *filterx_scope_register_variable(FilterXScope *self,
                                                  FilterXVariableType variable_type,
                                                  FilterXVariableHandle handle, gint scope_var_idx);
+void filterx_scope_take_borrowed_variable(FilterXScope *self, FilterXVariable *variable);
 
 /* variables and their objects must not be modified */
 gboolean filterx_scope_foreach_variable_readonly(FilterXScope *self, FilterXScopeForeachFunc func, gpointer user_data);
@@ -117,6 +128,9 @@ filterx_scope_get_variable(FilterXScope *self, FilterXVariable *v)
 static inline void
 filterx_scope_set_variable(FilterXScope *self, FilterXVariable *v, FilterXObject **value, gboolean assignment)
 {
+  if (G_UNLIKELY(v->borrowed))
+    filterx_scope_take_borrowed_variable(self, v);
+
   if (filterx_variable_is_floating(v))
     {
       G_STATIC_ASSERT(sizeof(v->generation) == sizeof(self->generation));
@@ -132,32 +146,137 @@ filterx_scope_set_variable(FilterXScope *self, FilterXVariable *v, FilterXObject
 static inline void
 filterx_scope_unset_variable(FilterXScope *self, FilterXVariable *v)
 {
+  if (G_UNLIKELY(v->borrowed))
+    filterx_scope_take_borrowed_variable(self, v);
+
   if (filterx_variable_is_floating(v))
     filterx_variable_unset_value(v, self->generation);
   else
     filterx_variable_unset_value(v, self->msg->generation);
 }
 
+/* @self takes a reference to @msg, even if this is the message it has
+ * borrowed from its parent so far */
 static inline void
 filterx_scope_set_message(FilterXScope *self, LogMessage *msg)
 {
-  if (msg == self->msg)
+  if (msg == self->msg && self->owns_msg)
     return;
-  if (self->msg)
+  if (self->msg && self->owns_msg)
     log_msg_unref(self->msg);
   self->msg = log_msg_ref(msg);
+  self->owns_msg = TRUE;
 }
 
+/* @self works on @msg from now on.  This is usually the message it has
+ * already, borrowed from its parent, which stays as it is: a reference is
+ * only taken for a different message. */
+static inline void
+filterx_scope_update_message(FilterXScope *self, LogMessage *msg)
+{
+  if (msg != self->msg)
+    filterx_scope_set_message(self, msg);
+}
+
+/*
+ * A scope is a fork point while at least one fork is in progress on it:
+ * the branches of the fork must leave its variables alone, so they copy
+ * instead of moving them (see filterx_scope_pull_variable_from_parents()).
+ * Forks nest, each mark is undone by an unmark once its fork ended.
+ */
 static inline void
 filterx_scope_mark_fork_point(FilterXScope *self)
 {
-  self->fork_point = TRUE;
+  self->forks++;
+}
+
+static inline void
+filterx_scope_unmark_fork_point(FilterXScope *self)
+{
+  g_assert(self->forks > 0);
+  self->forks--;
 }
 
 static inline gboolean
 filterx_scope_is_fork_point(FilterXScope *self)
 {
-  return self->fork_point;
+  return self->forks > 0;
+}
+
+/* a variable of a past generation (an earlier message) is stale, unless it is declared */
+static inline gboolean
+filterx_scope_validate_variable(FilterXScope *self, FilterXVariable *variable)
+{
+  if (filterx_variable_is_declared(variable))
+    return TRUE;
+
+  if (filterx_variable_is_floating(variable) &&
+      !filterx_variable_is_same_generation(variable, self->generation))
+    return FALSE;
+
+  if (filterx_variable_is_message_tied(variable) &&
+      !filterx_variable_is_same_generation(variable, self->msg->generation))
+    return FALSE;
+  return TRUE;
+}
+
+static inline FilterXVariable *
+_filterx_scope_lookup_variable(FilterXScope *self, FilterXVariableHandle handle, gint scope_var_idx,
+                               gboolean for_overwrite)
+{
+#if SYSLOG_NG_ENABLE_DEBUG
+  /* the index comes from the layout the scope was allocated with */
+  g_assert(scope_var_idx >= 0 && scope_var_idx < self->variables_size);
+#endif
+
+  FilterXVariable *v = &self->variables[scope_var_idx];
+
+  if (G_UNLIKELY(!v->variable_type))
+    return filterx_scope_pull_variable_from_parents(self, handle, v, for_overwrite);
+
+  if (filterx_scope_validate_variable(self, v))
+    return v;
+
+  return NULL;
+}
+
+/*
+ * The variable of @handle in the slot @scope_var_idx of @self.  An empty
+ * slot is filled from the nearest parent scope that has the variable, see
+ * filterx_scope_pull_variable_from_parents().  NULL if the variable is not
+ * set, or its value is stale.
+ */
+static inline FilterXVariable *
+filterx_scope_lookup_variable(FilterXScope *self, FilterXVariableHandle handle, gint scope_var_idx)
+{
+  return _filterx_scope_lookup_variable(self, handle, scope_var_idx, FALSE);
+}
+
+/*
+ * Like filterx_scope_lookup_variable(), for a caller that overwrites the
+ * value right away: a variable pulled across a fork point keeps its type, but
+ * its value is not copied.
+ */
+static inline FilterXVariable *
+filterx_scope_lookup_variable_for_overwrite(FilterXScope *self, FilterXVariableHandle handle, gint scope_var_idx)
+{
+  return _filterx_scope_lookup_variable(self, handle, scope_var_idx, TRUE);
+}
+
+/* like filterx_scope_lookup_variable(), without pulling the variable from a parent scope */
+static inline FilterXVariable *
+filterx_scope_lookup_own_variable(FilterXScope *self, gint scope_var_idx)
+{
+#if SYSLOG_NG_ENABLE_DEBUG
+  g_assert(scope_var_idx >= 0 && scope_var_idx < self->variables_size);
+#endif
+
+  FilterXVariable *v = &self->variables[scope_var_idx];
+
+  if (!v->variable_type || !filterx_scope_validate_variable(self, v))
+    return NULL;
+
+  return v;
 }
 
 #endif
