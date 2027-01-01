@@ -74,8 +74,7 @@ struct _LogReader
     gsize port_len;
   } peer_addr_formatted;
   GSockAddr *local_addr;
-  StatsAggregator *max_message_size;
-  StatsAggregator *average_messages_size;
+  StatsAggregator *event_size;
   StatsAggregator *CPS;
 
   /* NOTE: these used to be LogReaderWatch members, which were merged into
