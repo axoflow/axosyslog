@@ -167,41 +167,18 @@ filterx_scope_take_borrowed_variable(FilterXScope *self, FilterXVariable *variab
   g_assert_not_reached();
 }
 
-static FilterXObject *
-_pull_variable_from_message(FilterXScope *self, NVHandle handle)
+void
+filterx_scope_pull_variable_from_message(FilterXScope *self, FilterXVariable *v)
 {
-  return filterx_extract_object_from_logmsg(self->msg, handle);
-}
-
-FilterXVariable *
-filterx_scope_register_variable(FilterXScope *self, FilterXVariableType variable_type, FilterXVariableHandle handle,
-                                gint scope_var_idx)
-{
-  g_assert(scope_var_idx >= 0 && scope_var_idx < self->variables_size);
-
-  FilterXVariable *v = &self->variables[scope_var_idx];
-
-  /* a stale variable of ours that is registered again is counted already */
-  if (!v->variable_type || v->borrowed)
-    self->variables_used++;
-  filterx_variable_init_instance(v, variable_type, handle);
+  FilterXObject *value = filterx_extract_object_from_logmsg(self->msg, filterx_variable_get_nv_handle(v));
 
   /* the scope needs to be synced with the message if it holds a
    * message-tied variable (e.g.  $MSG) */
-  if (variable_type == FX_VAR_MESSAGE_TIED)
-    {
-      FilterXObject *value = _pull_variable_from_message(self, filterx_variable_handle_to_nv_handle(handle));
-      self->syncable = TRUE;
+  self->syncable = TRUE;
 
-      /* NOTE: value may be NULL on an error, in that case the variable becomes an unset one */
-      filterx_variable_set_value(v, &value, FALSE, self->msg->generation);
-      filterx_object_unref(value);
-    }
-  else
-    {
-      filterx_variable_set_value(v, NULL, FALSE, self->generation);
-    }
-  return v;
+  /* NOTE: value may be NULL on an error, in that case the variable becomes an unset one */
+  filterx_variable_set_value(v, &value, FALSE, self->msg->generation);
+  filterx_object_unref(value);
 }
 
 gboolean

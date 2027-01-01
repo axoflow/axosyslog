@@ -74,9 +74,7 @@ void filterx_scope_sync(FilterXScope *self, LogMessage **pmsg, const LogPathOpti
 
 FilterXVariable *filterx_scope_pull_variable_from_parents(FilterXScope *self, FilterXVariableHandle handle,
                                                           FilterXVariable *output, gboolean for_overwrite);
-FilterXVariable *filterx_scope_register_variable(FilterXScope *self,
-                                                 FilterXVariableType variable_type,
-                                                 FilterXVariableHandle handle, gint scope_var_idx);
+void filterx_scope_pull_variable_from_message(FilterXScope *self, FilterXVariable *v);
 void filterx_scope_take_borrowed_variable(FilterXScope *self, FilterXVariable *variable);
 
 /* variables and their objects must not be modified */
@@ -115,6 +113,28 @@ static inline gboolean
 filterx_scope_is_dirty(FilterXScope *self)
 {
   return self->dirty;
+}
+
+static inline FilterXVariable *
+filterx_scope_register_variable(FilterXScope *self, FilterXVariableType variable_type, FilterXVariableHandle handle,
+                                gint scope_var_idx)
+{
+#if SYSLOG_NG_ENABLE_DEBUG
+  g_assert(scope_var_idx >= 0 && scope_var_idx < self->variables_size);
+#endif
+
+  FilterXVariable *v = &self->variables[scope_var_idx];
+
+  /* a stale variable of ours that is registered again is counted already */
+  if (!v->variable_type || v->borrowed)
+    self->variables_used++;
+  filterx_variable_init_instance(v, variable_type, handle);
+
+  if (variable_type == FX_VAR_MESSAGE_TIED)
+    filterx_scope_pull_variable_from_message(self, v);
+  else
+    filterx_variable_set_value(v, NULL, FALSE, self->generation);
+  return v;
 }
 
 static inline FilterXObject *
