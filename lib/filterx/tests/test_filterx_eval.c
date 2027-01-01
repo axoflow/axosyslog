@@ -92,6 +92,46 @@ _assert_error_in_logs(gint index)
   assert_grabbed_log_contains(error_log->str);
 }
 
+static void
+_assert_eval_fails_with_error(FilterXExpr *expr, const gchar *expected_error)
+{
+  LogMessage *msg = log_msg_new_empty();
+  FilterXEvalContext eval_context, *prev_eval_context = NULL;
+
+  FILTERX_EVAL_BEGIN_CONTEXT(eval_context, prev_eval_context, msg, NULL)
+  {
+    cr_assert(filterx_expr_init(expr, configuration));
+    cr_assert(eq(int, filterx_eval_exec(&eval_context, expr, NULL), FXE_FAILURE));
+    assert_grabbed_log_contains(expected_error);
+    filterx_expr_deinit(expr, configuration);
+  }
+  FILTERX_EVAL_END_CONTEXT(eval_context);
+
+  filterx_expr_unref(expr);
+  log_msg_unref(msg);
+}
+
+Test(filterx_eval, test_filterx_eval_locates_a_falsy_statement)
+{
+  FilterXExpr *falsy = filterx_literal_new(filterx_boolean_new(FALSE));
+  filterx_test_expr_set_location_with_text(falsy, "syslog-ng.conf", 2, 0, 2, 5, "false");
+
+  _assert_eval_fails_with_error(filterx_compound_expr_new_va(FALSE, falsy, NULL),
+                                "FILTERX ERROR; err_idx='[1/1]', expr='syslog-ng.conf:2:0|\tfalse', "
+                                "error='bailing out due to a falsy expr: false'");
+}
+
+Test(filterx_eval, test_filterx_eval_reports_a_statement_that_fails_without_an_error)
+{
+  FilterXExpr *failing = filterx_object_expr_new(NULL);
+  filterx_test_expr_set_location_with_text(failing, "syslog-ng.conf", 2, 0, 2, 7, "failing");
+
+  _assert_eval_fails_with_error(filterx_compound_expr_new_va(FALSE, failing, NULL),
+                                "FILTERX ERROR; err_idx='[1/1]', expr='syslog-ng.conf:2:0|\tfailing', "
+                                "error='Expr returned failure without setting an error state: "
+                                "expr type=object-expr name=(unset)'");
+}
+
 Test(filterx_eval, test_filterx_eval_full_error_stack)
 {
   LogMessage *msg = log_msg_new_empty();
