@@ -611,6 +611,13 @@ _filterx_ref_add_inplace_method(FilterXObject *s, FilterXObject *container, Filt
   return new_object;
 }
 
+static inline void
+_filterx_ref_init_instance(FilterXRef *self)
+{
+  filterx_object_init_instance(&self->super, &FILTERX_TYPE_NAME(ref));
+  self->super.is_ref = TRUE;
+}
+
 FilterXObject *
 filterx_ref_dup(FilterXObject *s)
 {
@@ -618,7 +625,7 @@ filterx_ref_dup(FilterXObject *s)
 
   FilterXRef *dup = filterx_new_object(FilterXRef);
 
-  filterx_object_init_instance(&dup->super, &FILTERX_TYPE_NAME(ref));
+  _filterx_ref_init_instance(dup);
 
   dup->value = filterx_object_clone_container(value, &dup->super, NULL, TRUE);
   _fx_ref_cnt_inc(dup->value);
@@ -638,7 +645,7 @@ _filterx_ref_new(FilterXObject *value)
 
   FilterXRef *self = filterx_new_object(FilterXRef);
 
-  filterx_object_init_instance(&self->super, &FILTERX_TYPE_NAME(ref));
+  _filterx_ref_init_instance(self);
 
   self->value = value;
   _fx_ref_cnt_inc(self->value);
