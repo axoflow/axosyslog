@@ -318,7 +318,9 @@ filterx_eval_malloc_object(gsize object_size, gsize alloc_size)
       result = (FilterXObject *) filterx_allocator_malloc(context->allocator, alloc_size, object_size);
       result->allocator_id = context->allocator->id;
     }
+#if SYSLOG_NG_ENABLE_DEBUG
   result->early_allocation = filterx_eval_context_allocations_are_shared(context);
+#endif
 
   return result;
 }
