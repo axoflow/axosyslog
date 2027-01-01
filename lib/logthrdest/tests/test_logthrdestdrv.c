@@ -1165,3 +1165,134 @@ failover_teardown(void)
 }
 
 TestSuite(logthrdestdrv_failover, .init = failover_setup, .fini = failover_teardown);
+
+/* flush-on-key-change: a single worker that records the size of its batches */
+
+#define KEY_CHANGE_MAX_FLUSHES 8
+
+static TestThreadedDestDriver *kdd;
+static gint key_change_messages_queued;
+static gint key_change_flush_sizes[KEY_CHANGE_MAX_FLUSHES];
+static gint key_change_flushes;
+
+static LogThreadedResult
+_key_change_insert(LogThreadedDestDriver *s, LogMessage *msg)
+{
+  /* hold the first message until the rest is queued too, so that all of
+   * them are processed in one go and a batch only ends where we expect */
+  _spin_until_count(&key_change_messages_queued, 1);
+  return LTR_QUEUED;
+}
+
+static LogThreadedResult
+_key_change_flush(LogThreadedDestDriver *s)
+{
+  gint batch_size = s->worker.instance.batch_size;
+
+  /* flush is invoked without a batch too */
+  if (batch_size == 0)
+    return LTR_SUCCESS;
+
+  gint flushes = g_atomic_int_get(&key_change_flushes);
+  if (flushes < KEY_CHANGE_MAX_FLUSHES)
+    key_change_flush_sizes[flushes] = batch_size;
+  g_atomic_int_set(&key_change_flushes, flushes + 1);
+  return LTR_SUCCESS;
+}
+
+static void
+_setup_key_change_dd(gboolean flush_on_key_change)
+{
+  GlobalConfig *cfg = main_loop_get_current_config(main_loop);
+
+  kdd = test_threaded_dd_new(cfg);
+  kdd->super.worker.insert = _key_change_insert;
+  kdd->super.worker.flush = _key_change_flush;
+  kdd->super.batch_lines = 100;
+
+  LogTemplate *template = log_template_new(cfg, NULL);
+  cr_assert(log_template_compile(template, "$PID", NULL));
+  log_threaded_dest_driver_set_worker_partition_key_ref(&kdd->super.super.super, template);
+  log_threaded_dest_driver_set_flush_on_worker_key_change(&kdd->super.super.super, flush_on_key_change);
+
+  cr_assert(log_pipe_pre_config_init(&kdd->super.super.super.super));
+  cr_assert(log_pipe_init(&kdd->super.super.super.super));
+  cr_assert(log_pipe_post_config_init(&kdd->super.super.super.super));
+}
+
+static void
+_queue_keyed_messages_and_wait_for_processing(const gchar **keys, gint num_keys)
+{
+  LogPathOptions path_options = LOG_PATH_OPTIONS_INIT_NOACK;
+
+  for (gint i = 0; i < num_keys; i++)
+    {
+      LogMessage *msg = create_sample_message();
+
+      log_msg_set_value(msg, LM_V_PID, keys[i], -1);
+      log_pipe_queue(&kdd->super.super.super.super, msg, &path_options);
+    }
+  g_atomic_int_set(&key_change_messages_queued, 1);
+  _spin_for_counter_value(kdd->super.metrics.written_messages, num_keys);
+}
+
+static void
+_assert_flush_sizes(const gint *expected, gint num_expected)
+{
+  cr_assert(eq(int, g_atomic_int_get(&key_change_flushes), num_expected));
+  for (gint i = 0; i < num_expected; i++)
+    cr_assert(eq(int, key_change_flush_sizes[i], expected[i]), "unexpected size of batch #%d", i);
+}
+
+Test(logthrdestdrv_key_change, batch_is_flushed_when_the_partition_key_changes)
+{
+  _setup_key_change_dd(TRUE);
+
+  const gchar *keys[] = { "a", "a", "a", "b", "b", "c" };
+  _queue_keyed_messages_and_wait_for_processing(keys, G_N_ELEMENTS(keys));
+
+  const gint expected[] = { 3, 2, 1 };
+  _assert_flush_sizes(expected, G_N_ELEMENTS(expected));
+}
+
+Test(logthrdestdrv_key_change, batch_is_kept_together_without_flush_on_key_change)
+{
+  _setup_key_change_dd(FALSE);
+
+  const gchar *keys[] = { "a", "a", "a", "b", "b", "c" };
+  _queue_keyed_messages_and_wait_for_processing(keys, G_N_ELEMENTS(keys));
+
+  const gint expected[] = { 6 };
+  _assert_flush_sizes(expected, G_N_ELEMENTS(expected));
+}
+
+static void
+key_change_setup(void)
+{
+  app_startup();
+
+  main_loop = main_loop_get_instance();
+  main_loop_init(main_loop, &main_loop_options);
+  cfg_set_current_version(main_loop_get_current_config(main_loop));
+
+  main_loop_worker_allocate_thread_space(2);
+  main_loop_worker_finalize_thread_space();
+
+  g_atomic_int_set(&key_change_messages_queued, 0);
+  g_atomic_int_set(&key_change_flushes, 0);
+  memset(key_change_flush_sizes, 0, sizeof(key_change_flush_sizes));
+}
+
+static void
+key_change_teardown(void)
+{
+  /* a held insert must not stall the worker's shutdown */
+  g_atomic_int_set(&key_change_messages_queued, 1);
+  main_loop_sync_worker_startup_and_teardown();
+  log_pipe_deinit(&kdd->super.super.super.super);
+  log_pipe_unref(&kdd->super.super.super.super);
+  main_loop_deinit(main_loop);
+  app_shutdown();
+}
+
+TestSuite(logthrdestdrv_key_change, .init = key_change_setup, .fini = key_change_teardown);

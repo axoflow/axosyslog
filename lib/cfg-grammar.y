@@ -824,6 +824,7 @@ log_scheduler
           {
             LogPipe *scheduler_pipe = log_scheduler_pipe_new(configuration);
             last_scheduler_options = log_scheduler_pipe_get_scheduler_options(scheduler_pipe);
+            last_balancer_options = &last_scheduler_options->balancer;
             $<ptr>$ = scheduler_pipe;
           }
           log_scheduler_options ')'             { $$ = log_expr_node_new_pipe($<ptr>3, &@$); }
@@ -839,10 +840,6 @@ log_scheduler_option
           {
             last_scheduler_options->num_partitions = $3;
           }
-        | KW_WORKER_PARTITION_KEY '(' template_content ')'
-          {
-            log_scheduler_options_set_partition_key_ref(last_scheduler_options, $3);
-          }
         | KW_BATCH_SIZE '(' nonnegative_integer ')'
           {
             last_scheduler_options->batch_size = $3;
@@ -851,6 +848,7 @@ log_scheduler_option
           {
             last_scheduler_options->log_fetch_limit = $3;
           }
+        | log_balancer_option
         ;
 
 
@@ -1466,10 +1464,30 @@ threaded_dest_driver_batch_option
 
 threaded_dest_driver_workers_option
         : KW_WORKERS '(' positive_integer ')'  { log_threaded_dest_driver_set_num_workers(last_driver, $3); }
-        | KW_WORKER_PARTITION_KEY '(' template_content ')' { log_threaded_dest_driver_set_worker_partition_key_ref(last_driver, $3); }
-        | KW_WORKER_PARTITION_BUCKETS '(' template_content ')' { log_threaded_dest_driver_set_worker_partition_buckets_ref(last_driver, $3); }
-        | KW_WORKER_PARTITION_AUTOSCALING '(' yesno ')' { log_threaded_dest_driver_set_worker_partition_autoscaling(last_driver, $3); }
-        | KW_WORKER_PARTITION_AUTOSCALING_WFO '(' positive_integer ')' { log_threaded_dest_driver_set_worker_partition_autoscaling_wfo(last_driver, $3); }
+        | { last_balancer_options = log_threaded_dest_driver_get_balancer_options(last_driver); } log_balancer_option
+        ;
+
+/* the options of LogBalancer, shared by everything that distributes
+ * messages with it */
+log_balancer_option
+        /* NOTE: plugins need to set "last_balancer_options" in order to incorporate this rule in their grammar */
+
+        : KW_WORKER_PARTITION_KEY '(' template_content ')'
+          {
+            log_balancer_options_set_partition_key_ref(last_balancer_options, $3);
+          }
+        | KW_WORKER_PARTITION_BUCKETS '(' template_content ')'
+          {
+            log_balancer_options_set_partition_buckets_ref(last_balancer_options, $3);
+          }
+        | KW_WORKER_PARTITION_AUTOSCALING '(' yesno ')'
+          {
+            last_balancer_options->partition_autoscaling = $3;
+          }
+        | KW_WORKER_PARTITION_AUTOSCALING_WFO '(' positive_integer ')'
+          {
+            last_balancer_options->partition_autoscaling_wfo = $3;
+          }
         ;
 
 /* implies dest_driver_option */
