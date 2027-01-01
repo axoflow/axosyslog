@@ -306,17 +306,18 @@ static inline FilterXObject *
 filterx_eval_malloc_object(gsize object_size, gsize alloc_size)
 {
   FilterXEvalContext *context = filterx_eval_get_context();
+  FilterXAllocator *allocator = context ? context->allocator : NULL;
   FilterXObject *result;
 
-  if (!context || !context->allocator || !filterx_allocator_alloc_size_supported(context->allocator, alloc_size))
+  if (!allocator || !filterx_allocator_alloc_size_supported(allocator, alloc_size))
     {
       result = (FilterXObject *) g_malloc(alloc_size);
       memset(result, 0, object_size);
     }
   else
     {
-      result = (FilterXObject *) filterx_allocator_malloc(context->allocator, alloc_size, object_size);
-      result->allocator_id = context->allocator->id;
+      result = (FilterXObject *) filterx_allocator_malloc(allocator, alloc_size, object_size);
+      result->allocator_id = allocator->id;
     }
 #if SYSLOG_NG_ENABLE_DEBUG
   result->early_allocation = filterx_eval_context_allocations_are_shared(context);
