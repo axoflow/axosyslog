@@ -239,6 +239,35 @@ Test(filterx_expr, test_filterx_dict_with_embedded_dict)
   filterx_object_unref(foo);
 }
 
+static void
+_assert_macro_is_integer(const gchar *name, gint64 expected_value)
+{
+  FilterXExpr *macro = filterx_msg_variable_expr_new(name);
+
+  _assert_int_value_and_unref(init_and_eval_expr(macro), expected_value);
+  filterx_expr_unref(macro);
+}
+
+Test(filterx_expr, test_filterx_integer_macros)
+{
+  LogMessage *msg = filterx_eval_get_context()->msg;
+
+  msg->pri = 23 << 3 | 3;
+  msg->proto = IPPROTO_TCP;
+  log_msg_set_recvd_rawmsg_size(msg, G_MAXUINT32);
+  log_msg_set_saddr_ref(msg, g_sockaddr_inet_new("127.0.0.1", 2000));
+  log_msg_set_daddr_ref(msg, g_sockaddr_inet_new("127.0.127.1", 65535));
+
+  _assert_macro_is_integer("FACILITY_NUM", 23);
+  _assert_macro_is_integer("SEVERITY_NUM", 3);
+  _assert_macro_is_integer("LEVEL_NUM", 3);
+  _assert_macro_is_integer("SOURCEPORT", 2000);
+  _assert_macro_is_integer("DESTPORT", 65535);
+  _assert_macro_is_integer("IP_PROTO", 4);
+  _assert_macro_is_integer("PROTO", 6);
+  _assert_macro_is_integer("RAWMSG_SIZE", G_MAXUINT32);
+}
+
 Test(filterx_expr, test_filterx_assign)
 {
   FilterXExpr *result_var = filterx_msg_variable_expr_new("result_var");

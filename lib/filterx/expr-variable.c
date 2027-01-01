@@ -21,6 +21,7 @@
  */
 #include "filterx/expr-variable.h"
 #include "filterx/object-message-value.h"
+#include "filterx/object-primitive.h"
 #include "filterx/object-string.h"
 #include "filterx/filterx-scope.h"
 #include "filterx/filterx-eval.h"
@@ -28,6 +29,7 @@
 #include "logmsg/logmsg.h"
 #include "stats/stats-registry.h"
 #include "stats/stats-cluster-single.h"
+#include "template/macros.h"
 
 
 typedef struct _FilterXVariableExpr
@@ -38,11 +40,16 @@ typedef struct _FilterXVariableExpr
   FilterXObject *variable_name;
   guint32 handle_is_macro:1;
   gint scope_var_idx;
+  gint macro_id;
 } FilterXVariableExpr;
 
 static FilterXObject *
 _eval_macro(FilterXVariableExpr *self, FilterXEvalContext *context)
 {
+  gint64 number;
+  if (log_macro_get_integer(self->macro_id, context->msg, &number))
+    return filterx_integer_new(number);
+
   gssize value_len;
   LogMessageValueType t = LM_VT_NONE;
 
@@ -365,7 +372,8 @@ filterx_variable_expr_new(const gchar *name, FilterXVariableType variable_type)
   if (variable_type == FX_VAR_MESSAGE_TIED)
     {
       self->variable_name = _dollar_msg_varname(name);
-      self->handle_is_macro = log_msg_is_handle_macro(filterx_variable_handle_to_nv_handle(self->handle));
+      self->macro_id = log_msg_get_macro_id(filterx_variable_handle_to_nv_handle(self->handle));
+      self->handle_is_macro = self->macro_id != M_NONE;
     }
   else
     self->variable_name = filterx_string_new_frozen(name);
