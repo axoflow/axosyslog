@@ -99,6 +99,17 @@ Test(filterx_expr, test_filterx_template_evaluates_to_the_expanded_value)
   filterx_object_unref(fobj);
 }
 
+Test(filterx_expr, test_filterx_macro_variable_evaluates_to_the_value_of_the_macro)
+{
+  FilterXExpr *fexpr = filterx_msg_variable_expr_new("SEVERITY");
+  FilterXObject *fobj = init_and_eval_expr(fexpr);
+
+  assert_marshaled_object(fobj, "err", LM_VT_STRING);
+
+  filterx_expr_unref(fexpr);
+  filterx_object_unref(fobj);
+}
+
 Test(filterx_expr, test_filterx_literal_list_with_inmutable_values)
 {
   FilterXExpr *list_expr = NULL;
