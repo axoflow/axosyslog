@@ -228,6 +228,27 @@ Test(filterx_eval, test_filterx_eval_context_dup_keeps_cloned_parent_containers_
   filterx_eval_context_free_dup(dup_context);
 }
 
+Test(filterx_eval, evaluations_are_counted_after_each_init)
+{
+  configuration->stats_options.level = STATS_LEVEL3;
+  FilterXExpr *expr = filterx_literal_new(filterx_boolean_new(TRUE));
+
+  for (gint i = 0; i < 2; i++)
+    {
+      cr_assert(filterx_expr_init(expr, configuration));
+
+      gsize count = stats_counter_get(expr->eval_count);
+      FilterXObject *result = filterx_expr_eval(expr);
+      cr_assert(filterx_object_truthy(result));
+      filterx_object_unref(result);
+      cr_assert(eq(sz, stats_counter_get(expr->eval_count), count + 1));
+
+      filterx_expr_deinit(expr, configuration);
+    }
+
+  filterx_expr_unref(expr);
+}
+
 static void
 setup(void)
 {
