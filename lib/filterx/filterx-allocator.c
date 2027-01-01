@@ -63,22 +63,6 @@
 /* one chunk of memory we allocate at once */
 
 
-#define ALIGN_SIZE(x) (((x) + 0xF) & ~0xF)
-
-static inline gpointer
-filterx_area_alloc(FilterXArea *self, gsize new_size)
-{
-  gsize alloc_size = ALIGN_SIZE(new_size);
-
-  /* no more space here */
-  if (self->size < self->used + alloc_size)
-    return NULL;
-
-  gpointer res = &self->mem[self->used];
-  self->used += alloc_size;
-  return res;
-}
-
 static void
 filterx_area_reset(FilterXArea *self, gsize pos)
 {
@@ -123,7 +107,8 @@ filterx_area_free(FilterXArea *self)
 static FilterXArea *
 _create_new_area(FilterXAllocator *allocator, gsize needed)
 {
-  gsize size = MAX(allocator->next_area_size, pow2(round_to_log2(sizeof(FilterXArea) + ALIGN_SIZE(needed))));
+  gsize size = MAX(allocator->next_area_size,
+                   pow2(round_to_log2(sizeof(FilterXArea) + FILTERX_ALLOCATOR_ALIGN_SIZE(needed))));
 
   FilterXArea *area = filterx_area_new(size);
   g_ptr_array_add(allocator->areas, area);
@@ -142,8 +127,8 @@ _create_new_area(FilterXAllocator *allocator, gsize needed)
  *
  * Kept out of line: inlined, its locals made every allocation save and
  * restore more registers, while it only runs once per area. */
-static __attribute__((noinline)) gpointer
-_malloc_from_next_area(FilterXAllocator *allocator, gsize size)
+__attribute__((noinline)) gpointer
+filterx_allocator_malloc_from_next_area(FilterXAllocator *allocator, gsize size)
 {
   FilterXArea *area;
   gpointer res = NULL;
@@ -164,21 +149,6 @@ _malloc_from_next_area(FilterXAllocator *allocator, gsize size)
         }
       res = filterx_area_alloc(area, size);
     }
-  return res;
-}
-
-gpointer
-filterx_allocator_malloc(FilterXAllocator *allocator, gsize size, gsize zero_size)
-{
-  gpointer res = NULL;
-
-  g_assert(filterx_allocator_alloc_size_supported(allocator, size));
-
-  if (G_LIKELY(allocator->areas->len > 0))
-    res = filterx_area_alloc(g_ptr_array_index(allocator->areas, allocator->active_area), size);
-  if (G_UNLIKELY(!res))
-    res = _malloc_from_next_area(allocator, size);
-  memset(res, 0, ALIGN_SIZE(zero_size));
   return res;
 }
 
