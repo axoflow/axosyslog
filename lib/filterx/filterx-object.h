@@ -41,7 +41,9 @@ struct _FilterXType
   FilterXType *super_type;
   const gchar *name;
   const gchar *ref_name;
-  guint8 is_mutable:1, is_abstract:1;
+
+  /* has_subtypes: set by filterx_type_init() of a subtype */
+  guint8 is_mutable:1, is_abstract:1, has_subtypes:1;
 
   /* WARNING: adding a new method here requires an implementation in FilterXRef as well */
   FilterXObject *(*unmarshal)(FilterXObject *self);
@@ -281,6 +283,8 @@ _filterx_object_is_type(FilterXObject *object, FilterXType *type)
     {
       return TRUE;
     }
+  if (!type->has_subtypes)
+    return FALSE;
   self_type = self_type->super_type;
   while (self_type)
     {
