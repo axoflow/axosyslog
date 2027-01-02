@@ -507,6 +507,12 @@ _table_clone_index(FilterXDictTable *target, FilterXDictTable *source, FilterXOb
 #endif
           child_found = TRUE;
         }
+      else if (!dup && filterx_object_is_ref(ep->value))
+        {
+          /* a shared xref has no single parent, and a frozen one must not be written */
+          ep->value = filterx_ref_share_child(ep->value);
+          continue;
+        }
       else
         ep->value = _object_clone(ep->value, dup);
       filterx_ref_set_parent_container(ep->value, container);
@@ -747,7 +753,37 @@ _filterx_dict_move_key(FilterXObject *s, FilterXObject *key)
   if (!self->table)
     return NULL;
 
-  return filterx_ref_float(_table_move(self->table, key));
+  FilterXObject *value = _table_move(self->table, key);
+  if (!value)
+    return NULL;
+
+  return filterx_ref_float(filterx_ref_unshare_child(value));
+}
+
+static FilterXObject *
+_filterx_dict_own_child(FilterXObject *s, FilterXObject *container, FilterXObject *key)
+{
+  FilterXDictObject *self = (FilterXDictObject *) s;
+  FilterXDictEntry *entry = _table_lookup_entry(self->table, key, NULL);
+
+  filterx_ref_own_child(&entry->value, container);
+  return filterx_object_ref(entry->value);
+}
+
+static gboolean
+_own_dict_item(FilterXObject **key, FilterXObject **value, gpointer user_data)
+{
+  filterx_ref_own_child(value, (FilterXObject *) user_data);
+  return TRUE;
+}
+
+static void
+_filterx_dict_own_children(FilterXObject *s, FilterXObject *container)
+{
+  FilterXDictObject *self = (FilterXDictObject *) s;
+
+  if (self->table)
+    _table_foreach(self->table, _own_dict_item, container);
 }
 
 static gboolean
@@ -1008,6 +1044,8 @@ FILTERX_DEFINE_TYPE(dict, FILTERX_TYPE_NAME(mapping),
                     .repr = _filterx_dict_repr,
                     .clone = _filterx_dict_clone,
                     .clone_container = _filterx_dict_clone_container,
+                    .own_child = _filterx_dict_own_child,
+                    .own_children = _filterx_dict_own_children,
                     .get_subscript = _filterx_dict_get_subscript,
                     .set_subscript = _filterx_dict_set_subscript,
                     .is_key_set = _filterx_dict_is_key_set,
