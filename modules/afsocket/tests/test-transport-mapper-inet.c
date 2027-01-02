@@ -141,7 +141,7 @@ create_dummy_tls_context(void)
 
 Test(transport_mapper_inet, test_tcp_apply_transport_sets_defaults)
 {
-  transport_mapper = transport_mapper_tcp_new();
+  transport_mapper = transport_mapper_tcp_new(AFSOCKET_DIR_SEND);
   assert_transport_mapper_apply(transport_mapper, NULL);
   assert_transport_mapper_tcp_socket(transport_mapper);
 
@@ -154,7 +154,7 @@ Test(transport_mapper_inet, test_tcp_apply_transport_sets_defaults)
 
 Test(transport_mapper_inet, test_tcp6_apply_transport_sets_defaults)
 {
-  transport_mapper = transport_mapper_tcp6_new();
+  transport_mapper = transport_mapper_tcp6_new(AFSOCKET_DIR_SEND);
   assert_transport_mapper_apply(transport_mapper, NULL);
   assert_transport_mapper_tcp6_socket(transport_mapper);
 
@@ -167,7 +167,7 @@ Test(transport_mapper_inet, test_tcp6_apply_transport_sets_defaults)
 
 Test(transport_mapper_inet, test_udp_apply_transport_sets_defaults)
 {
-  transport_mapper = transport_mapper_udp_new();
+  transport_mapper = transport_mapper_udp_new(AFSOCKET_DIR_SEND);
   assert_transport_mapper_apply(transport_mapper, NULL);
   assert_transport_mapper_udp_socket(transport_mapper);
 
@@ -180,7 +180,7 @@ Test(transport_mapper_inet, test_udp_apply_transport_sets_defaults)
 
 Test(transport_mapper_inet, test_udp_apply_fails_when_tls_context_is_set)
 {
-  transport_mapper = transport_mapper_udp_new();
+  transport_mapper = transport_mapper_udp_new(AFSOCKET_DIR_SEND);
   transport_mapper_inet_set_tls_context((TransportMapperInet *) transport_mapper, create_dummy_tls_context());
   assert_transport_mapper_apply_fails(transport_mapper, "udp");
   assert_transport_mapper_transport_name(transport_mapper, "bsdsyslog+udp");
@@ -188,7 +188,7 @@ Test(transport_mapper_inet, test_udp_apply_fails_when_tls_context_is_set)
 
 Test(transport_mapper_inet, test_udp6_apply_transport_sets_defaults)
 {
-  transport_mapper = transport_mapper_udp6_new();
+  transport_mapper = transport_mapper_udp6_new(AFSOCKET_DIR_SEND);
   assert_transport_mapper_apply(transport_mapper, NULL);
   assert_transport_mapper_udp6_socket(transport_mapper);
 
@@ -201,7 +201,7 @@ Test(transport_mapper_inet, test_udp6_apply_transport_sets_defaults)
 
 Test(transport_mapper_inet, test_network_transport_udp_apply_transport_sets_defaults)
 {
-  transport_mapper = transport_mapper_network_new();
+  transport_mapper = transport_mapper_network_new(AFSOCKET_DIR_SEND);
   assert_transport_mapper_apply(transport_mapper, "udp");
   assert_transport_mapper_udp_socket(transport_mapper);
 
@@ -214,14 +214,14 @@ Test(transport_mapper_inet, test_network_transport_udp_apply_transport_sets_defa
 
 Test(transport_mapper_inet, test_network_transport_udp_apply_fails_when_tls_context_is_set)
 {
-  transport_mapper = transport_mapper_network_new();
+  transport_mapper = transport_mapper_network_new(AFSOCKET_DIR_SEND);
   transport_mapper_inet_set_tls_context((TransportMapperInet *) transport_mapper, create_dummy_tls_context());
   assert_transport_mapper_apply_fails(transport_mapper, "udp");
 }
 
 Test(transport_mapper_inet, test_network_transport_tcp_apply_transport_sets_defaults)
 {
-  transport_mapper = transport_mapper_network_new();
+  transport_mapper = transport_mapper_network_new(AFSOCKET_DIR_SEND);
   assert_transport_mapper_apply(transport_mapper, "tcp");
   assert_transport_mapper_tcp_socket(transport_mapper);
 
@@ -234,13 +234,13 @@ Test(transport_mapper_inet, test_network_transport_tcp_apply_transport_sets_defa
 
 Test(transport_mapper_inet, test_network_transport_tls_apply_fails_without_tls_context)
 {
-  transport_mapper = transport_mapper_network_new();
+  transport_mapper = transport_mapper_network_new(AFSOCKET_DIR_SEND);
   assert_transport_mapper_apply_fails(transport_mapper, "tls");
 }
 
 Test(transport_mapper_inet, test_network_transport_tls_apply_transport_sets_defaults)
 {
-  transport_mapper = transport_mapper_network_new();
+  transport_mapper = transport_mapper_network_new(AFSOCKET_DIR_SEND);
   transport_mapper_inet_set_tls_context((TransportMapperInet *) transport_mapper, create_dummy_tls_context());
   assert_transport_mapper_apply(transport_mapper, "tls");
   assert_transport_mapper_tcp_socket(transport_mapper);
@@ -254,7 +254,7 @@ Test(transport_mapper_inet, test_network_transport_tls_apply_transport_sets_defa
 
 Test(transport_mapper_inet, test_network_transport_foo_apply_transport_sets_defaults)
 {
-  transport_mapper = transport_mapper_network_new();
+  transport_mapper = transport_mapper_network_new(AFSOCKET_DIR_SEND);
   assert_transport_mapper_apply(transport_mapper, "foo");
   assert_transport_mapper_tcp_socket(transport_mapper);
 
@@ -265,9 +265,43 @@ Test(transport_mapper_inet, test_network_transport_foo_apply_transport_sets_defa
   assert_transport_mapper_transport_name(transport_mapper, "bsdsyslog+foo");
 }
 
+Test(transport_mapper_inet, test_network_transport_foo_uses_the_default_port_of_the_client_proto)
+{
+  static LogProtoClientFactory foo_client_factory = { .default_inet_port = 9997 };
+
+  transport_mapper = transport_mapper_network_new(AFSOCKET_DIR_SEND);
+  transport_mapper_set_client_proto_factory(transport_mapper, &foo_client_factory);
+  assert_transport_mapper_apply(transport_mapper, "foo");
+
+  assert_transport_mapper_inet_server_port(transport_mapper, 9997);
+  cr_assert(transport_mapper_get_client_proto_factory(transport_mapper) == &foo_client_factory);
+}
+
+Test(transport_mapper_inet, test_network_transport_foo_uses_the_default_port_of_the_server_proto)
+{
+  static LogProtoServerFactory foo_server_factory = { .default_inet_port = 9997 };
+
+  transport_mapper = transport_mapper_network_new(AFSOCKET_DIR_RECV);
+  transport_mapper_set_server_proto_factory(transport_mapper, &foo_server_factory);
+  assert_transport_mapper_apply(transport_mapper, "foo");
+
+  assert_transport_mapper_inet_server_port(transport_mapper, 9997);
+}
+
+Test(transport_mapper_inet, test_network_transport_foo_without_default_port_uses_the_fallback)
+{
+  static LogProtoClientFactory foo_client_factory = { 0 };
+
+  transport_mapper = transport_mapper_network_new(AFSOCKET_DIR_SEND);
+  transport_mapper_set_client_proto_factory(transport_mapper, &foo_client_factory);
+  assert_transport_mapper_apply(transport_mapper, "foo");
+
+  assert_transport_mapper_inet_server_port(transport_mapper, 514);
+}
+
 Test(transport_mapper_inet, test_syslog_transport_udp_apply_transport_sets_defaults)
 {
-  transport_mapper = transport_mapper_syslog_new();
+  transport_mapper = transport_mapper_syslog_new(AFSOCKET_DIR_SEND);
   assert_transport_mapper_apply(transport_mapper, "udp");
   assert_transport_mapper_udp_socket(transport_mapper);
 
@@ -280,14 +314,14 @@ Test(transport_mapper_inet, test_syslog_transport_udp_apply_transport_sets_defau
 
 Test(transport_mapper_inet, test_syslog_transport_udp_apply_fails_when_tls_context_is_set)
 {
-  transport_mapper = transport_mapper_syslog_new();
+  transport_mapper = transport_mapper_syslog_new(AFSOCKET_DIR_SEND);
   transport_mapper_inet_set_tls_context((TransportMapperInet *) transport_mapper, create_dummy_tls_context());
   assert_transport_mapper_apply_fails(transport_mapper, "udp");
 }
 
 Test(transport_mapper_inet, test_syslog_transport_tcp_apply_transport_sets_defaults)
 {
-  transport_mapper = transport_mapper_syslog_new();
+  transport_mapper = transport_mapper_syslog_new(AFSOCKET_DIR_SEND);
   assert_transport_mapper_apply(transport_mapper, "tcp");
   assert_transport_mapper_tcp_socket(transport_mapper);
 
@@ -300,13 +334,13 @@ Test(transport_mapper_inet, test_syslog_transport_tcp_apply_transport_sets_defau
 
 Test(transport_mapper_inet, test_syslog_transport_tls_apply_fails_without_tls_context)
 {
-  transport_mapper = transport_mapper_syslog_new();
+  transport_mapper = transport_mapper_syslog_new(AFSOCKET_DIR_SEND);
   assert_transport_mapper_apply_fails(transport_mapper, "tls");
 }
 
 Test(transport_mapper_inet, test_syslog_transport_tls_apply_transport_sets_defaults)
 {
-  transport_mapper = transport_mapper_syslog_new();
+  transport_mapper = transport_mapper_syslog_new(AFSOCKET_DIR_SEND);
   transport_mapper_inet_set_tls_context((TransportMapperInet *) transport_mapper, create_dummy_tls_context());
   assert_transport_mapper_apply(transport_mapper, "tls");
   assert_transport_mapper_tcp_socket(transport_mapper);
@@ -320,7 +354,7 @@ Test(transport_mapper_inet, test_syslog_transport_tls_apply_transport_sets_defau
 
 Test(transport_mapper_inet, test_syslog_transport_foo_apply_transport_sets_defaults)
 {
-  transport_mapper = transport_mapper_syslog_new();
+  transport_mapper = transport_mapper_syslog_new(AFSOCKET_DIR_SEND);
   assert_transport_mapper_apply(transport_mapper, "foo");
   assert_transport_mapper_tcp_socket(transport_mapper);
 
@@ -331,22 +365,33 @@ Test(transport_mapper_inet, test_syslog_transport_foo_apply_transport_sets_defau
   assert_transport_mapper_transport_name(transport_mapper, "rfc5424+foo");
 }
 
+Test(transport_mapper_inet, test_syslog_transport_foo_uses_the_default_port_of_the_proto)
+{
+  static LogProtoClientFactory foo_client_factory = { .default_inet_port = 35514 };
+
+  transport_mapper = transport_mapper_syslog_new(AFSOCKET_DIR_SEND);
+  transport_mapper_set_client_proto_factory(transport_mapper, &foo_client_factory);
+  assert_transport_mapper_apply(transport_mapper, "foo");
+
+  assert_transport_mapper_inet_server_port(transport_mapper, 35514);
+}
+
 Test(transport_mapper_inet, test_open_socket_opens_a_socket_and_applies_socket_options)
 {
-  transport_mapper = transport_mapper_tcp_new();
+  transport_mapper = transport_mapper_tcp_new(AFSOCKET_DIR_SEND);
   assert_create_socket_succeeds();
 }
 
 Test(transport_mapper_inet, test_open_socket_fails_properly_on_socket_failure)
 {
-  transport_mapper = transport_mapper_tcp_new();
+  transport_mapper = transport_mapper_tcp_new(AFSOCKET_DIR_SEND);
   transport_mapper_set_address_family(transport_mapper, 0xdeadbeef);
   assert_create_socket_fails();
 }
 
 Test(transport_mapper_inet, test_open_socket_fails_properly_on_bind_failure)
 {
-  transport_mapper = transport_mapper_tcp_new();
+  transport_mapper = transport_mapper_tcp_new(AFSOCKET_DIR_SEND);
   GSockAddr *addr = g_sockaddr_unix_new("/foo/bar/no/such/dir");
   transport_mapper_set_address_family(transport_mapper, AF_UNIX);
   assert_create_socket_fails_with_address(addr);
@@ -357,6 +402,7 @@ static void
 setup(void)
 {
   app_startup();
+  configuration = cfg_new_snippet();
   SCS_TCP = stats_register_type("tcp");
   SCS_TCP6 = stats_register_type("tcp6");
   SCS_UDP = stats_register_type("udp");
@@ -369,6 +415,8 @@ static void
 teardown(void)
 {
   transport_mapper_free(transport_mapper);
+  cfg_free(configuration);
+  configuration = NULL;
   app_shutdown();
 }
 

@@ -28,6 +28,7 @@
 #include <criterion/new/assert.h>
 
 #include "socket/transport-mapper.h"
+#include "cfg.h"
 
 extern TransportMapper *transport_mapper;
 

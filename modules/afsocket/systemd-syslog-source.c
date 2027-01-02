@@ -131,7 +131,7 @@ systemd_syslog_sd_new(GlobalConfig *cfg, gboolean fallback)
   TransportMapper *transport_mapper;
 
   self = g_new0(SystemDSyslogSourceDriver, 1);
-  transport_mapper = transport_mapper_unix_dgram_new();
+  transport_mapper = transport_mapper_unix_dgram_new(AFSOCKET_DIR_RECV);
 
   afsocket_sd_init_instance(&self->super, socket_options_new(), transport_mapper, "systemd-syslog", cfg);
 

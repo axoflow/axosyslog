@@ -176,13 +176,14 @@ afunix_sd_set_create_dirs(AFUnixSourceDriver *self, gboolean create_dirs)
 AFUnixSourceDriver *
 afunix_sd_new_dgram(gchar *filename, GlobalConfig *cfg)
 {
-  return afunix_sd_new_instance(transport_mapper_unix_dgram_new(), filename, "unix-dgram", cfg);
+  return afunix_sd_new_instance(transport_mapper_unix_dgram_new(AFSOCKET_DIR_RECV), filename, "unix-dgram", cfg);
 }
 
 AFUnixSourceDriver *
 afunix_sd_new_stream(gchar *filename, GlobalConfig *cfg)
 {
-  AFUnixSourceDriver *self = afunix_sd_new_instance(transport_mapper_unix_stream_new(), filename, "unix-stream", cfg);
+  AFUnixSourceDriver *self = afunix_sd_new_instance(transport_mapper_unix_stream_new(AFSOCKET_DIR_RECV), filename,
+                                                    "unix-stream", cfg);
 
   self->super.reader_options.super.init_window_size = atomic_gssize_get(&self->super.max_connections )* 100;
   return self;
