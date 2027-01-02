@@ -113,7 +113,8 @@ filterx_string_mark_safe_without_json_escaping(FilterXObject *s)
   g_assert(filterx_object_is_type(s, &FILTERX_TYPE_NAME(string)));
 #endif
 
-  s->flags |= FILTERX_STRING_FLAG_NO_JSON_ESCAPE_NEEDED;
+  if (!(s->flags & FILTERX_STRING_FLAG_NO_JSON_ESCAPE_NEEDED))
+    s->flags |= FILTERX_STRING_FLAG_NO_JSON_ESCAPE_NEEDED;
 }
 
 static inline gboolean
