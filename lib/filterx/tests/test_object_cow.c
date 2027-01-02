@@ -350,14 +350,6 @@ _set_string_attr(FilterXObject *dict, const gchar *attr, const gchar *value)
   filterx_object_unref(new_value);
 }
 
-static void
-_assert_json(FilterXObject *object, const gchar *expected)
-{
-  GString *json = scratch_buffers_alloc();
-  cr_assert(filterx_object_to_json(object, json));
-  cr_assert(eq(str, json->str, (gchar *) expected));
-}
-
 /* a copy of @r made for a write, as the first write through a copy of a variable does */
 static FilterXObject *
 _copy_and_write(FilterXObject *r)
@@ -388,12 +380,12 @@ Test(filterx_cow, test_filterx_cow_copy_grows_past_the_table_it_was_copied_with)
   cr_assert(filterx_object_len(copy, &len));
   cr_assert(eq(int, len, 66));
   FilterXObject *copy_a = filterx_object_getattr(copy, _attr_string("a"));
-  _assert_json(copy_a, "\"written\"");
+  assert_object_json_equals(copy_a, "\"written\"");
   filterx_object_unref(copy_a);
   FilterXObject *copy_c = filterx_object_getattr(copy, _attr_string("c"));
-  _assert_json(copy_c, "{\"ca\":\"ca\"}");
+  assert_object_json_equals(copy_c, "{\"ca\":\"ca\"}");
   filterx_object_unref(copy_c);
-  _assert_json(r, "{\"a\":\"a\",\"c\":{\"ca\":\"ca\"}}");
+  assert_object_json_equals(r, "{\"a\":\"a\",\"c\":{\"ca\":\"ca\"}}");
 
   filterx_object_unref(copy);
   filterx_object_unref(r);
