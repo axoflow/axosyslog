@@ -49,6 +49,11 @@ struct _FilterXType
   FilterXObject *(*clone)(FilterXObject *self);
   FilterXObject *(*clone_container)(FilterXObject *self, FilterXObject *container, FilterXObject *child_of_interest,
                                     gboolean dup);
+  /* for containers that keep the child xrefs of their source when cloned,
+   * see "Shared child xrefs" in filterx-ref.c: replace the shared xref of
+   * one child (and return a new reference to it), or of all children */
+  FilterXObject *(*own_child)(FilterXObject *self, FilterXObject *container, FilterXObject *key);
+  void (*own_children)(FilterXObject *self, FilterXObject *container);
   gboolean (*truthy)(FilterXObject *self);
 
   /* attribute access */

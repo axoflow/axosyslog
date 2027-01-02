@@ -225,7 +225,8 @@
  * copy-on-write mechanism.
  *
  * An xref is considered shared, iff:
- *  - the container that holds it is shared (e.g. `fx_ref_cnt` > 1)
+ *  - the container that holds it is shared (e.g. `fx_ref_cnt` > 1), OR
+ *  - more than one container holds it (see Shared child xrefs below)
  *
  * An xref that is not shared can still have a parent_container outside of
  * the current hierarchy.  This is the case if its container was shared
@@ -234,9 +235,9 @@
  *
  * Any expr that evaluates to an object in a hierarchical structure (e.g.
  * getattr or get_subscript) must check for shared xrefs and actively
- * replace them with a "shadow xref" instead of returning the stored xref.
- * See the function
- * `_filterx_ref_replace_shared_xref_with_a_shadow()`.
+ * replace them with a "shadow xref" instead of returning the stored xref,
+ * unless the container can store an xref of its own (see Shared child xrefs
+ * below).  See the function `_filterx_ref_replace_shared_xref()`.
  *
  * A shadow xref is a temporary FilterXRef that is explicitly marked as a
  * shadow using the `filterx_ref_create_shadow()` function. A shadow xref
@@ -263,8 +264,8 @@
  *
  *   1) when a hierarchical structure is sharing an xref with another, then
  *      the getattr/get_subscript operation returns a shadow xref instead of
- *      the stored (& shared) one.  A shadow xref is always floating when it
- *      is created.
+ *      the stored (& shared) one, unless the container can store an xref of
+ *      its own.  A shadow xref is always floating when it is created.
  *
  *   2) `filterx_object_cow_fork2()` generates a floating ref as the new copy
  *
@@ -282,6 +283,31 @@
  *   3) in dict/list copy-on-write operations, when the contents of the
  *      dict/list are cloned.  This is actually a special case for
  *      filterx_object_copy().
+ *
+ * Shared child xrefs
+ * ------------------
+ * Most children of a cloned dict/list are never changed, so the clone does
+ * not create new xrefs for them: it holds the same child xrefs as its
+ * source, and marks them with FILTERX_REF_FLAG_SHARED_CHILD.  A frozen xref
+ * needs no mark, it is always shared.  In all other cases, a child has to be
+ * stored in a second container as a filterx_object_copy().
+ *
+ * Nothing can be written through a shared child xref, as the change would
+ * show up in all containers that hold it.  A container that is not shared
+ * itself replaces it with an xref of its own first, see
+ * filterx_ref_own_child().  This happens when:
+ *
+ *   1) getattr/get_subscript returns the child
+ *
+ *   2) filterx_ref_unwrap_rw() returns the bare container, which gives
+ *      direct access to all of its children
+ *
+ *   3) move() takes the child out of the container
+ *
+ * An xref that was looked up before its container was cloned can be a
+ * shared one by now, it has to be looked up again for a write.  This only
+ * concerns C code: an assignment is not an expression in FilterX, so
+ * nothing is cloned between the lookup and the write.
  */
 static FilterXObject *
 _filterx_ref_clone(FilterXObject *s)
@@ -351,10 +377,64 @@ _filterx_ref_cow_recurse(FilterXObject *s, gpointer user_data)
   FilterXRef *self = (FilterXRef *) s;
   FilterXRef *child_of_interest = (FilterXRef *) user_data;
 
+#if SYSLOG_NG_ENABLE_DEBUG
+  g_assert(("a shared child xref must not be written" && !(s->flags & FILTERX_REF_FLAG_SHARED_CHILD)));
+#endif
+
   filterx_weakref_invoke(&self->parent_container, _filterx_ref_cow_recurse, self);
   _filterx_ref_clone_value_if_shared(self, child_of_interest);
   filterx_object_set_dirty(&self->super, TRUE);
   return TRUE;
+}
+
+static inline gboolean
+_is_shared_child(FilterXObject *s)
+{
+  return filterx_object_is_preserved(s) || (s->flags & FILTERX_REF_FLAG_SHARED_CHILD);
+}
+
+/* Returns an xref that no container holds, in exchange for @s, the
+ * reference that a container had to its child. */
+FilterXObject *
+filterx_ref_unshare_child(FilterXObject *s)
+{
+  if (!filterx_object_is_ref(s) || !_is_shared_child(s))
+    return s;
+
+  /* all other containers are gone */
+  if (s->ref_cnt == 1 + s->weak_referenced)
+    {
+      s->flags &= ~FILTERX_REF_FLAG_SHARED_CHILD;
+      return s;
+    }
+
+  FilterXObject *own = filterx_object_copy(s);
+  filterx_object_unref(s);
+  return own;
+}
+
+/* Makes sure that only @container holds the xref of the child in @slot. */
+void
+filterx_ref_own_child(FilterXObject **slot, FilterXObject *container)
+{
+  if (!filterx_object_is_ref(*slot))
+    return;
+
+  FilterXObject *bare_container = filterx_ref_unwrap_ro(container);
+  if (filterx_object_is_allocator_resident(bare_container))
+    *slot = filterx_ref_unshare_child(*slot);
+  else
+    {
+      /* a read can get here too, it must not leave an arena object in a container on the heap */
+      FilterXAllocatorState allocator_state;
+      filterx_eval_disable_allocator(&allocator_state);
+      *slot = filterx_ref_unshare_child(*slot);
+      filterx_eval_restore_allocator(&allocator_state);
+    }
+  filterx_object_assert_child_storable(bare_container, *slot);
+
+  if (!filterx_weakref_is_set_to(&((FilterXRef *) *slot)->parent_container, container))
+    filterx_ref_set_parent_container(*slot, container);
 }
 
 /* mutator methods */
@@ -479,6 +559,9 @@ _filterx_ref_truthy(FilterXObject *s)
  * parent_container value, while still continuing to share the dict (e.g.
  * self->value).
  *
+ * If only the xref is shared and the container is not, the container can
+ * store that new ref right away, see "Shared child xrefs" above.
+ *
  * In case we are just using the values in a read-only manner, the dicts
  * will not be cloned, the ref will be freed once we are done using it.
  *
@@ -488,7 +571,7 @@ _filterx_ref_truthy(FilterXObject *s)
  * "child_of_interest" argument we are passing to clone_container().
  */
 static FilterXObject *
-_filterx_ref_replace_shared_xref_with_a_shadow(FilterXObject *s, FilterXObject *c)
+_filterx_ref_replace_shared_xref(FilterXObject *s, FilterXObject *c, FilterXObject *key)
 {
   if (!s || !filterx_object_is_ref(s))
     return s;
@@ -498,9 +581,19 @@ _filterx_ref_replace_shared_xref_with_a_shadow(FilterXObject *s, FilterXObject *
 
   if (!_fx_ref_cnt_is_shared(container->value))
     {
-      if (!filterx_weakref_is_set_to(&self->parent_container, c))
-        filterx_ref_set_parent_container(s, c);
-      return s;
+      if (!_is_shared_child(s))
+        {
+          if (!filterx_weakref_is_set_to(&self->parent_container, c))
+            filterx_ref_set_parent_container(s, c);
+          return s;
+        }
+
+      if (container->value->type->own_child)
+        {
+          /* our reference would count as the one of another container */
+          filterx_object_unref(s);
+          return container->value->type->own_child(container->value, c, key);
+        }
     }
 
   FilterXObject *result = filterx_ref_create_shadow(&self->super);
@@ -514,7 +607,7 @@ _filterx_ref_getattr(FilterXObject *s, FilterXObject *attr)
 {
   FilterXRef *self = (FilterXRef *) s;
   FilterXObject *result = filterx_object_getattr(self->value, attr);
-  return _filterx_ref_replace_shared_xref_with_a_shadow(result, s);
+  return _filterx_ref_replace_shared_xref(result, s, attr);
 }
 
 static FilterXObject *
@@ -522,7 +615,7 @@ _filterx_ref_get_subscript(FilterXObject *s, FilterXObject *key)
 {
   FilterXRef *self = (FilterXRef *) s;
   FilterXObject *result = filterx_object_get_subscript(self->value, key);
-  return _filterx_ref_replace_shared_xref_with_a_shadow(result, s);
+  return _filterx_ref_replace_shared_xref(result, s, key);
 }
 
 static gboolean

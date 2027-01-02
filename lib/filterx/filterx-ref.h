@@ -55,8 +55,13 @@ struct _FilterXRef
   gpointer shadowed_xref;
 };
 
+/* more than one container can hold this xref, see "Shared child xrefs" in filterx-ref.c */
+#define FILTERX_REF_FLAG_SHARED_CHILD 0x01
+
 gboolean _filterx_ref_cow_recurse(FilterXObject *s, gpointer user_data);
 FilterXObject *_filterx_ref_new(FilterXObject *value);
+void filterx_ref_own_child(FilterXObject **slot, FilterXObject *container);
+FilterXObject *filterx_ref_unshare_child(FilterXObject *s);
 
 static inline void
 _filterx_ref_cow(FilterXRef *self)
@@ -75,8 +80,10 @@ filterx_ref_unwrap_ro(FilterXObject *s)
   return self->value;
 }
 
+/* Same as filterx_ref_unwrap_rw(), for callers that do not write through
+ * the children of the returned object. */
 static inline FilterXObject *
-filterx_ref_unwrap_rw(FilterXObject *s)
+filterx_ref_unwrap_rw_shallow(FilterXObject *s)
 {
   if (!s || !filterx_object_is_ref(s))
     return s;
@@ -86,6 +93,17 @@ filterx_ref_unwrap_rw(FilterXObject *s)
   _filterx_ref_cow(self);
 
   return self->value;
+}
+
+static inline FilterXObject *
+filterx_ref_unwrap_rw(FilterXObject *s)
+{
+  FilterXObject *value = filterx_ref_unwrap_rw_shallow(s);
+
+  if (value != s && value->type->own_children)
+    value->type->own_children(value, s);
+
+  return value;
 }
 
 static inline FilterXObject *
@@ -111,7 +129,8 @@ filterx_ref_set_parent_container(FilterXObject *s, FilterXObject *parent)
 static inline void
 filterx_ref_unset_parent_container(FilterXObject *s)
 {
-  if (s && filterx_object_is_ref(s))
+  /* other threads can read a frozen xref, and it has no parent */
+  if (s && filterx_object_is_ref(s) && !filterx_object_is_preserved(s))
     {
       FilterXRef *self = (FilterXRef *) s;
 
@@ -140,6 +159,15 @@ filterx_ref_float(FilterXObject *s)
       filterx_ref_float_unchecked(s);
     }
   return s;
+}
+
+/* a new reference to the stored xref @s, for another container to hold */
+static inline FilterXObject *
+filterx_ref_share_child(FilterXObject *s)
+{
+  if (!filterx_object_is_preserved(s))
+    s->flags |= FILTERX_REF_FLAG_SHARED_CHILD;
+  return filterx_object_ref(s);
 }
 
 /* TRUE iff the floating xref @s is the stand-in for the stored xref */
