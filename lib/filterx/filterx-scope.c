@@ -326,7 +326,8 @@ filterx_scope_sync(FilterXScope *self, LogMessage **pmsg, const LogPathOptions *
               if (!filterx_object_marshal(v->value, buffer, &t))
                 g_assert_not_reached();
               log_msg_set_value_with_type(self->msg, filterx_variable_get_nv_handle(v), buffer->str, buffer->len, t);
-              filterx_object_set_dirty(v->value, FALSE);
+              if (filterx_object_is_dirty(v->value))
+                filterx_object_set_dirty(v->value, FALSE);
               filterx_variable_unassign(v);
               v->generation++;
             }
