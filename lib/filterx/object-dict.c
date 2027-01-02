@@ -804,9 +804,19 @@ _filterx_dict_clone_container(FilterXObject *s, FilterXObject *container, Filter
   if (!self->table)
     return _filterx_dict_new_bare_with_table(NULL);
 
-  /* one allocation for the dict and its table */
   gsize table_size = self->table->size;
-  FilterXDictObject *clone = filterx_new_object_with_extra(FilterXDictObject, _table_alloc_size(table_size));
+  gsize table_alloc_size = _table_alloc_size(table_size);
+
+  /* too large for one allocation: the dict comes from the allocator, its table from the heap */
+  if (!filterx_eval_alloc_size_supported(sizeof(FilterXDictObject) + table_alloc_size))
+    {
+      FilterXDictTable *table = _table_new(table_size);
+      _table_clone(table, self->table, container, child_of_interest, dup);
+      return _filterx_dict_new_bare_with_table(table);
+    }
+
+  /* one allocation for the dict and its table */
+  FilterXDictObject *clone = filterx_new_object_with_extra(FilterXDictObject, table_alloc_size);
   filterx_mapping_init_instance(&clone->super, &FILTERX_TYPE_NAME(dict));
   clone->table = (FilterXDictTable *) (clone + 1);
   _table_init_without_index(clone->table, table_size);

@@ -189,6 +189,17 @@ _dict_set(FilterXObject *dict, const gchar *key, FilterXObject *value)
 }
 
 static void
+_dict_set_integers(FilterXObject *dict, gint count)
+{
+  for (gint i = 0; i < count; i++)
+    {
+      gchar key[16];
+      g_snprintf(key, sizeof(key), "key%d", i);
+      _dict_set(dict, key, filterx_integer_new(i));
+    }
+}
+
+static void
 _list_append(FilterXObject *list, FilterXObject *value)
 {
   cr_assert(filterx_sequence_append(list, &value));
@@ -1329,6 +1340,22 @@ Test(filterx_retain, snapshot_syncs_an_in_place_mutation_of_an_earlier_block)
   filterx_scope_free(earlier_scope);
   filterx_scope_variable_layout_free(layout);
   filterx_scope_variable_layout_free(earlier_layout);
+}
+
+Test(filterx_retain, copy_of_a_large_dict_is_in_the_allocator_like_its_children)
+{
+  _enable_allocator();
+
+  FilterXObject *dict = filterx_dict_new();
+  _dict_set_integers(dict, 256);
+
+  FilterXObject *copy = filterx_object_copy(dict);
+  _dict_set(copy, "new", filterx_string_new("value", -1));
+  cr_assert_eq(filterx_ref_unwrap_ro(copy)->allocator_id, TEST_ALLOCATOR_ID);
+
+  filterx_object_unref(copy);
+  filterx_object_unref(dict);
+  _release_allocator_memory();
 }
 
 static void
