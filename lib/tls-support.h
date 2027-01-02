@@ -50,6 +50,10 @@
  *   TLS_BLOCK_DEFINE(foo);
  *
  * and the variables are accessed as __tls_deref_named(foo, counter).
+ *
+ * Named blocks use the initial-exec TLS model: a library that defines one
+ * (libsyslog-ng) has to be loaded at program start, not with dlopen().
+ * Modules can access it.
  */
 
 #include <syslog-ng-config.h>
@@ -136,10 +140,12 @@ static inline void *__tls_deref_helper(pthread_key_t key, size_t size)
 
 #define TLS_BLOCK_END_NAMED(name)               \
   ;                                             \
-  extern __thread struct __tls_variables_ ## name __tls_ ## name
+  extern __thread struct __tls_variables_ ## name __tls_ ## name \
+  __attribute__((tls_model("initial-exec")))
 
 #define TLS_BLOCK_DEFINE(name)                  \
-  __thread struct __tls_variables_ ## name __tls_ ## name
+  __thread struct __tls_variables_ ## name __tls_ ## name \
+  __attribute__((tls_model("initial-exec")))
 
 #define __tls_deref_named(name, var)   (__tls_ ## name.var)
 
