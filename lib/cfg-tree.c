@@ -489,6 +489,22 @@ log_expr_node_conditional_is_branch_empty(LogExprNode *node)
   return node->children == NULL;
 }
 
+/* the conditional of the elif that follows @node, NULL if there is none */
+static LogExprNode *
+log_expr_node_conditional_get_elif(LogExprNode *node)
+{
+  LogExprNode *false_branch = log_expr_node_conditional_get_false_branch(node);
+
+  if (log_expr_node_conditional_is_branch_empty(false_branch))
+    return NULL;
+
+  /* the content of an else block is a sequence */
+  if (false_branch->children->layout != ENL_CONDITIONAL)
+    return NULL;
+
+  return false_branch->children;
+}
+
 /* this function locates the last dangling if, based on the very first if
  * statement in a series of ifs at the same level */
 static LogExprNode *
@@ -956,9 +972,8 @@ _is_junction_or_conditional(LogExprNode *node)
 
 /* mark the multiplexer whose next_hops are the alternatives of
  * flags(destination-failover): that of a junction or conditional of the
- * flagged log statement.  An elif chain is a nested conditional in the else
- * branch, which continues the same set of alternatives, so its multiplexer
- * is marked as well. */
+ * flagged log statement.  An elif continues the same set of alternatives, so
+ * if it has a multiplexer of its own, that is marked as well. */
 static void
 cfg_tree_mark_destination_failover_mpx(LogExprNode *node, LogPipe *pipe)
 {
@@ -969,11 +984,12 @@ cfg_tree_mark_destination_failover_mpx(LogExprNode *node, LogPipe *pipe)
 
   if (node->layout == ENL_CONDITIONAL)
     {
-      LogExprNode *false_branch = log_expr_node_conditional_get_false_branch(node);
+      /* the multiplexer is associated with the last conditional that has its branches in it */
+      LogExprNode *elif = log_expr_node_conditional_get_elif(pipe->expr_node);
       LogMultiplexer *mpx = (LogMultiplexer *) pipe;
 
-      if (false_branch->children && false_branch->children->layout == ENL_CONDITIONAL)
-        cfg_tree_mark_destination_failover_mpx(false_branch->children, g_ptr_array_index(mpx->next_hops, 1));
+      if (elif)
+        cfg_tree_mark_destination_failover_mpx(elif, g_ptr_array_index(mpx->next_hops, mpx->next_hops->len - 1));
     }
 }
 
@@ -1331,6 +1347,31 @@ error:
   return FALSE;
 }
 
+/* the head is the multiplexer of the conditional, with the false branch in it */
+static gboolean
+cfg_tree_compile_conditional_false_branch(CfgTree *self,
+                                          LogExprNode *node,
+                                          LogPipe **outer_pipe_head, LogPipe **outer_pipe_tail)
+{
+  LogExprNode *false_branch = log_expr_node_conditional_get_false_branch(node);
+
+  LogPipe *false_pipe_head, *false_pipe_tail;
+  if (!cfg_tree_compile_node(self, false_branch, &false_pipe_head, &false_pipe_tail))
+    return FALSE;
+
+  LogMultiplexer *fork_mpx = cfg_tree_new_mpx(self, node, "mpx(conditional)");
+
+  LogPipe *join_pipe = cfg_tree_new_pipe(self, node, "conditional-end");
+  join_pipe->flags |= PIF_JUNCTION_END;
+
+  log_multiplexer_add_next_hop(fork_mpx, false_pipe_head);
+  log_pipe_append(false_pipe_tail, join_pipe);
+
+  *outer_pipe_head = &fork_mpx->super;
+  *outer_pipe_tail = join_pipe;
+  return TRUE;
+}
+
 /**
  * cfg_tree_compile_conditional():
  **/
@@ -1341,30 +1382,35 @@ cfg_tree_compile_conditional(CfgTree *self,
 {
   LogPipe *join_pipe = NULL;    /* the pipe where parallel branches are joined in a junction */
   LogPipe *midpoint_pipe = NULL;
-  LogMultiplexer *fork_mpx = NULL;
+  LogPipe *fork_pipe = NULL;
 
   /* LC_XXX flags are currently only implemented for sequences, ensure that the grammar enforces this. */
   g_assert(node->flags == 0);
 
   LogExprNode *true_branch = node->children;
-  LogExprNode *false_branch = node->children->next;
   LogExprNode *filter_expr = node->children->next->next;
-
+  LogExprNode *elif = log_expr_node_conditional_get_elif(node);
 
   LogPipe *true_pipe_head, *true_pipe_tail;
   if (!cfg_tree_compile_node(self, true_branch, &true_pipe_head, &true_pipe_tail))
     goto error;
 
-  LogPipe *false_pipe_head, *false_pipe_tail;
-  if (!cfg_tree_compile_node(self, false_branch, &false_pipe_head, &false_pipe_tail))
-    goto error;
-
-
-  fork_mpx = cfg_tree_new_mpx(self, node, "mpx(conditional)");
-
-  join_pipe = cfg_tree_new_pipe(self, node, "conditional-end");
-  join_pipe->flags |= PIF_JUNCTION_END;
-
+  /* The elif has the next alternatives of the same decision, so our true
+   * branch joins its multiplexer.
+   *
+   * A fallback branch does not: it is tried if the rest of the chain did not
+   * deliver the message, even if the message was dropped after the condition
+   * of a later branch matched, so the rest has to be a single alternative. */
+  if (elif && !(true_branch->flags & LC_FALLBACK))
+    {
+      if (!cfg_tree_compile_node(self, elif, &fork_pipe, &join_pipe))
+        goto error;
+    }
+  else
+    {
+      if (!cfg_tree_compile_conditional_false_branch(self, node, &fork_pipe, &join_pipe))
+        goto error;
+    }
 
   if (filter_expr)
     {
@@ -1382,13 +1428,11 @@ cfg_tree_compile_conditional(CfgTree *self,
     }
 
 
-  log_multiplexer_add_next_hop(fork_mpx, true_pipe_head);
-  log_multiplexer_add_next_hop(fork_mpx, false_pipe_head);
+  log_multiplexer_prepend_next_hop((LogMultiplexer *) fork_pipe, true_pipe_head);
   log_pipe_append(true_pipe_tail, join_pipe);
-  log_pipe_append(false_pipe_tail, join_pipe);
 
   if (outer_pipe_head)
-    *outer_pipe_head = &fork_mpx->super;
+    *outer_pipe_head = fork_pipe;
   if (outer_pipe_tail)
     *outer_pipe_tail = join_pipe;
 

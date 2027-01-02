@@ -480,6 +480,38 @@ def test_changes_in_abandoned_branches_are_ignored(config, syslog_ng):
     assert file_final.read_log() == '{"common":"common","iffalse":"false"}'
 
 
+def test_changes_in_abandoned_elif_branches_are_ignored(config, syslog_ng):
+    (_, _, file_final) = create_config(
+        config, init_exprs=[
+            """
+                declare declared = ["init"];
+                $message_tied = ["init"];
+            """,
+        ], init_log_exprs=[
+            """
+    if {
+        filterx { declared += ["if"]; $message_tied += ["if"]; false; };
+    } elif {
+        filterx { declared += ["elif-1"]; $message_tied += ["elif-1"]; };
+        filterx { declared += ["elif-1b"]; $message_tied += ["elif-1b"]; false; };
+    } elif {
+        filterx { declared += ["elif-2"]; $message_tied += ["elif-2"]; };
+    } else {
+        filterx { declared += ["else"]; $message_tied += ["else"]; };
+    };
+            """,
+        ], final_exprs=[
+            """
+                $MSG = {"declared": declared, "message_tied": $message_tied};
+            """,
+        ],
+    )
+    syslog_ng.start(config)
+
+    assert file_final.get_stats()["processed"] == 1
+    assert file_final.read_log() == '{"declared":["init","elif-2"],"message_tied":["init","elif-2"]}'
+
+
 def test_sync_through_linear_filterx_block_chain(config, syslog_ng):
     (file_true, file_false, _) = create_config(
         config, [
