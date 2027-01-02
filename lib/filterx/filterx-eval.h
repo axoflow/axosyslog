@@ -201,6 +201,16 @@ void filterx_eval_enable_failure_info(FilterXEvalContext *context, gboolean coll
 void filterx_eval_clear_failure_info(FilterXEvalContext *context);
 GArray *filterx_eval_get_failure_info(FilterXEvalContext *context);
 
+/* filterx_eval_update_error_location_from_expr() for a caller that has the context */
+static inline void
+filterx_eval_update_error_location_in_context(FilterXEvalContext *context, FilterXExpr *expr)
+{
+  if (G_LIKELY(context->error_count))
+    filterx_error_update_location_from_expr(&context->errors[context->error_count - 1], expr);
+  else
+    filterx_eval_update_error_location_from_expr(expr);
+}
+
 /* Drops every error collected so far, logging them first in debug mode.
  * Evaluation stops at the first failure that is not suppressed, so whatever
  * is there when an expression suppresses its own failure can be dropped. */

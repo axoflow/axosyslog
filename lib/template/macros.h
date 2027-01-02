@@ -128,6 +128,7 @@ gboolean log_macro_expand(gint id, LogTemplateEvalOptions *options,
                           GString *result, LogMessageValueType *type);
 gboolean log_macro_expand_simple(gint id, const LogMessage *msg,
                                  GString *result, LogMessageValueType *type);
+gboolean log_macro_get_integer(gint id, const LogMessage *msg, gint64 *value);
 
 void log_macros_global_init(void);
 void log_macros_global_deinit(void);

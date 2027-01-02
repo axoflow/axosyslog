@@ -27,6 +27,7 @@
 #include "object-primitive.h"
 #include "object-extractor.h"
 #include "filterx-eval.h"
+#include "filterx-private.h"
 #include "stats/stats-prometheus.h"
 #include "stats/stats-cluster.h"
 #include "scratch-buffers.h"
@@ -450,6 +451,18 @@ filterx_simple_function_dedup_metrics_labels(FilterXExpr *s, FilterXObject *args
   typed_obj = (FilterXObjectMetricsLabels *) filterx_ref_unwrap_rw(obj);
   _dedup(typed_obj);
   return filterx_boolean_new(TRUE);
+}
+
+/* changes its argument in place, so it is not a simple function, those only read their arguments */
+FilterXExpr *
+filterx_function_dedup_metrics_labels_new(FilterXFunctionArgs *args, GError **error)
+{
+  FilterXExpr *self = filterx_simple_function_new("dedup_metrics_labels", args,
+                                                  filterx_simple_function_dedup_metrics_labels, error);
+
+  if (self)
+    self->effects |= FXE_WRITE;
+  return self;
 }
 
 FILTERX_DEFINE_TYPE(metrics_labels, FILTERX_TYPE_NAME(mapping),

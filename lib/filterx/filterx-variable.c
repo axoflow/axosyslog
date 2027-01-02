@@ -33,12 +33,3 @@ filterx_map_varname_to_handle(const gchar *name, FilterXVariableType type)
     return (FilterXVariableHandle) nv_handle;
   return (FilterXVariableHandle) nv_handle | FILTERX_HANDLE_FLOATING_BIT;
 }
-
-void
-filterx_variable_init_instance(FilterXVariable *v,
-                               FilterXVariableType variable_type,
-                               FilterXVariableHandle handle)
-{
-  v->variable_type = variable_type;
-  v->handle = handle;
-}

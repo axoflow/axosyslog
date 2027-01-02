@@ -48,6 +48,19 @@ filterx_error_set_expr(FilterXError *error, FilterXExpr *expr)
 }
 
 static inline void
+filterx_error_update_location_from_expr(FilterXError *error, FilterXExpr *expr)
+{
+  /* we are propagating expr to the error if:
+   *
+   *   1) the expr associated with the error is unset
+   *   2) the expr associated with the error does not have a location
+   *   3) the expr is a statement
+   */
+  if ((!error->expr || !error->expr->lloc || expr->statement) && expr->lloc)
+    filterx_error_set_expr(error, expr);
+}
+
+static inline void
 filterx_error_set_values(FilterXError *error, const gchar *message, FilterXObject *object)
 {
   error->message = message;

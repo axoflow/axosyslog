@@ -459,6 +459,37 @@ log_macro_expand_date_time(gint id,
 }
 
 gboolean
+log_macro_get_integer(gint id, const LogMessage *msg, gint64 *value)
+{
+  switch (id)
+    {
+    case M_FACILITY_NUM:
+      *value = (msg->pri & SYSLOG_FACMASK) >> 3;
+      return TRUE;
+    case M_SEVERITY_NUM:
+      *value = msg->pri & SYSLOG_PRIMASK;
+      return TRUE;
+    case M_SOURCE_PORT:
+      *value = _is_message_dest_an_ip_address(msg) ? g_sockaddr_get_port(msg->saddr) : 0;
+      return TRUE;
+    case M_DEST_PORT:
+      *value = _is_message_dest_an_ip_address(msg) ? g_sockaddr_get_port(msg->daddr) : 0;
+      return TRUE;
+    case M_IP_PROTOCOL:
+      *value = _get_originating_ip_protocol(msg);
+      return TRUE;
+    case M_PROTOCOL:
+      *value = msg->proto;
+      return TRUE;
+    case M_RAWMSG_SIZE:
+      *value = msg->recvd_rawmsg_size;
+      return TRUE;
+    default:
+      return FALSE;
+    }
+}
+
+gboolean
 log_macro_expand(gint id, LogTemplateEvalOptions *options, const LogMessage *msg,
                  GString *result, LogMessageValueType *type)
 {
@@ -482,12 +513,6 @@ log_macro_expand(gint id, LogTemplateEvalOptions *options, const LogMessage *msg
         }
       break;
     }
-    case M_FACILITY_NUM:
-    {
-      t = LM_VT_INTEGER;
-      format_uint32_padded(result, 0, 0, 10, (msg->pri & SYSLOG_FACMASK) >> 3);
-      break;
-    }
     case M_SEVERITY:
     {
       /* level */
@@ -503,12 +528,6 @@ log_macro_expand(gint id, LogTemplateEvalOptions *options, const LogMessage *msg
           format_uint32_padded(result, 0, 0, 10, msg->pri & SYSLOG_PRIMASK);
         }
 
-      break;
-    }
-    case M_SEVERITY_NUM:
-    {
-      t = LM_VT_INTEGER;
-      format_uint32_padded(result, 0, 0, 10, msg->pri & SYSLOG_PRIMASK);
       break;
     }
     case M_TAG:
@@ -645,22 +664,6 @@ log_macro_expand(gint id, LogTemplateEvalOptions *options, const LogMessage *msg
       g_string_append(result, ip);
       break;
     }
-    case M_DEST_PORT:
-    {
-      gint port;
-
-      if (_is_message_dest_an_ip_address(msg))
-        {
-          port = g_sockaddr_get_port(msg->daddr);
-        }
-      else
-        {
-          port = 0;
-        }
-      t = LM_VT_INTEGER;
-      format_uint32_padded(result, 0, 0, 10, port);
-      break;
-    }
     case M_PEER_PORT:
     {
       if (log_msg_is_value_set(msg, LM_V_PEER_PORT))
@@ -671,45 +674,27 @@ log_macro_expand(gint id, LogTemplateEvalOptions *options, const LogMessage *msg
           g_string_append_len(result, port, len);
           break;
         }
+      id = M_SOURCE_PORT;
       /* fallthrough */
     }
+    case M_FACILITY_NUM:
+    case M_SEVERITY_NUM:
     case M_SOURCE_PORT:
-    {
-      gint port;
-
-      if (_is_message_dest_an_ip_address(msg))
-        {
-          port = g_sockaddr_get_port(msg->saddr);
-        }
-      else
-        {
-          port = 0;
-        }
-      t = LM_VT_INTEGER;
-      format_uint32_padded(result, 0, 0, 10, port);
-      break;
-    }
+    case M_DEST_PORT:
     case M_IP_PROTOCOL:
-    {
-      t = LM_VT_INTEGER;
-      format_uint32_padded(result, 0, 0, 10, _get_originating_ip_protocol(msg));
-      break;
-    }
     case M_PROTOCOL:
+    case M_RAWMSG_SIZE:
     {
+      gint64 value = 0;
+
+      log_macro_get_integer(id, msg, &value);
       t = LM_VT_INTEGER;
-      format_uint32_padded(result, 0, 0, 10, msg->proto);
+      format_uint32_padded(result, 0, 0, 10, value);
       break;
     }
     case M_PROTOCOL_NAME:
     {
       g_string_append(result, _get_protocol_name(msg->proto));
-      break;
-    }
-    case M_RAWMSG_SIZE:
-    {
-      t = LM_VT_INTEGER;
-      format_uint32_padded(result, 0, 0, 10, msg->recvd_rawmsg_size);
       break;
     }
     case M_SEQNUM:
