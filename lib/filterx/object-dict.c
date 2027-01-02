@@ -483,9 +483,13 @@ _object_clone(FilterXObject *o, gboolean dup)
 
 static void
 _table_clone_index(FilterXDictTable *target, FilterXDictTable *source, FilterXObject *container,
-                   FilterXObject *child_of_interest, gboolean dup)
+                   FilterXObject *child_of_interest, gboolean dup, gboolean source_is_frozen)
 {
   memcpy(&target->indices, &source->indices, target->size * target->element_size);
+
+  /* the keys and values of a frozen dict are frozen too, which are neither copied nor counted */
+  if (source_is_frozen && !dup && !child_of_interest)
+    return;
 
   FilterXDictEntrySlot max = target->entries_num;
   FilterXDictEntry *ep = _table_get_entries(target);
@@ -522,7 +526,7 @@ _table_clone_index(FilterXDictTable *target, FilterXDictTable *source, FilterXOb
 
 static void
 _table_clone(FilterXDictTable *target, FilterXDictTable *source, FilterXObject *container,
-             FilterXObject *child_of_interest, gboolean dup)
+             FilterXObject *child_of_interest, gboolean dup, gboolean source_is_frozen)
 {
   g_assert(target->size == source->size);
 
@@ -531,7 +535,7 @@ _table_clone(FilterXDictTable *target, FilterXDictTable *source, FilterXObject *
   /* the entries past entries_num are not initialized, see _table_insert() */
   memcpy(_table_get_entries(target), _table_get_entries(source), source->entries_num * sizeof(FilterXDictEntry));
 
-  _table_clone_index(target, source, container, child_of_interest, dup);
+  _table_clone_index(target, source, container, child_of_interest, dup, source_is_frozen);
 }
 
 /* @release is FALSE for a table embedded in the dict object */
@@ -847,7 +851,7 @@ _filterx_dict_clone_container(FilterXObject *s, FilterXObject *container, Filter
   if (!filterx_eval_alloc_size_supported(sizeof(FilterXDictObject) + table_alloc_size))
     {
       FilterXDictTable *table = _table_new(table_size);
-      _table_clone(table, self->table, container, child_of_interest, dup);
+      _table_clone(table, self->table, container, child_of_interest, dup, filterx_object_is_preserved(s));
       return _filterx_dict_new_bare_with_table(table);
     }
 
@@ -857,7 +861,7 @@ _filterx_dict_clone_container(FilterXObject *s, FilterXObject *container, Filter
   clone->table = (FilterXDictTable *) (clone + 1);
   _table_init_without_index(clone->table, table_size);
 
-  _table_clone(clone->table, self->table, container, child_of_interest, dup);
+  _table_clone(clone->table, self->table, container, child_of_interest, dup, filterx_object_is_preserved(s));
   return &clone->super.super;
 }
 
