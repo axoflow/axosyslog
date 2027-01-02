@@ -747,12 +747,14 @@ void
 filterx_string_global_init(void)
 {
   fx_string_cache[FILTERX_STRING_ZERO_LENGTH] = &_string_new("", 0, NULL)->super;
+  filterx_string_mark_safe_without_json_escaping(fx_string_cache[FILTERX_STRING_ZERO_LENGTH]);
   filterx_object_hibernate(fx_string_cache[FILTERX_STRING_ZERO_LENGTH]);
 
   for (gint i = 0; i < 10; i++)
     {
       gchar number[2] = { i+'0', 0 };
       fx_string_cache[FILTERX_STRING_NUMBER0+i] = &_string_new(number, 1, NULL)->super;
+      filterx_string_mark_safe_without_json_escaping(fx_string_cache[FILTERX_STRING_NUMBER0+i]);
       filterx_object_hibernate(fx_string_cache[FILTERX_STRING_NUMBER0+i]);
     }
 }
