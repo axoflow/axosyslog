@@ -63,22 +63,6 @@
 /* one chunk of memory we allocate at once */
 
 
-#define ALIGN_SIZE(x) (((x) + 0xF) & ~0xF)
-
-static inline gpointer
-filterx_area_alloc(FilterXArea *self, gsize new_size)
-{
-  gsize alloc_size = ALIGN_SIZE(new_size);
-
-  /* no more space here */
-  if (self->size < self->used + alloc_size)
-    return NULL;
-
-  gpointer res = &self->mem[self->used];
-  self->used += alloc_size;
-  return res;
-}
-
 static void
 filterx_area_reset(FilterXArea *self, gsize pos)
 {
@@ -118,12 +102,20 @@ filterx_area_free(FilterXArea *self)
 
 /* per thread state */
 
+static inline void
+_set_active_area(FilterXAllocator *allocator, gint index)
+{
+  allocator->active_area = index;
+  allocator->active = index < (gint) allocator->areas->len ? g_ptr_array_index(allocator->areas, index) : NULL;
+}
+
 /* the next area in the doubling sequence, but at least large enough to hold
  * a @needed sized allocation */
-static FilterXArea *
+static void
 _create_new_area(FilterXAllocator *allocator, gsize needed)
 {
-  gsize size = MAX(allocator->next_area_size, pow2(round_to_log2(sizeof(FilterXArea) + ALIGN_SIZE(needed))));
+  gsize size = MAX(allocator->next_area_size,
+                   pow2(round_to_log2(sizeof(FilterXArea) + FILTERX_ALLOCATOR_ALIGN_SIZE(needed))));
 
   FilterXArea *area = filterx_area_new(size);
   g_ptr_array_add(allocator->areas, area);
@@ -132,7 +124,6 @@ _create_new_area(FilterXAllocator *allocator, gsize needed)
     allocator->next_area_size = MIN(size * 2, FILTERX_ALLOCATOR_DEFAULT_AREA_SIZE);
   else
     allocator->next_area_size = size;
-  return area;
 }
 
 /* The active area is full, or there is none yet: the areas kept from
@@ -142,43 +133,23 @@ _create_new_area(FilterXAllocator *allocator, gsize needed)
  *
  * Kept out of line: inlined, its locals made every allocation save and
  * restore more registers, while it only runs once per area. */
-static __attribute__((noinline)) gpointer
-_malloc_from_next_area(FilterXAllocator *allocator, gsize size)
+__attribute__((noinline)) gpointer
+filterx_allocator_malloc_from_next_area(FilterXAllocator *allocator, gsize size)
 {
-  FilterXArea *area;
   gpointer res = NULL;
 
   while (!res)
     {
-      if (allocator->areas->len > 0)
-        allocator->active_area++;
+      gint next = allocator->areas->len > 0 ? allocator->active_area + 1 : 0;
 
-      if (allocator->active_area == allocator->areas->len)
-        {
-          area = _create_new_area(allocator, size);
-        }
+      if (next == allocator->areas->len)
+        _create_new_area(allocator, size);
       else
-        {
-          area = g_ptr_array_index(allocator->areas, allocator->active_area);
-          filterx_area_reset(area, 0);
-        }
-      res = filterx_area_alloc(area, size);
+        filterx_area_reset(g_ptr_array_index(allocator->areas, next), 0);
+
+      _set_active_area(allocator, next);
+      res = filterx_area_alloc(allocator->active, size);
     }
-  return res;
-}
-
-gpointer
-filterx_allocator_malloc(FilterXAllocator *allocator, gsize size, gsize zero_size)
-{
-  gpointer res = NULL;
-
-  g_assert(filterx_allocator_alloc_size_supported(allocator, size));
-
-  if (G_LIKELY(allocator->areas->len > 0))
-    res = filterx_area_alloc(g_ptr_array_index(allocator->areas, allocator->active_area), size);
-  if (G_UNLIKELY(!res))
-    res = _malloc_from_next_area(allocator, size);
-  memset(res, 0, ALIGN_SIZE(zero_size));
   return res;
 }
 
@@ -217,8 +188,7 @@ filterx_allocator_shrink_for_debug_purposes(FilterXAllocator *allocator, FilterX
 {
   /* free all the areas past the current one */
   g_ptr_array_set_size(allocator->areas, pos->area + 1);
-  FilterXArea *area = g_ptr_array_index(allocator->areas, pos->area);
-  filterx_area_shrink_for_debug_purposes(area, pos->area_used);
+  filterx_area_shrink_for_debug_purposes(allocator->active, pos->area_used);
 }
 #endif
 
@@ -240,13 +210,12 @@ filterx_allocator_restore_position(FilterXAllocator *allocator, FilterXAllocator
       if (pos->area < 0)
         pos = &pos_zero;
 
+      _set_active_area(allocator, pos->area);
 #if !SYSLOG_NG_ENABLE_DEBUG
-      FilterXArea *area = g_ptr_array_index(allocator->areas, pos->area);
-      filterx_area_reset(area, pos->area_used);
+      filterx_area_reset(allocator->active, pos->area_used);
 #else
       filterx_allocator_shrink_for_debug_purposes(allocator, pos);
 #endif
-      allocator->active_area = pos->area;
     }
 }
 
@@ -264,10 +233,10 @@ filterx_allocator_empty(FilterXAllocator *allocator)
                 evt_tag_int("used", area->used));
       filterx_area_reset(area, 0);
     }
-  allocator->active_area = 0;
 #if SYSLOG_NG_ENABLE_DEBUG
   g_ptr_array_set_size(allocator->areas, 0);
 #endif
+  _set_active_area(allocator, 0);
 }
 
 /* worker threads have a stable index, reused across thread lifetimes, so
@@ -293,7 +262,7 @@ filterx_allocator_init_ext(FilterXAllocator *allocator, guint16 id, gsize initia
   g_assert(initial_area_size > sizeof(FilterXArea));
 
   allocator->areas = g_ptr_array_new_full(16, (GDestroyNotify) filterx_area_free);
-  allocator->active_area = 0;
+  _set_active_area(allocator, 0);
   allocator->position_index = 0;
   allocator->id = id;
   allocator->next_area_size = initial_area_size;
@@ -314,4 +283,5 @@ filterx_allocator_clear(FilterXAllocator *allocator)
   if (allocator->areas)
     g_ptr_array_free(allocator->areas, TRUE);
   allocator->areas = NULL;
+  allocator->active = NULL;
 }

@@ -199,7 +199,9 @@ struct _FilterXObject
    *
    *     floating_ref      -- object is a FilterXRef that is floating
    *
-   *     early_allocation  -- object was allocated during compile time
+   *     early_allocation  -- object was allocated during compile time, only
+   *                          set in debug builds, see
+   *                          filterx_object_check_early_allocation()
    *
    *     early_allocation_checked -- the early_allocation check was already done
    *

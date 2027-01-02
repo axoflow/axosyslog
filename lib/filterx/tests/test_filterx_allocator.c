@@ -107,6 +107,12 @@ Test(filterx_allocator, position_restore_reuses_kept_areas_and_skips_the_too_sma
 
   filterx_allocator_restore_position(&allocator, &pos);
 
+#if !SYSLOG_NG_ENABLE_DEBUG
+  /* this would fit the rest of the third area too */
+  gpointer small = filterx_allocator_malloc(&allocator, 64, 16);
+  cr_assert(_within_area(&allocator, 0, small));
+#endif
+
   gpointer p = filterx_allocator_malloc(&allocator, 900, 16);
 #if SYSLOG_NG_ENABLE_DEBUG
   /* a debug build drops the areas past the restored position (so that a
@@ -122,6 +128,27 @@ Test(filterx_allocator, position_restore_reuses_kept_areas_and_skips_the_too_sma
   cr_assert(_within_area(&allocator, 2, p));
   cr_assert_eq(allocator.active_area, 2);
 #endif
+
+  filterx_allocator_clear(&allocator);
+}
+
+Test(filterx_allocator, first_allocation_after_emptying_is_in_the_first_area)
+{
+  FilterXAllocator allocator = { 0 };
+
+  filterx_allocator_init_ext(&allocator, FILTERX_ALLOCATOR_ID_PRIVATE, 256);
+
+  /* the third one opens a second area, which has room for a fourth */
+  filterx_allocator_malloc(&allocator, 100, 100);
+  filterx_allocator_malloc(&allocator, 100, 100);
+  filterx_allocator_malloc(&allocator, 100, 100);
+  cr_assert_eq(allocator.areas->len, 2);
+
+  filterx_allocator_empty(&allocator);
+
+  gpointer p = filterx_allocator_malloc(&allocator, 100, 100);
+  cr_assert(_within_area(&allocator, 0, p));
+  cr_assert_eq(allocator.active_area, 0);
 
   filterx_allocator_clear(&allocator);
 }

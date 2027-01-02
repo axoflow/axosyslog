@@ -24,6 +24,7 @@
 #define FILTERX_ALLOCATOR_H_INCLUDED
 
 #include "syslog-ng.h"
+#include <string.h>
 
 /*
  * Allocator identity, recorded in every object allocated (see
@@ -50,6 +51,8 @@ typedef struct _FilterXArea
 typedef struct _FilterXAllocator
 {
   GPtrArray *areas;
+  /* areas[active_area], NULL while there is no area */
+  FilterXArea *active;
   gint active_area;
   gint position_index;
   guint16 id;
@@ -69,8 +72,6 @@ void filterx_allocator_save_position(FilterXAllocator *allocator, FilterXAllocat
 void filterx_allocator_restore_position(FilterXAllocator *allocator, FilterXAllocatorPosition *pos);
 void filterx_allocator_empty(FilterXAllocator *allocator);
 
-gpointer filterx_allocator_malloc(FilterXAllocator *allocator, gsize size, gsize zero_size);
-
 /* the calling thread's arena: its id is derived from the thread, areas start
  * at the default size.  Idempotent, like before. */
 void filterx_allocator_init(FilterXAllocator *allocator);
@@ -84,6 +85,41 @@ static inline gboolean
 filterx_allocator_alloc_size_supported(FilterXAllocator *allocator, gsize alloc_size)
 {
   return alloc_size <= FILTERX_ALLOCATOR_MAX_ALLOC_SIZE;
+}
+
+#define FILTERX_ALLOCATOR_ALIGN_SIZE(x) (((x) + 0xF) & ~0xF)
+
+static inline gpointer
+filterx_area_alloc(FilterXArea *self, gsize new_size)
+{
+  gsize alloc_size = FILTERX_ALLOCATOR_ALIGN_SIZE(new_size);
+
+  /* no more space here */
+  if (self->size < self->used + alloc_size)
+    return NULL;
+
+  gpointer res = &self->mem[self->used];
+  self->used += alloc_size;
+  return res;
+}
+
+gpointer filterx_allocator_malloc_from_next_area(FilterXAllocator *allocator, gsize size);
+
+/* inline, so that the compiler can clear a constant @zero_size without
+ * calling memset() */
+static inline gpointer
+filterx_allocator_malloc(FilterXAllocator *allocator, gsize size, gsize zero_size)
+{
+  gpointer res = NULL;
+
+  g_assert(filterx_allocator_alloc_size_supported(allocator, size));
+
+  if (G_LIKELY(allocator->active))
+    res = filterx_area_alloc(allocator->active, size);
+  if (G_UNLIKELY(!res))
+    res = filterx_allocator_malloc_from_next_area(allocator, size);
+  memset(res, 0, FILTERX_ALLOCATOR_ALIGN_SIZE(zero_size));
+  return res;
 }
 
 #endif
