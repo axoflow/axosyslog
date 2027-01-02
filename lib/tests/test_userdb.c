@@ -49,6 +49,34 @@ Test(user_db, resolve_non_existing_user)
   cr_assert(not(resolve_user("", &uid)));
 }
 
+Test(user_db, resolve_primary_group)
+{
+  gchar *name = NULL;
+  gint gid = -1;
+
+  cr_assert(resolve_primary_group("root", 0, &name, &gid));
+  cr_assert(eq(str, name, "root"));
+  cr_assert(eq(int, gid, 0));
+  g_free(name);
+
+  name = NULL;
+  gid = -1;
+  cr_assert(resolve_primary_group("0", 0, &name, &gid));
+  cr_assert(eq(str, name, "root"));
+  cr_assert(eq(int, gid, 0));
+  g_free(name);
+}
+
+Test(user_db, resolve_primary_group_of_non_existing_user)
+{
+  gchar *name = NULL;
+  gint gid = -1;
+
+  cr_assert(not(resolve_primary_group("nemtudom", 1999999999, &name, &gid)));
+  cr_assert_null(name);
+  cr_assert(eq(int, gid, -1));
+}
+
 Test(user_db, resolve_group)
 {
   gint gid;

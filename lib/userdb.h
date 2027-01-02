@@ -28,6 +28,7 @@
 
 /* deliberately using gint here as the extremal values may not fit into uid_t/gid_t */
 gboolean resolve_user(const char *user, gint *uid);
+gboolean resolve_primary_group(const char *user, gint uid, gchar **name, gint *gid);
 gboolean resolve_group(const char *group, gint *gid);
 gboolean resolve_user_group(char *arg, gint *uid, gint *gid);
 
