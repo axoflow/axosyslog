@@ -108,7 +108,7 @@ error:
 FilterXExpr *
 filterx_function_format_leef_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionEventFormatFormatter *self = g_new0(FilterXFunctionEventFormatFormatter, 1);
+  FilterXFunctionEventFormatFormatter *self = filterx_expr_alloc(FilterXFunctionEventFormatFormatter);
 
   if (!filterx_function_event_format_formatter_init_instance(self, "format_leef", args, &leef_v1_cfg, error))
     {

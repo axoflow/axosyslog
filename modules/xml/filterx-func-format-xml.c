@@ -357,7 +357,7 @@ _format_xml_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_function_format_xml_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionFormatXML *self = g_new0(FilterXFunctionFormatXML, 1);
+  FilterXFunctionFormatXML *self = filterx_expr_alloc(FilterXFunctionFormatXML);
 
   filterx_function_init_instance(&self->super, "format_xml", FXE_READ);
   self->super.super.eval = _eval;

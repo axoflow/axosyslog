@@ -64,7 +64,7 @@ typedef struct FilterXFunctionParseCEF_
 FilterXExpr *
 filterx_function_parse_cef_new(FilterXFunctionArgs *args, GError **err)
 {
-  FilterXFunctionParseCEF *self = g_new0(FilterXFunctionParseCEF, 1);
+  FilterXFunctionParseCEF *self = filterx_expr_alloc(FilterXFunctionParseCEF);
 
   if (!filterx_function_parser_init_instance(&self->super, "parse_cef", args, &cef_cfg, err))
     goto error;

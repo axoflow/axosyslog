@@ -28,7 +28,7 @@
 FilterXExpr *
 filterx_function_format_cef_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionEventFormatFormatter *self = g_new0(FilterXFunctionEventFormatFormatter, 1);
+  FilterXFunctionEventFormatFormatter *self = filterx_expr_alloc(FilterXFunctionEventFormatFormatter);
 
   if (!filterx_function_event_format_formatter_init_instance(self, "format_cef", args, &cef_cfg, error))
     {

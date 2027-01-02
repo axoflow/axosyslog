@@ -596,7 +596,7 @@ _parse_csv_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_function_parse_csv_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionParseCSV *self = g_new0(FilterXFunctionParseCSV, 1);
+  FilterXFunctionParseCSV *self = filterx_expr_alloc(FilterXFunctionParseCSV);
 
   filterx_function_init_instance(&self->super, "parse_csv", FXE_READ);
   self->super.super.eval = _eval_parse_csv;

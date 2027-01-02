@@ -295,7 +295,7 @@ _format_kv_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_function_format_kv_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionFormatKV *self = g_new0(FilterXFunctionFormatKV, 1);
+  FilterXFunctionFormatKV *self = filterx_expr_alloc(FilterXFunctionFormatKV);
 
   filterx_function_init_instance(&self->super, "format_kv", FXE_READ);
   self->super.super.eval = _eval;
