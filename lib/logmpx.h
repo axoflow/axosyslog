@@ -48,6 +48,7 @@ typedef struct _LogMultiplexer
 } LogMultiplexer;
 
 void log_multiplexer_add_next_hop(LogMultiplexer *self, LogPipe *next_hop);
+void log_multiplexer_prepend_next_hop(LogMultiplexer *self, LogPipe *next_hop);
 void log_multiplexer_disable_delivery_propagation(LogMultiplexer *self);
 
 LogMultiplexer *log_multiplexer_new(GlobalConfig *cfg);

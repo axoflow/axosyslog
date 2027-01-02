@@ -31,6 +31,14 @@ log_multiplexer_add_next_hop(LogMultiplexer *self, LogPipe *next_hop)
 }
 
 void
+log_multiplexer_prepend_next_hop(LogMultiplexer *self, LogPipe *next_hop)
+{
+  g_ptr_array_add(self->next_hops, NULL);
+  memmove(&self->next_hops->pdata[1], &self->next_hops->pdata[0], (self->next_hops->len - 1) * sizeof(gpointer));
+  self->next_hops->pdata[0] = next_hop;
+}
+
+void
 log_multiplexer_disable_delivery_propagation(LogMultiplexer *self)
 {
   self->delivery_propagation = FALSE;
