@@ -117,7 +117,7 @@ filterx_env_new(void)
   FilterXEnvironment *self = g_new0(FilterXEnvironment, 1);
 
   g_atomic_counter_set(&self->ref_cnt, 1);
-  self->weak_refs = g_ptr_array_new_full(32, (GDestroyNotify) filterx_object_unref);
+  self->weak_refs = g_ptr_array_new_full(32, (GDestroyNotify) filterx_eval_release_weak_ref);
   return self;
 }
 

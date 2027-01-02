@@ -62,7 +62,10 @@ _add_pair_to_list(FilterXObject *key, FilterXObject *value, gpointer user_data)
       goto exit;
     }
 
-  if (!filterx_object_setattr(pair, self->value_name_object, &value))
+  FilterXObject *value_copy = filterx_object_copy(value);
+  gboolean value_stored = filterx_object_setattr(pair, self->value_name_object, &value_copy);
+  filterx_object_unref(value_copy);
+  if (!value_stored)
     {
       filterx_eval_push_error_static_info("Failed to add pair to list",
                                           "Failed to add value to pair");

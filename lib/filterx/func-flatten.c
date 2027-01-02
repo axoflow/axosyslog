@@ -137,7 +137,7 @@ _collect_modifications_from_elem(FilterXObject *key, FilterXObject *value, gpoin
 
   g_array_set_size(flattened_kvs, flattened_kvs->len+1);
   FilterXFunctionFlattenKV *kv = &g_array_index(flattened_kvs, FilterXFunctionFlattenKV, flattened_kvs->len-1);
-  _kv_init(kv, flat_key, filterx_object_ref(value));
+  _kv_init(kv, flat_key, filterx_object_copy(value));
 
   g_string_truncate(key_buffer, orig_len);
   return TRUE;
@@ -171,17 +171,6 @@ _add_kvs(FilterXFunctionFlatten *self, FilterXObject *dict, GArray *kvs)
   for (guint i = 0; i < kvs->len; i++)
     {
       FilterXFunctionFlattenKV *kv = &g_array_index(kvs, FilterXFunctionFlattenKV, i);
-
-      /*
-       * NOTE: Normally we would need to filterx_object_copy() the object
-       * here to ensure we have a separate copy-on-write instance of it.
-       * However, we already "own" our own a FilterXRef to it, in a different
-       * location of the dict. We are basically moving that FilterXRef from one spot to another:
-       *   1) removing the other ref in _remove_keys()
-       *   2) adding it here
-       *
-       * With that said, just taking a simple object reference suffices.
-       */
       gboolean success = filterx_object_set_subscript(dict, kv->key, &kv->value);
 
       if (!success)
