@@ -188,7 +188,7 @@ _expr_wrapper_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_expr_wrapper_new(FilterXExpr *expr)
 {
-  FilterXExprWrapperExpr *self = g_new0(FilterXExprWrapperExpr, 1);
+  FilterXExprWrapperExpr *self = filterx_expr_alloc(FilterXExprWrapperExpr);
 
   filterx_expr_init_instance(&self->super, "expr-wrapper", FXE_READ);
   self->super.eval = _expr_wrapper_eval;
@@ -230,7 +230,7 @@ _object_expr_free(FilterXExpr *s)
 FilterXExpr *
 filterx_object_expr_new(FilterXObject *object)
 {
-  FilterXObjectExpr *self = g_new0(FilterXObjectExpr, 1);
+  FilterXObjectExpr *self = filterx_expr_alloc(FilterXObjectExpr);
 
   filterx_expr_init_instance(&self->super, "object-expr", FXE_READ);
   self->super.eval = _object_expr_eval;
@@ -273,7 +273,7 @@ _dummy_error_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_dummy_error_new(const gchar *msg)
 {
-  FilterXDummyError *self = g_new0(FilterXDummyError, 1);
+  FilterXDummyError *self = filterx_expr_alloc(FilterXDummyError);
   self->msg = g_strdup(msg);
   filterx_expr_init_instance(&self->super, "dummy", FXE_READ);
   self->super.eval = _eval;
