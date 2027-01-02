@@ -101,10 +101,23 @@ _filterx_type_init_methods(FilterXType *type)
     }
 }
 
+static void
+_mark_supertypes(FilterXType *type)
+{
+  FilterXType *super_type = type->super_type;
+
+  while (super_type && !super_type->has_subtypes)
+    {
+      super_type->has_subtypes = TRUE;
+      super_type = super_type->super_type;
+    }
+}
+
 void
 filterx_type_init(FilterXType *type)
 {
   _filterx_type_init_methods(type);
+  _mark_supertypes(type);
 
   if (!filterx_type_register(type->name, type))
     msg_error("Reregistering filterx type", evt_tag_str("name", type->name));

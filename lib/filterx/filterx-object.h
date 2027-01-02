@@ -41,7 +41,9 @@ struct _FilterXType
   FilterXType *super_type;
   const gchar *name;
   const gchar *ref_name;
-  guint8 is_mutable:1, is_abstract:1;
+
+  /* has_subtypes: set by filterx_type_init() of a subtype */
+  guint8 is_mutable:1, is_abstract:1, has_subtypes:1;
 
   /* WARNING: adding a new method here requires an implementation in FilterXRef as well */
   FilterXObject *(*unmarshal)(FilterXObject *self);
@@ -105,13 +107,6 @@ static inline gboolean
 filterx_type_is_ref(FilterXType *type)
 {
   return type == &FILTERX_TYPE_NAME(ref);
-}
-
-/* can instances of this type support copy-on-write (cow)? */
-static inline gboolean
-filterx_type_is_cowable(FilterXType *type)
-{
-  return type->is_mutable && !filterx_type_is_ref(type);
 }
 
 /* FilterXObject refcount ranges.  The ref count for the objects is special
@@ -209,6 +204,8 @@ struct _FilterXObject
    *
    *     flags             -- to be used by descendant types
    *
+   *     is_ref            -- object is a FilterXRef
+   *
    */
   /* a field of its own, not a bitfield: it is written for every object
    * allocated and read on every store, a plain load or store is cheaper
@@ -217,6 +214,9 @@ struct _FilterXObject
   guint16 weak_referenced:1, is_dirty:1, floating_ref:1,
           early_allocation:1, early_allocation_checked:1, is_nvtable_backed:1, is_hashable:1, flags:5;
   volatile guint32 hash;
+  /* not a bitfield: the bitfields of a shared object can be written while
+   * another thread checks if the object is an xref */
+  gboolean is_ref;
   FilterXType *type;
 };
 
@@ -262,13 +262,17 @@ filterx_object_init_instance(FilterXObject *self, FilterXType *type)
 static inline gboolean
 filterx_object_is_ref(FilterXObject *self)
 {
-  return filterx_type_is_ref(self->type);
+#if SYSLOG_NG_ENABLE_DEBUG
+  g_assert(self->is_ref == filterx_type_is_ref(self->type));
+#endif
+  return self->is_ref;
 }
 
+/* does this object support copy-on-write (cow)? */
 static inline gboolean
 filterx_object_is_cowable(FilterXObject *object)
 {
-  return filterx_type_is_cowable(object->type);
+  return object->type->is_mutable && !filterx_object_is_ref(object);
 }
 
 static inline gboolean
@@ -279,6 +283,8 @@ _filterx_object_is_type(FilterXObject *object, FilterXType *type)
     {
       return TRUE;
     }
+  if (!type->has_subtypes)
+    return FALSE;
   self_type = self_type->super_type;
   while (self_type)
     {
