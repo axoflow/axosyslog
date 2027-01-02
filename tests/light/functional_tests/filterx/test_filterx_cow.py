@@ -763,6 +763,26 @@ def test_dict_to_pairs_value_child_writes_cause_clone(config, syslog_ng):
     assert file_true.read_log() == """[{"key_1":{"nested":"changed in d"}},[{"key":"key_1","value":{"nested":"changed in p"}}]]"""
 
 
+def test_list_writes_after_a_copy_is_flattened_land_in_the_original(config, syslog_ng):
+    (file_true, file_false, _) = create_config(
+        config, [
+            """
+                runtime_value = 'orig';
+                d = {'child': {'list': [runtime_value]}};
+                d2 = d;
+                flatten(d2);
+                d.child.list[0] = 'changed';
+                $MSG = [d, d2];
+            """,
+        ],
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert file_true.read_log() == """[{"child":{"list":["changed"]}},{"child.list":["orig"]}]"""
+
+
 def test_set_timestamp_and_set_pri_do_not_leak_into_sibling_paths(config, syslog_ng):
     template = "'$ISODATE $PRI\n'"
     file_a = config.create_file_destination(file_name="dest-a.log", template=template)
