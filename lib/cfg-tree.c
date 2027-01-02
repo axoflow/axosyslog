@@ -489,6 +489,22 @@ log_expr_node_conditional_is_branch_empty(LogExprNode *node)
   return node->children == NULL;
 }
 
+/* the conditional of the elif that follows @node, NULL if there is none */
+static LogExprNode *
+log_expr_node_conditional_get_elif(LogExprNode *node)
+{
+  LogExprNode *false_branch = log_expr_node_conditional_get_false_branch(node);
+
+  if (log_expr_node_conditional_is_branch_empty(false_branch))
+    return NULL;
+
+  /* the content of an else block is a sequence */
+  if (false_branch->children->layout != ENL_CONDITIONAL)
+    return NULL;
+
+  return false_branch->children;
+}
+
 /* this function locates the last dangling if, based on the very first if
  * statement in a series of ifs at the same level */
 static LogExprNode *
@@ -969,11 +985,11 @@ cfg_tree_mark_destination_failover_mpx(LogExprNode *node, LogPipe *pipe)
 
   if (node->layout == ENL_CONDITIONAL)
     {
-      LogExprNode *false_branch = log_expr_node_conditional_get_false_branch(node);
+      LogExprNode *elif = log_expr_node_conditional_get_elif(node);
       LogMultiplexer *mpx = (LogMultiplexer *) pipe;
 
-      if (false_branch->children && false_branch->children->layout == ENL_CONDITIONAL)
-        cfg_tree_mark_destination_failover_mpx(false_branch->children, g_ptr_array_index(mpx->next_hops, 1));
+      if (elif)
+        cfg_tree_mark_destination_failover_mpx(elif, g_ptr_array_index(mpx->next_hops, 1));
     }
 }
 
