@@ -106,7 +106,7 @@ _is_sdata_from_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_function_is_sdata_from_enterprise_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionIsSdataFromEnteprise *self = g_new0(FilterXFunctionIsSdataFromEnteprise, 1);
+  FilterXFunctionIsSdataFromEnteprise *self = filterx_expr_alloc(FilterXFunctionIsSdataFromEnteprise);
 
   filterx_function_init_instance(&self->super, "is_sdata_from_enterprise", FXE_READ);
 

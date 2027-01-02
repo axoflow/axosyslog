@@ -87,7 +87,7 @@ _unset_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_function_unset_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXExprUnset *self = g_new0(FilterXExprUnset, 1);
+  FilterXExprUnset *self = filterx_expr_alloc(FilterXExprUnset);
   filterx_function_init_instance(&self->super, "unset", FXE_WRITE);
 
   self->super.super.eval = _eval_unset;

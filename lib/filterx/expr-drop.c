@@ -43,7 +43,7 @@ _drop_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_expr_drop_msg(void)
 {
-  FilterXExpr *self = g_new0(FilterXExpr, 1);
+  FilterXExpr *self = filterx_expr_alloc(FilterXExpr);
   filterx_expr_init_instance(self, "drop", FXE_CONTROL);
   self->walk_children = _drop_walk;
   self->eval = _eval_drop;

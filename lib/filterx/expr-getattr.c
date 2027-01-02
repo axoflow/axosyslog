@@ -210,7 +210,7 @@ _getattr_compile(FilterXExpr *s, FilterXJIT *jit)
 FilterXExpr *
 filterx_getattr_new(FilterXExpr *operand, FilterXObject *attr_name)
 {
-  FilterXGetAttr *self = g_new0(FilterXGetAttr, 1);
+  FilterXGetAttr *self = filterx_expr_alloc(FilterXGetAttr);
 
   filterx_expr_init_instance(&self->super, FILTERX_EXPR_TYPE_NAME(getattr), FXE_READ);
   self->super.eval = _eval_getattr;

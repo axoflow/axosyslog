@@ -313,7 +313,7 @@ _extract_args(FilterXFunctionFlatten *self, FilterXFunctionArgs *args, GError **
 FilterXExpr *
 filterx_function_flatten_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionFlatten *self = g_new0(FilterXFunctionFlatten, 1);
+  FilterXFunctionFlatten *self = filterx_expr_alloc(FilterXFunctionFlatten);
 
   filterx_function_init_instance(&self->super, "flatten", FXE_WRITE);
   self->super.super.eval = _eval_fx_flatten;

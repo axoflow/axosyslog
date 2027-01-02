@@ -243,7 +243,7 @@ filterx_assign_init_instance(FilterXAssign *self, const gchar *type,
 FilterXExpr *
 filterx_assign_new(FilterXExpr *lhs, FilterXExpr *rhs)
 {
-  FilterXAssign *self = g_new0(FilterXAssign, 1);
+  FilterXAssign *self = filterx_expr_alloc(FilterXAssign);
 
   filterx_assign_init_instance(self, "assign", lhs, rhs);
   self->super.super.eval = _assign_eval;
@@ -257,7 +257,7 @@ filterx_assign_new(FilterXExpr *lhs, FilterXExpr *rhs)
 FilterXExpr *
 filterx_nullv_assign_new(FilterXExpr *lhs, FilterXExpr *rhs)
 {
-  FilterXAssign *self = g_new0(FilterXAssign, 1);
+  FilterXAssign *self = filterx_expr_alloc(FilterXAssign);
 
   filterx_assign_init_instance(self, "nullv-assign", lhs, rhs);
   self->super.super.eval = _nullv_assign_eval;

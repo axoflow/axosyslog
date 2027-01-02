@@ -72,7 +72,7 @@ filterx_expr_break_set_in_switch(FilterXExpr *s)
 FilterXExpr *
 filterx_expr_break(void)
 {
-  FilterXExprBreak *self = g_new0(FilterXExprBreak, 1);
+  FilterXExprBreak *self = filterx_expr_alloc(FilterXExprBreak);
   filterx_expr_init_instance(&self->super, FILTERX_EXPR_TYPE_NAME(break), FXE_CONTROL);
   self->super.init = _init;
   self->super.walk_children = _break_walk;

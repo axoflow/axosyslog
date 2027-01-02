@@ -70,7 +70,7 @@ _eval_not(FilterXExpr *s)
 FilterXExpr *
 filterx_unary_not_new(FilterXExpr *operand)
 {
-  FilterXUnaryOp *self = g_new0(FilterXUnaryOp, 1);
+  FilterXUnaryOp *self = filterx_expr_alloc(FilterXUnaryOp);
 
   filterx_unary_op_init_instance(self, "not", FXE_READ, operand);
   self->super.optimize = _optimize_not;
@@ -146,7 +146,7 @@ _eval_and(FilterXExpr *s)
 FilterXExpr *
 filterx_binary_and_new(FilterXExpr *lhs, FilterXExpr *rhs)
 {
-  FilterXBinaryOp *self = g_new0(FilterXBinaryOp, 1);
+  FilterXBinaryOp *self = filterx_expr_alloc(FilterXBinaryOp);
 
   filterx_binary_op_init_instance(self, "and", FXE_READ, lhs, rhs);
 
@@ -225,7 +225,7 @@ _eval_or(FilterXExpr *s)
 FilterXExpr *
 filterx_binary_or_new(FilterXExpr *lhs, FilterXExpr *rhs)
 {
-  FilterXBinaryOp *self = g_new0(FilterXBinaryOp, 1);
+  FilterXBinaryOp *self = filterx_expr_alloc(FilterXBinaryOp);
 
   filterx_binary_op_init_instance(self, "or", FXE_READ, lhs, rhs);
 

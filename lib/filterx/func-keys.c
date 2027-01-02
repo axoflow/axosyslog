@@ -113,7 +113,7 @@ _extract_args(FilterXFunctionKeys *self, FilterXFunctionArgs *args, GError **err
 FilterXExpr *
 filterx_function_keys_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionKeys *self = g_new0(FilterXFunctionKeys, 1);
+  FilterXFunctionKeys *self = filterx_expr_alloc(FilterXFunctionKeys);
 
   filterx_function_init_instance(&self->super, "keys", FXE_READ);
   self->super.super.eval = _eval;

@@ -342,7 +342,7 @@ filterx_variable_expr_compile_repr_update(FilterXExpr *s, FilterXJIT *jit, Filte
 static FilterXExpr *
 filterx_variable_expr_new(const gchar *name, FilterXVariableType variable_type)
 {
-  FilterXVariableExpr *self = g_new0(FilterXVariableExpr, 1);
+  FilterXVariableExpr *self = filterx_expr_alloc(FilterXVariableExpr);
 
   filterx_expr_init_instance(&self->super, FILTERX_EXPR_TYPE_NAME(variable), FXE_READ);
   self->super.walk_children = _variable_walk;

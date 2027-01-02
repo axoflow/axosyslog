@@ -97,7 +97,7 @@ _regexp_match_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_expr_regexp_match_new(FilterXExpr *lhs, const gchar *pattern)
 {
-  FilterXExprRegexpMatch *self = g_new0(FilterXExprRegexpMatch, 1);
+  FilterXExprRegexpMatch *self = filterx_expr_alloc(FilterXExprRegexpMatch);
 
   filterx_expr_init_instance(&self->super, "regexp_match", FXE_READ);
   self->super.eval = _regexp_match_eval;

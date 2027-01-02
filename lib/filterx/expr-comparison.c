@@ -298,7 +298,7 @@ _filterx_comparison_free(FilterXExpr *s)
 FilterXExpr *
 filterx_comparison_new(FilterXExpr *lhs, FilterXExpr *rhs, gint operator)
 {
-  FilterXComparison *self = g_new0(FilterXComparison, 1);
+  FilterXComparison *self = filterx_expr_alloc(FilterXComparison);
 
   filterx_binary_op_init_instance(&self->super, "comparison", FXE_READ, lhs, rhs);
   self->super.super.optimize = _optimize;

@@ -115,7 +115,7 @@ _extract_set_pri_arg(FilterXFunctionSetPri *self, FilterXFunctionArgs *args, GEr
 FilterXExpr *
 filterx_function_set_pri_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionSetPri *self = g_new0(FilterXFunctionSetPri, 1);
+  FilterXFunctionSetPri *self = filterx_expr_alloc(FilterXFunctionSetPri);
 
   filterx_function_init_instance(&self->super, "set_pri", FXE_WORLD);
 

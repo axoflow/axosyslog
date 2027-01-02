@@ -272,7 +272,7 @@ _try_load_from_file_with_default(FilterXFunctionCacheJsonFile *self, GError **er
 FilterXExpr *
 filterx_function_cache_json_file_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionCacheJsonFile *self = g_new0(FilterXFunctionCacheJsonFile, 1);
+  FilterXFunctionCacheJsonFile *self = filterx_expr_alloc(FilterXFunctionCacheJsonFile);
   filterx_function_init_instance(&self->super, "cache_json_file", FXE_WORLD);
 
   self->super.super.eval = _eval;

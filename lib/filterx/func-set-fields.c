@@ -520,7 +520,7 @@ _set_fields_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_function_set_fields_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionSetFields *self = g_new0(FilterXFunctionSetFields, 1);
+  FilterXFunctionSetFields *self = filterx_expr_alloc(FilterXFunctionSetFields);
 
   filterx_function_init_instance(&self->super, "set_fields", FXE_WRITE);
 

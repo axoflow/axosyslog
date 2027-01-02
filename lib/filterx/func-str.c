@@ -535,7 +535,7 @@ _function_affix_new(FilterXFunctionArgs *args,
                     const gchar *usage,
                     GError **error)
 {
-  FilterXExprAffix *self = g_new0(FilterXExprAffix, 1);
+  FilterXExprAffix *self = filterx_expr_alloc(FilterXExprAffix);
 
   filterx_function_init_instance(&self->super, affix_name, FXE_READ);
   self->super.super.eval = _expr_affix_eval;
@@ -769,7 +769,7 @@ _strcasecmp_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_function_strcasecmp_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXStrcasecmp *self = g_new0(FilterXStrcasecmp, 1);
+  FilterXStrcasecmp *self = filterx_expr_alloc(FilterXStrcasecmp);
 
   filterx_function_init_instance(&self->super, "strcasecmp", FXE_READ);
   self->super.super.eval = _strcasecmp_eval;

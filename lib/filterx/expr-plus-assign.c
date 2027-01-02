@@ -60,7 +60,7 @@ _plus_assign_infer_types(FilterXExpr *s, FilterXTypeEnv *env)
 FilterXExpr *
 filterx_operator_plus_assign_new(FilterXExpr *lhs, FilterXExpr *rhs)
 {
-  FilterXOperatorPlusAssign *self = g_new0(FilterXOperatorPlusAssign, 1);
+  FilterXOperatorPlusAssign *self = filterx_expr_alloc(FilterXOperatorPlusAssign);
   filterx_binary_op_init_instance(&self->super, "plus-assign", FXE_WRITE, lhs, rhs);
   self->super.super.eval = _eval_plus_assign;
 #if SYSLOG_NG_ENABLE_JIT

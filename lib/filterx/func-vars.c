@@ -103,7 +103,7 @@ _vars_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_function_vars_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionVars *self = g_new0(FilterXFunctionVars, 1);
+  FilterXFunctionVars *self = filterx_expr_alloc(FilterXFunctionVars);
 
   filterx_function_init_instance(&self->super, "vars", FXE_READ);
 

@@ -473,7 +473,7 @@ _strptime_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_function_strptime_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionStrptime *self = g_new0(FilterXFunctionStrptime, 1);
+  FilterXFunctionStrptime *self = filterx_expr_alloc(FilterXFunctionStrptime);
 
   filterx_function_init_instance(&self->super, "strptime", FXE_READ);
   self->super.super.eval = _strptime_eval;
@@ -621,7 +621,7 @@ _strftime_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_function_strftime_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionStrftime *self = g_new0(FilterXFunctionStrftime, 1);
+  FilterXFunctionStrftime *self = filterx_expr_alloc(FilterXFunctionStrftime);
 
   filterx_function_init_instance(&self->super, "strftime", FXE_READ);
 
@@ -737,7 +737,7 @@ _extract_get_timezone_source_arg(FilterXFunctionGetTimezoneSource *self, FilterX
 FilterXExpr *
 filterx_function_get_timezone_source_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionGetTimezoneSource *self = g_new0(FilterXFunctionGetTimezoneSource, 1);
+  FilterXFunctionGetTimezoneSource *self = filterx_expr_alloc(FilterXFunctionGetTimezoneSource);
 
   filterx_function_init_instance(&self->super, "get_timezone_source", FXE_READ);
 

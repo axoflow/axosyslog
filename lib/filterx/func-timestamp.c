@@ -168,7 +168,7 @@ _set_timestamp_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_function_set_timestamp_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionSetTimestamp *self = g_new0(FilterXFunctionSetTimestamp, 1);
+  FilterXFunctionSetTimestamp *self = filterx_expr_alloc(FilterXFunctionSetTimestamp);
 
   filterx_function_init_instance(&self->super, "set_timestamp", FXE_WORLD);
 
@@ -268,7 +268,7 @@ _get_timestamp_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_function_get_timestamp_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionGetTimestamp *self = g_new0(FilterXFunctionGetTimestamp, 1);
+  FilterXFunctionGetTimestamp *self = filterx_expr_alloc(FilterXFunctionGetTimestamp);
   filterx_function_init_instance(&self->super, "get_timestamp", FXE_READ);
 
   self->super.super.eval = _get_timestamp_eval;
@@ -431,7 +431,7 @@ _extract_fix_timezone_args(FilterXFunctionFixTimezone *self, FilterXFunctionArgs
 FilterXExpr *
 filterx_function_fix_timezone_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionFixTimezone *self = g_new0(FilterXFunctionFixTimezone, 1);
+  FilterXFunctionFixTimezone *self = filterx_expr_alloc(FilterXFunctionFixTimezone);
 
   filterx_function_init_instance(&self->super, "fix_timezone", FXE_READ);
 
@@ -547,7 +547,7 @@ _extract_guess_timezone_arg(FilterXFunctionGuessTimezone *self, FilterXFunctionA
 FilterXExpr *
 filterx_function_guess_timezone_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionGuessTimezone *self = g_new0(FilterXFunctionGuessTimezone, 1);
+  FilterXFunctionGuessTimezone *self = filterx_expr_alloc(FilterXFunctionGuessTimezone);
 
   filterx_function_init_instance(&self->super, "guess_timezone", FXE_READ);
 
@@ -711,7 +711,7 @@ _extract_set_timezone_args(FilterXFunctionSetTimezone *self, FilterXFunctionArgs
 FilterXExpr *
 filterx_function_set_timezone_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionSetTimezone *self = g_new0(FilterXFunctionSetTimezone, 1);
+  FilterXFunctionSetTimezone *self = filterx_expr_alloc(FilterXFunctionSetTimezone);
 
   filterx_function_init_instance(&self->super, "set_timezone", FXE_READ);
 

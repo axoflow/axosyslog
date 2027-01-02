@@ -74,7 +74,7 @@ _free(FilterXExpr *s)
 FilterXExpr *
 filterx_function_move_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXExprMove *self = g_new0(FilterXExprMove, 1);
+  FilterXExprMove *self = filterx_expr_alloc(FilterXExprMove);
   filterx_function_init_instance(&self->super, "move", FXE_WRITE);
 
   self->super.super.eval = _eval_move;
