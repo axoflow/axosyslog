@@ -1381,6 +1381,8 @@ cfg_tree_compile_conditional(CfgTree *self,
   join_pipe = cfg_tree_new_pipe(self, node, "conditional-end");
   join_pipe->flags |= PIF_JUNCTION_END;
 
+  log_multiplexer_add_next_hop(fork_mpx, false_pipe_head);
+  log_pipe_append(false_pipe_tail, join_pipe);
 
   if (filter_expr)
     {
@@ -1398,10 +1400,8 @@ cfg_tree_compile_conditional(CfgTree *self,
     }
 
 
-  log_multiplexer_add_next_hop(fork_mpx, true_pipe_head);
-  log_multiplexer_add_next_hop(fork_mpx, false_pipe_head);
+  log_multiplexer_prepend_next_hop(fork_mpx, true_pipe_head);
   log_pipe_append(true_pipe_tail, join_pipe);
-  log_pipe_append(false_pipe_tail, join_pipe);
 
   if (outer_pipe_head)
     *outer_pipe_head = &fork_mpx->super;
