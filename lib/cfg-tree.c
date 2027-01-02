@@ -989,7 +989,7 @@ cfg_tree_mark_destination_failover_mpx(LogExprNode *node, LogPipe *pipe)
       LogMultiplexer *mpx = (LogMultiplexer *) pipe;
 
       if (elif)
-        cfg_tree_mark_destination_failover_mpx(elif, g_ptr_array_index(mpx->next_hops, 1));
+        cfg_tree_mark_destination_failover_mpx(elif, g_ptr_array_index(mpx->next_hops, mpx->next_hops->len - 1));
     }
 }
 
