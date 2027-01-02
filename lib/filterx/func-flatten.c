@@ -28,6 +28,7 @@
 #include "filterx/object-extractor.h"
 #include "filterx/filterx-eval.h"
 #include "scratch-buffers.h"
+#include "utf8utils.h"
 
 #define FILTERX_FUNC_FLATTEN_USAGE "Usage: flatten(dict, separator=\".\")"
 
@@ -36,6 +37,7 @@ typedef struct FilterXFunctionFlatten_
   FilterXFunction super;
   FilterXExpr *dict_expr;
   gchar *separator;
+  gboolean separator_safe_without_json_escaping;
 } FilterXFunctionFlatten;
 
 typedef struct FilterXFunctionFlattenKV_
@@ -59,6 +61,12 @@ _kv_destroy(FilterXFunctionFlattenKV *self)
 }
 
 #define FILTERX_FUNC_FLATTEN_MAX_DEPTH (128)
+
+static inline gboolean
+_is_key_safe_without_json_escaping(FilterXObject *key)
+{
+  return filterx_object_is_type(key, &FILTERX_TYPE_NAME(string)) && !filterx_string_is_json_escaping_needed(key);
+}
 
 static gboolean
 _collect_modifications_from_elem(FilterXObject *key, FilterXObject *value, gpointer user_data)
@@ -91,8 +99,7 @@ _collect_modifications_from_elem(FilterXObject *key, FilterXObject *value, gpoin
           filterx_eval_push_error("Failed to flatten object: Failed to call repr() on key", key);
           return FALSE;
         }
-      if (filterx_object_is_type(key, &FILTERX_TYPE_NAME(string)) &&
-          filterx_string_is_json_escaping_needed(key))
+      if (!_is_key_safe_without_json_escaping(key))
         safe_without_json_escaping = FALSE;
 
       g_string_append_len(key_buffer, key_string, key_length);
@@ -132,7 +139,7 @@ _collect_modifications_from_elem(FilterXObject *key, FilterXObject *value, gpoin
   g_string_append_len(key_buffer, key_string, key_length);
 
   FilterXObject *flat_key = filterx_string_new(key_buffer->str, (gssize) MIN(key_buffer->len, G_MAXSSIZE));
-  if (safe_without_json_escaping)
+  if (safe_without_json_escaping && _is_key_safe_without_json_escaping(key))
     filterx_string_mark_safe_without_json_escaping(flat_key);
 
   g_array_set_size(flattened_kvs, flattened_kvs->len+1);
@@ -148,7 +155,16 @@ _collect_dict_modifications(FilterXFunctionFlatten *self, FilterXObject *dict,
                             GArray *flattened_kvs, GPtrArray *top_level_dict_keys)
 {
   GString *key_buffer = scratch_buffers_alloc();
-  gpointer user_data[] = { self, flattened_kvs, top_level_dict_keys, key_buffer, GINT_TO_POINTER(TRUE), GINT_TO_POINTER(TRUE), GINT_TO_POINTER(0) };
+  gpointer user_data[] =
+  {
+    self,
+    flattened_kvs,
+    top_level_dict_keys,
+    key_buffer,
+    GINT_TO_POINTER(TRUE),
+    GINT_TO_POINTER(self->separator_safe_without_json_escaping),
+    GINT_TO_POINTER(0)
+  };
   return filterx_object_iter(dict, _collect_modifications_from_elem, user_data);
 }
 
@@ -306,6 +322,7 @@ _extract_args(FilterXFunctionFlatten *self, FilterXFunctionArgs *args, GError **
   self->separator = _extract_separator_arg(args, error);
   if (!self->separator)
     return FALSE;
+  self->separator_safe_without_json_escaping = !unsafe_utf8_is_escaping_needed(self->separator, -1, AUTF8_UNSAFE_QUOTE);
 
   return TRUE;
 }
