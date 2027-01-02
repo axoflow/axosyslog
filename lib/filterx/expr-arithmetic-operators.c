@@ -606,7 +606,7 @@ _compile_uminus(FilterXExpr *s, FilterXJIT *jit)
 FilterXExpr *
 filterx_operator_substraction_new(FilterXExpr *lhs, FilterXExpr *rhs)
 {
-  FilterXArithmeticOperator *self = g_new0(FilterXArithmeticOperator, 1);
+  FilterXArithmeticOperator *self = filterx_expr_alloc(FilterXArithmeticOperator);
   filterx_binary_op_init_instance(&self->super, "subs", FXE_READ, lhs, rhs);
   self->super.super.optimize = _optimize_substraction;
   self->super.super.eval = _eval_substraction;
@@ -621,7 +621,7 @@ filterx_operator_substraction_new(FilterXExpr *lhs, FilterXExpr *rhs)
 FilterXExpr *
 filterx_operator_division_new(FilterXExpr *lhs, FilterXExpr *rhs)
 {
-  FilterXArithmeticOperator *self = g_new0(FilterXArithmeticOperator, 1);
+  FilterXArithmeticOperator *self = filterx_expr_alloc(FilterXArithmeticOperator);
   filterx_binary_op_init_instance(&self->super, "subs", FXE_READ, lhs, rhs);
   self->super.super.optimize = _optimize_division;
   self->super.super.eval = _eval_division;
@@ -636,7 +636,7 @@ filterx_operator_division_new(FilterXExpr *lhs, FilterXExpr *rhs)
 FilterXExpr *
 filterx_operator_modulo_new(FilterXExpr *lhs, FilterXExpr *rhs)
 {
-  FilterXArithmeticOperator *self = g_new0(FilterXArithmeticOperator, 1);
+  FilterXArithmeticOperator *self = filterx_expr_alloc(FilterXArithmeticOperator);
   filterx_binary_op_init_instance(&self->super, "mod", FXE_READ, lhs, rhs);
   self->super.super.optimize = _optimize_modulo;
   self->super.super.eval = _eval_modulo;
@@ -651,7 +651,7 @@ filterx_operator_modulo_new(FilterXExpr *lhs, FilterXExpr *rhs)
 FilterXExpr *
 filterx_operator_multiplication_new(FilterXExpr *lhs, FilterXExpr *rhs)
 {
-  FilterXArithmeticOperator *self = g_new0(FilterXArithmeticOperator, 1);
+  FilterXArithmeticOperator *self = filterx_expr_alloc(FilterXArithmeticOperator);
   filterx_binary_op_init_instance(&self->super, "mult", FXE_READ, lhs, rhs);
   self->super.super.optimize = _optimize_multiplication;
   self->super.super.eval = _eval_multiplication;
@@ -666,7 +666,7 @@ filterx_operator_multiplication_new(FilterXExpr *lhs, FilterXExpr *rhs)
 FilterXExpr *
 filterx_operator_plus_new(FilterXExpr *lhs, FilterXExpr *rhs)
 {
-  FilterXArithmeticOperator *self = g_new0(FilterXArithmeticOperator, 1);
+  FilterXArithmeticOperator *self = filterx_expr_alloc(FilterXArithmeticOperator);
   filterx_binary_op_init_instance(&self->super, "plus", FXE_READ, lhs, rhs);
   self->super.super.optimize = _optimize_plus;
   self->super.super.eval = _eval_plus;
@@ -682,7 +682,7 @@ filterx_operator_plus_new(FilterXExpr *lhs, FilterXExpr *rhs)
 FilterXExpr *
 filterx_operator_uminus_new(FilterXExpr *operand)
 {
-  FilterXUnaryOp *self = g_new0(FilterXUnaryOp, 1);
+  FilterXUnaryOp *self = filterx_expr_alloc(FilterXUnaryOp);
   filterx_unary_op_init_instance(self, "uminus", FXE_READ, operand);
 
   self->super.eval = _eval_uminus;

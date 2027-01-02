@@ -269,7 +269,7 @@ FilterXExpr *
 filterx_simple_function_new(const gchar *function_name, FilterXFunctionArgs *args,
                             FilterXSimpleFunctionProto function_proto, GError **error)
 {
-  FilterXSimpleFunction *self = g_new0(FilterXSimpleFunction, 1);
+  FilterXSimpleFunction *self = filterx_expr_alloc(FilterXSimpleFunction);
 
   filterx_function_init_instance(&self->super, function_name, FXE_READ);
   self->super.super.eval = _simple_eval;

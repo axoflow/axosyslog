@@ -185,7 +185,7 @@ _dict_to_pairs_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_function_dict_to_pairs_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionDictToPairs *self = g_new0(FilterXFunctionDictToPairs, 1);
+  FilterXFunctionDictToPairs *self = filterx_expr_alloc(FilterXFunctionDictToPairs);
   filterx_function_init_instance(&self->super, "dict_to_pairs", FXE_READ);
 
   self->super.super.eval = _dict_to_pairs_eval;

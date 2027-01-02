@@ -218,7 +218,7 @@ _get_subscript_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_get_subscript_new(FilterXExpr *operand, FilterXExpr *key)
 {
-  FilterXGetSubscript *self = g_new0(FilterXGetSubscript, 1);
+  FilterXGetSubscript *self = filterx_expr_alloc(FilterXGetSubscript);
 
   filterx_expr_init_instance(&self->super, FILTERX_EXPR_TYPE_NAME(get_subscript), FXE_READ);
   self->super.eval = _eval_get_subscript;

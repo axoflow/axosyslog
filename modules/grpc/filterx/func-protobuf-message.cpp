@@ -154,7 +154,7 @@ _protobuf_message_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data
 FilterXExpr *
 filterx_function_protobuf_message_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXProtobufMessage *self = g_new0(FilterXProtobufMessage, 1);
+  FilterXProtobufMessage *self = filterx_expr_alloc(FilterXProtobufMessage);
 
   filterx_function_init_instance(&self->super, "protobuf_message", FXE_READ);
   self->super.super.eval = _eval;

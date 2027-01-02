@@ -228,7 +228,7 @@ typedef struct FilterXFunctionParseLEEF_
 FilterXExpr *
 filterx_function_parse_leef_new(FilterXFunctionArgs *args, GError **err)
 {
-  FilterXFunctionParseLEEF *self = g_new0(FilterXFunctionParseLEEF, 1);
+  FilterXFunctionParseLEEF *self = filterx_expr_alloc(FilterXFunctionParseLEEF);
 
   if (!filterx_function_parser_init_instance(&self->super, "parse_leef", args, &leef_v1_cfg, err))
     goto error;

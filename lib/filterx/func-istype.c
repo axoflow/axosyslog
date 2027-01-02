@@ -161,7 +161,7 @@ _extract_args(FilterXFunctionIsType *self, FilterXFunctionArgs *args, GError **e
 FilterXExpr *
 filterx_function_istype_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionIsType *self = g_new0(FilterXFunctionIsType, 1);
+  FilterXFunctionIsType *self = filterx_expr_alloc(FilterXFunctionIsType);
 
   filterx_function_init_instance(&self->super, "istype", FXE_READ);
   self->super.super.eval = _eval_fx_istype;

@@ -309,7 +309,7 @@ _regexp_search_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_function_regexp_search_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXExprRegexpSearch *self = g_new0(FilterXExprRegexpSearch, 1);
+  FilterXExprRegexpSearch *self = filterx_expr_alloc(FilterXExprRegexpSearch);
 
   filterx_function_init_instance(&self->super, "regexp_search", FXE_READ);
   self->super.super.eval = _eval_regexp_search;

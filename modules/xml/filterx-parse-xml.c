@@ -722,7 +722,7 @@ _parse_xml_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_function_parse_xml_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionParseXml *self = g_new0(FilterXFunctionParseXml, 1);
+  FilterXFunctionParseXml *self = filterx_expr_alloc(FilterXFunctionParseXml);
 
   filterx_function_init_instance(&self->super, "parse_xml", FXE_READ);
   self->super.super.eval = _eval;

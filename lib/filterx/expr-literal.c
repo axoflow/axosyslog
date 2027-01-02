@@ -132,7 +132,7 @@ filterx_literal_init_instance(FilterXLiteral *s, FilterXObject *object)
 FilterXExpr *
 filterx_literal_new(FilterXObject *object)
 {
-  FilterXLiteral *self = g_new0(FilterXLiteral, 1);
+  FilterXLiteral *self = filterx_expr_alloc(FilterXLiteral);
 
   filterx_literal_init_instance(self, object);
   filterx_eval_freeze_object(&self->object);

@@ -220,7 +220,7 @@ filterx_string_slicing_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user
 FilterXExpr *
 filterx_string_slicing_new(FilterXExpr *lhs, FilterXExpr *start, FilterXExpr *end)
 {
-  FilterXSlicingOperator *self = g_new0(FilterXSlicingOperator, 1);
+  FilterXSlicingOperator *self = filterx_expr_alloc(FilterXSlicingOperator);
 
   filterx_expr_init_instance(&self->super, "string_slicing", FXE_READ);
   self->super.optimize = filterx_string_slicing_optimize;

@@ -88,7 +88,7 @@ _optimize_in(FilterXExpr *s)
 FilterXExpr *
 filterx_membership_in_new(FilterXExpr *lhs, FilterXExpr *rhs)
 {
-  FilterXOperatorIn *self = g_new0(FilterXOperatorIn, 1);
+  FilterXOperatorIn *self = filterx_expr_alloc(FilterXOperatorIn);
 
   filterx_binary_op_init_instance(&self->super, "in", FXE_READ, lhs, rhs);
   self->super.super.optimize = _optimize_in;

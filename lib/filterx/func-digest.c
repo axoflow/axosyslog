@@ -179,7 +179,7 @@ _filterx_function_digest_free(FilterXExpr *s)
 FilterXExpr *
 filterx_function_digest_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionDigest *self = g_new0(FilterXFunctionDigest, 1);
+  FilterXFunctionDigest *self = filterx_expr_alloc(FilterXFunctionDigest);
   filterx_function_init_instance(&self->super, "digest", FXE_READ);
   self->super.super.eval = _filterx_function_digest_eval;
   self->super.super.walk_children = _digest_walk;

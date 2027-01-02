@@ -418,7 +418,7 @@ exit:
 FilterXExpr *
 filterx_compound_expr_new(gboolean return_value_of_last_expr)
 {
-  FilterXCompoundExpr *self = g_new0(FilterXCompoundExpr, 1);
+  FilterXCompoundExpr *self = filterx_expr_alloc(FilterXCompoundExpr);
 
   filterx_expr_init_instance(&self->super, "compound", FXE_READ);
   self->super.eval = _eval_compound;

@@ -262,7 +262,7 @@ _nullv_setattr_compile(FilterXExpr *s, FilterXJIT *jit)
 FilterXExpr *
 filterx_setattr_new(FilterXExpr *object, FilterXObject *attr_name, FilterXExpr *new_value)
 {
-  FilterXSetAttr *self = g_new0(FilterXSetAttr, 1);
+  FilterXSetAttr *self = filterx_expr_alloc(FilterXSetAttr);
 
   filterx_expr_init_instance(&self->super, "setattr", FXE_WRITE);
   self->super.eval = _setattr_eval;

@@ -216,7 +216,7 @@ _extract_probability_expr(FilterXFunctionArgs *args, GError **error)
 FilterXExpr *
 filterx_function_random_bool_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionRandomBool *self = g_new0(FilterXFunctionRandomBool, 1);
+  FilterXFunctionRandomBool *self = filterx_expr_alloc(FilterXFunctionRandomBool);
   filterx_function_init_instance(&self->super, "random_bool", FXE_READ);
   self->super.super.eval = _random_bool_eval;
   self->super.super.walk_children = _random_bool_walk;

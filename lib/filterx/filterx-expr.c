@@ -31,6 +31,9 @@
 #include "scratch-buffers.h"
 #include "perf/perf.h"
 
+#include <stdlib.h>
+#include <sys/mman.h>
+
 void
 filterx_expr_set_location_with_text(FilterXExpr *self, CFG_LTYPE *lloc, const gchar *text)
 {
@@ -362,10 +365,73 @@ filterx_expr_init_instance(FilterXExpr *self, const gchar *type, FilterXEffect e
   self->static_type = FILTERX_STATIC_TYPE_UNKNOWN;
 }
 
+/* a block keeps the expressions of a configuration next to each other, in the order of their construction */
+#define FILTERX_EXPR_BLOCK_SIZE (2 * 1024 * 1024)
+#define FILTERX_EXPR_ALIGNMENT 16
+
+typedef struct _FilterXExprBlock
+{
+  gsize used;
+  gsize num_exprs;
+} FilterXExprBlock;
+
+G_STATIC_ASSERT(sizeof(FilterXExprBlock) <= FILTERX_EXPR_ALIGNMENT);
+
+static FilterXExprBlock *current_block;
+
+static FilterXExprBlock *
+_block_new(void)
+{
+  gpointer mem;
+
+  if (posix_memalign(&mem, FILTERX_EXPR_BLOCK_SIZE, FILTERX_EXPR_BLOCK_SIZE) != 0)
+    g_error("filterx: failed to allocate the memory of the expressions");
+
+  FilterXExprBlock *block = (FilterXExprBlock *) mem;
+
+#ifdef MADV_HUGEPAGE
+  madvise(block, FILTERX_EXPR_BLOCK_SIZE, MADV_HUGEPAGE);
+#endif
+
+  block->used = FILTERX_EXPR_ALIGNMENT;
+  block->num_exprs = 0;
+  return block;
+}
+
+gpointer
+_filterx_expr_alloc(gsize size)
+{
+  main_loop_assert_main_thread();
+
+  size = (size + FILTERX_EXPR_ALIGNMENT - 1) & ~((gsize) FILTERX_EXPR_ALIGNMENT - 1);
+  g_assert(size <= FILTERX_EXPR_BLOCK_SIZE - FILTERX_EXPR_ALIGNMENT);
+
+  if (!current_block || current_block->used + size > FILTERX_EXPR_BLOCK_SIZE)
+    current_block = _block_new();
+
+  gpointer expr = (gchar *) current_block + current_block->used;
+  current_block->used += size;
+  current_block->num_exprs++;
+
+  return memset(expr, 0, size);
+}
+
+static void
+_free_expr(FilterXExpr *expr)
+{
+  FilterXExprBlock *block = (FilterXExprBlock *) ((guintptr) expr & ~((guintptr) FILTERX_EXPR_BLOCK_SIZE - 1));
+  if (--block->num_exprs > 0)
+    return;
+
+  if (block == current_block)
+    current_block = NULL;
+  free(block);
+}
+
 FilterXExpr *
 filterx_expr_new(void)
 {
-  FilterXExpr *self = g_new0(FilterXExpr, 1);
+  FilterXExpr *self = filterx_expr_alloc(FilterXExpr);
   filterx_expr_init_instance(self, "expr", FXE_READ);
   return self;
 }
@@ -394,7 +460,7 @@ filterx_expr_unref(FilterXExpr *self)
     {
       g_assert(!self->inited);
       self->free_fn(self);
-      g_free(self);
+      _free_expr(self);
     }
 }
 

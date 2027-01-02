@@ -262,6 +262,10 @@ const gchar *filterx_expr_get_text(FilterXExpr *self);
 FilterXExpr *filterx_expr_optimize(FilterXExpr *self);
 void filterx_expr_init_instance(FilterXExpr *self, const gchar *type, FilterXEffect effects);
 FilterXExpr *filterx_expr_new(void);
+
+gpointer _filterx_expr_alloc(gsize size);
+#define filterx_expr_alloc(t) ((t *) _filterx_expr_alloc(sizeof(t)))
+
 FilterXExpr *filterx_expr_ref(FilterXExpr *self);
 void filterx_expr_unref(FilterXExpr *self);
 FilterXObject *filterx_expr_plus_assign_method(FilterXExpr *self, FilterXObject *value);

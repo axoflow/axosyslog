@@ -298,7 +298,7 @@ _parse_kv_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_function_parse_kv_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionParseKV *self = g_new0(FilterXFunctionParseKV, 1);
+  FilterXFunctionParseKV *self = filterx_expr_alloc(FilterXFunctionParseKV);
 
   filterx_function_init_instance(&self->super, "parse_kv", FXE_READ);
   self->super.super.eval = _eval;

@@ -277,7 +277,7 @@ _update_metric_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_function_update_metric_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionUpdateMetric *self = g_new0(FilterXFunctionUpdateMetric, 1);
+  FilterXFunctionUpdateMetric *self = filterx_expr_alloc(FilterXFunctionUpdateMetric);
 
   filterx_function_init_instance(&self->super, "update_metric", FXE_WORLD);
   self->super.super.eval = _eval;

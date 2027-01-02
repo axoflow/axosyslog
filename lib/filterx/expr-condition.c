@@ -297,7 +297,7 @@ _conditional_infer_types(FilterXExpr *s, FilterXTypeEnv *env)
 FilterXExpr *
 filterx_conditional_new(FilterXExpr *condition)
 {
-  FilterXConditional *self = g_new0(FilterXConditional, 1);
+  FilterXConditional *self = filterx_expr_alloc(FilterXConditional);
   filterx_expr_init_instance(&self->super, "conditional", FXE_READ);
   self->super.eval = _eval_conditional;
   self->super.optimize = _optimize;

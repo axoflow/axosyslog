@@ -38,7 +38,7 @@ _eval_isset(FilterXExpr *s)
 FilterXExpr *
 filterx_isset_new(FilterXExpr *expr)
 {
-  FilterXUnaryOp *self = g_new0(FilterXUnaryOp, 1);
+  FilterXUnaryOp *self = filterx_expr_alloc(FilterXUnaryOp);
   filterx_unary_op_init_instance(self, "isset", FXE_READ, expr);
   self->super.eval = _eval_isset;
 #if SYSLOG_NG_ENABLE_JIT

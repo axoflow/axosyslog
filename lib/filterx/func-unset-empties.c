@@ -536,7 +536,7 @@ _unset_empties_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_function_unset_empties_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionUnsetEmpties *self = g_new0(FilterXFunctionUnsetEmpties, 1);
+  FilterXFunctionUnsetEmpties *self = filterx_expr_alloc(FilterXFunctionUnsetEmpties);
   filterx_function_init_instance(&self->super, "unset_empties", FXE_WRITE);
   self->super.super.eval = _eval_fx_unset_empties;
   self->super.super.init = _unset_empties_init;

@@ -237,7 +237,7 @@ _failure_info_meta_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_dat
 FilterXExpr *
 filterx_fn_failure_info_enable_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionFailureInfoEnable *self = g_new0(FilterXFunctionFailureInfoEnable, 1);
+  FilterXFunctionFailureInfoEnable *self = filterx_expr_alloc(FilterXFunctionFailureInfoEnable);
 
   filterx_function_init_instance(&self->super, "failure_info_enable", FXE_WORLD);
   self->super.super.eval = _failure_info_enable_eval;
@@ -258,7 +258,7 @@ error:
 FilterXExpr *
 filterx_fn_failure_info_clear_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunction *self = g_new0(FilterXFunction, 1);
+  FilterXFunction *self = filterx_expr_alloc(FilterXFunction);
 
   filterx_function_init_instance(self, "failure_info_clear", FXE_WORLD);
   self->super.eval = _failure_info_clear_eval;
@@ -278,7 +278,7 @@ filterx_fn_failure_info_clear_new(FilterXFunctionArgs *args, GError **error)
 FilterXExpr *
 filterx_fn_failure_info_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunction *self = g_new0(FilterXFunction, 1);
+  FilterXFunction *self = filterx_expr_alloc(FilterXFunction);
 
   filterx_function_init_instance(self, "failure_info", FXE_WORLD);
   self->super.eval = _failure_info_eval;
@@ -327,7 +327,7 @@ _failure_info_meta_free(FilterXExpr *s)
 FilterXExpr *
 filterx_fn_failure_info_meta_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionFailureInfoMeta *self = g_new0(FilterXFunctionFailureInfoMeta, 1);
+  FilterXFunctionFailureInfoMeta *self = filterx_expr_alloc(FilterXFunctionFailureInfoMeta);
 
   filterx_function_init_instance(&self->super, "failure_info_meta", FXE_WORLD);
   self->super.super.init = _failure_info_meta_init;

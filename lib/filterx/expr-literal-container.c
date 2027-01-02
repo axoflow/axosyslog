@@ -530,7 +530,7 @@ filterx_literal_dict_foreach(FilterXExpr *s, FilterXLiteralDictForeachFunc func,
 FilterXExpr *
 filterx_literal_dict_new(GList *elements)
 {
-  FilterXLiteralContainer *self = g_new0(FilterXLiteralContainer, 1);
+  FilterXLiteralContainer *self = filterx_expr_alloc(FilterXLiteralContainer);
 
   _literal_container_init_instance(self, FILTERX_EXPR_TYPE_NAME(literal_dict));
   self->super.eval = _literal_dict_eval;
@@ -643,7 +643,7 @@ filterx_literal_list_foreach(FilterXExpr *s, FilterXLiteralListForeachFunc func,
 FilterXExpr *
 filterx_literal_list_new(GList *elements)
 {
-  FilterXLiteralContainer *self = g_new0(FilterXLiteralContainer, 1);
+  FilterXLiteralContainer *self = filterx_expr_alloc(FilterXLiteralContainer);
 
   _literal_container_init_instance(self, FILTERX_EXPR_TYPE_NAME(literal_list));
   self->super.eval = _literal_list_eval;
@@ -744,7 +744,7 @@ filterx_literal_tuple_foreach(FilterXExpr *s, FilterXLiteralListForeachFunc func
 FilterXExpr *
 filterx_literal_tuple_new(GList *elements)
 {
-  FilterXLiteralContainer *self = g_new0(FilterXLiteralContainer, 1);
+  FilterXLiteralContainer *self = filterx_expr_alloc(FilterXLiteralContainer);
 
   _literal_container_init_instance(self, FILTERX_EXPR_TYPE_NAME(literal_tuple));
   self->super.eval = _literal_tuple_eval;

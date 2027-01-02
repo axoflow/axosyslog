@@ -176,7 +176,7 @@ _switch_case_range_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_dat
 FilterXExpr *
 filterx_switch_case_new(FilterXExpr *value)
 {
-  FilterXSwitchCaseSingle *self = g_new0(FilterXSwitchCaseSingle, 1);
+  FilterXSwitchCaseSingle *self = filterx_expr_alloc(FilterXSwitchCaseSingle);
   filterx_expr_init_instance(&self->super.super, FILTERX_EXPR_TYPE_NAME(switch_case), FXE_READ);
   self->super.super.free_fn = _switch_case_single_free;
   self->super.super.walk_children = _switch_case_single_walk;
@@ -189,7 +189,7 @@ filterx_switch_case_new(FilterXExpr *value)
 FilterXExpr *
 filterx_switch_case_range_new(FilterXExpr *lower, FilterXExpr *upper)
 {
-  FilterXSwitchCaseRange *self = g_new0(FilterXSwitchCaseRange, 1);
+  FilterXSwitchCaseRange *self = filterx_expr_alloc(FilterXSwitchCaseRange);
   filterx_expr_init_instance(&self->super.super, FILTERX_EXPR_TYPE_NAME(switch_case), FXE_READ);
   self->super.super.free_fn = _switch_case_range_free;
   self->super.super.walk_children = _switch_case_range_walk;
@@ -479,7 +479,7 @@ _mark_breaks_in_switch(FilterXExpr *parent, FilterXExpr **child, gpointer user_d
 FilterXExpr *
 filterx_switch_new(FilterXExpr *selector, GList *body)
 {
-  FilterXSwitch *self = g_new0(FilterXSwitch, 1);
+  FilterXSwitch *self = filterx_expr_alloc(FilterXSwitch);
 
   filterx_expr_init_instance(&self->super, FILTERX_EXPR_TYPE_NAME(switch), FXE_READ);
   self->super.init = _init;

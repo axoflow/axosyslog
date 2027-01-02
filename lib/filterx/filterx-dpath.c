@@ -342,7 +342,7 @@ filterx_dpath_lvalue_new(FilterXExpr *variable, GList *dpath_elements, GError **
       return NULL;
     }
 
-  FilterXDPathLValue *self = g_new0(FilterXDPathLValue, 1);
+  FilterXDPathLValue *self = filterx_expr_alloc(FilterXDPathLValue);
   filterx_expr_init_instance(&self->super, FILTERX_EXPR_TYPE_NAME(dpath_lvalue), FXE_READ);
 
   self->super.eval = _prohibit_eval;

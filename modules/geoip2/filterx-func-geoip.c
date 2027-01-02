@@ -504,7 +504,7 @@ _open_database(FilterXFunctionGeoIP *self, GError **error)
 FilterXExpr *
 filterx_function_geoip_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionGeoIP *self = g_new0(FilterXFunctionGeoIP, 1);
+  FilterXFunctionGeoIP *self = filterx_expr_alloc(FilterXFunctionGeoIP);
 
   filterx_function_init_instance(&self->super, "geoip", FXE_READ);
   self->super.super.eval = _eval;

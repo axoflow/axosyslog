@@ -175,7 +175,7 @@ _format_sdata_extract_arguments(FilterXFunctionFormatSData *self, FilterXFunctio
 FilterXExpr *
 filterx_function_format_sdata_new(FilterXFunctionArgs *args, GError **error)
 {
-  FilterXFunctionFormatSData *self = g_new0(FilterXFunctionFormatSData, 1);
+  FilterXFunctionFormatSData *self = filterx_expr_alloc(FilterXFunctionFormatSData);
   filterx_function_init_instance(&self->super, "format_sdata", FXE_READ);
 
   self->super.super.eval = _format_sdata_eval;

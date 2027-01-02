@@ -208,7 +208,7 @@ _set_subscript_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_set_subscript_new(FilterXExpr *object, FilterXExpr *key, FilterXExpr *new_value)
 {
-  FilterXSetSubscript *self = g_new0(FilterXSetSubscript, 1);
+  FilterXSetSubscript *self = filterx_expr_alloc(FilterXSetSubscript);
 
   filterx_expr_init_instance(&self->super, "set_subscript", FXE_WRITE);
   self->super.eval = _set_subscript_eval;

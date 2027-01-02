@@ -76,7 +76,7 @@ _optimize(FilterXExpr *s)
 FilterXExpr *
 filterx_null_coalesce_new(FilterXExpr *lhs, FilterXExpr *rhs)
 {
-  FilterXNullCoalesce *self = g_new0(FilterXNullCoalesce, 1);
+  FilterXNullCoalesce *self = filterx_expr_alloc(FilterXNullCoalesce);
   filterx_binary_op_init_instance(&self->super, "null_coalesce", FXE_READ, lhs, rhs);
   self->super.super.eval = _eval_null_coalesce;
   self->super.super.optimize = _optimize;

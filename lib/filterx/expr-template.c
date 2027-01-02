@@ -75,7 +75,7 @@ _template_walk(FilterXExpr *s, FilterXExprWalkFunc f, gpointer user_data)
 FilterXExpr *
 filterx_template_new(LogTemplate *template)
 {
-  FilterXTemplate *self = g_new0(FilterXTemplate, 1);
+  FilterXTemplate *self = filterx_expr_alloc(FilterXTemplate);
 
   filterx_expr_init_instance(&self->super, "template", FXE_READ);
   self->super.eval = _eval_template;
