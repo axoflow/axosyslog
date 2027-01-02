@@ -632,6 +632,41 @@ _filterx_dict_repr(FilterXObject *s, GString *repr)
   return TRUE;
 }
 
+/* not inlined, so that _filterx_dict_getattr_hinted() saves no registers when the hint is right */
+static __attribute__((noinline)) FilterXObject *
+_table_lookup_and_set_hint(FilterXDictTable *table, FilterXObject *key, GAtomicCounter *hint)
+{
+  FilterXDictEntrySlot entry_slot = _table_lookup_entry_slot(table, key, NULL);
+  if (entry_slot < 0)
+    return NULL;
+
+  g_atomic_counter_set(hint, entry_slot);
+  return filterx_object_ref(_table_get_entry(table, entry_slot)->value);
+}
+
+static FilterXObject *
+_filterx_dict_getattr_hinted(FilterXObject *s, FilterXObject *attr, GAtomicCounter *hint)
+{
+  FilterXDictObject *self = (FilterXDictObject *) s;
+  FilterXDictTable *table = self->table;
+
+  if (!table)
+    return NULL;
+
+  /* unsigned, so that a negative value is out of range too */
+  guint32 hinted_slot = g_atomic_counter_get(hint);
+  if (hinted_slot < table->entries_num)
+    {
+      FilterXDictEntry *entry = _table_get_entry(table, hinted_slot);
+
+      /* the entry of an unset key is empty */
+      if (entry->key && _table_key_equals(entry->key, attr))
+        return filterx_object_ref(entry->value);
+    }
+
+  return _table_lookup_and_set_hint(table, attr, hint);
+}
+
 static FilterXObject *
 _filterx_dict_get_subscript(FilterXObject *s, FilterXObject *key)
 {
@@ -1008,6 +1043,7 @@ FILTERX_DEFINE_TYPE(dict, FILTERX_TYPE_NAME(mapping),
                     .repr = _filterx_dict_repr,
                     .clone = _filterx_dict_clone,
                     .clone_container = _filterx_dict_clone_container,
+                    .getattr_hinted = _filterx_dict_getattr_hinted,
                     .get_subscript = _filterx_dict_get_subscript,
                     .set_subscript = _filterx_dict_set_subscript,
                     .is_key_set = _filterx_dict_is_key_set,

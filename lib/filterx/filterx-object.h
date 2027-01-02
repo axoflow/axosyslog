@@ -53,6 +53,7 @@ struct _FilterXType
 
   /* attribute access */
   FilterXObject *(*getattr)(FilterXObject *self, FilterXObject *attr);
+  FilterXObject *(*getattr_hinted)(FilterXObject *self, FilterXObject *attr, GAtomicCounter *hint);
   gboolean (*setattr)(FilterXObject *self, FilterXObject *attr, FilterXObject **new_value);
 
   /* subscript and dictionary like access */
@@ -565,6 +566,23 @@ filterx_object_getattr(FilterXObject *self, FilterXObject *attr)
 
   FilterXObject *result = self->type->getattr(self, attr);
   return result;
+}
+
+/*
+ * Same as filterx_object_getattr(), for a caller that reads the same @attr
+ * from one object after another.
+ *
+ * @hint is where the previous object had @attr, and only the type knows what
+ * it means.  It starts as 0.  It is only a guess, so any value of it gives
+ * the right result.  Threads can share it without a lock.
+ */
+static inline FilterXObject *
+filterx_object_getattr_hinted(FilterXObject *self, FilterXObject *attr, GAtomicCounter *hint)
+{
+  if (!self->type->getattr_hinted)
+    return filterx_object_getattr(self, attr);
+
+  return self->type->getattr_hinted(self, attr, hint);
 }
 
 static inline gboolean
