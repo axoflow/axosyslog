@@ -252,6 +252,12 @@ _filterx_list_clone_container(FilterXObject *s, FilterXObject *container, Filter
 #endif
           child_found = TRUE;
         }
+      else if (!dup && filterx_object_is_ref(el))
+        {
+          /* a shared xref has no single parent, and a frozen one must not be written */
+          g_ptr_array_add(clone->array, filterx_ref_share_child(el));
+          continue;
+        }
       else
         el = _object_clone(el, dup);
       filterx_ref_set_parent_container(el, container);
@@ -259,6 +265,36 @@ _filterx_list_clone_container(FilterXObject *s, FilterXObject *container, Filter
     }
   g_assert(child_found || child_of_interest == NULL);
   return &clone->super.super;
+}
+
+static FilterXObject *
+_filterx_list_own_child(FilterXObject *s, FilterXObject *container, FilterXObject *key)
+{
+  FilterXListObject *self = (FilterXListObject *) s;
+
+  guint64 normalized_index;
+  const gchar *error;
+  if (!filterx_sequence_normalize_index(key, self->array->len, &normalized_index, FALSE, &error))
+    g_assert_not_reached();
+
+  FilterXObject **slot = (FilterXObject **) &g_ptr_array_index(self->array, normalized_index);
+  filterx_ref_own_child(slot, container);
+  return filterx_object_ref(*slot);
+}
+
+static gboolean
+_own_list_item(gsize index, FilterXObject **value, gpointer user_data)
+{
+  filterx_ref_own_child(value, (FilterXObject *) user_data);
+  return TRUE;
+}
+
+static void
+_filterx_list_own_children(FilterXObject *s, FilterXObject *container)
+{
+  FilterXListObject *self = (FilterXListObject *) s;
+
+  filterx_list_foreach(self, _own_list_item, container);
 }
 
 static gboolean
@@ -424,6 +460,8 @@ FILTERX_DEFINE_TYPE(list, FILTERX_TYPE_NAME(sequence),
                     .repr = _filterx_list_repr,
                     .clone = _filterx_list_clone,
                     .clone_container = _filterx_list_clone_container,
+                    .own_child = _filterx_list_own_child,
+                    .own_children = _filterx_list_own_children,
                     .get_subscript = _filterx_list_get_subscript,
                     .set_subscript = _filterx_list_set_subscript,
                     .is_key_set = _filterx_list_is_key_set,

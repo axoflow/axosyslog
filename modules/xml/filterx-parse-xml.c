@@ -450,7 +450,7 @@ filterx_parse_xml_replace_string_text(XmlElemContext *elem_context, const gchar 
 {
   FILTERX_STRING_DECLARE_ON_STACK(text_obj, text, text_len);
 
-  FilterXObject *parent_obj = filterx_ref_unwrap_rw(elem_context->parent_obj);
+  FilterXObject *parent_obj = filterx_ref_unwrap_rw_shallow(elem_context->parent_obj);
   if (filterx_object_is_type(parent_obj, &FILTERX_TYPE_NAME(mapping)))
     {
       FILTERX_STRING_DECLARE_ON_STACK(key, element_name, -1);

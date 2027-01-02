@@ -342,6 +342,417 @@ Test(filterx_cow, test_filterx_cow_frozen_value_keeps_its_fx_ref_cnt_and_is_copi
   cr_assert(eq(int, g_atomic_counter_get(fx_ref_cnt), fx_ref_cnt_before));
 }
 
+/*
+ * A container ("source") with a child, which has a child too ("deep").
+ */
+static const gchar *nested_containers[] =
+{
+  "{\"child\":{\"leaf\":\"0\",\"deep\":{\"leaf\":\"0\"}}}",
+  "[{\"leaf\":\"0\",\"deep\":{\"leaf\":\"0\"}}]",
+};
+
+static FilterXObject *
+_nested_container_new(gsize index)
+{
+  FilterXObject *source = filterx_object_from_json(nested_containers[index], -1, NULL);
+  cr_assert(not(zero(ptr, source)));
+  return source;
+}
+
+static FilterXObject *
+_child_key(FilterXObject *container)
+{
+  if (filterx_object_is_type_or_ref(container, &FILTERX_TYPE_NAME(dict)))
+    return _attr_string("child");
+  return filterx_integer_new(0);
+}
+
+static FilterXObject *
+_get_child(FilterXObject *container)
+{
+  FilterXObject *key = _child_key(container);
+  FilterXObject *child = filterx_object_get_subscript(container, key);
+  cr_assert(filterx_object_is_ref(child));
+  filterx_object_unref(key);
+  return child;
+}
+
+static void
+_set_leaf(FilterXObject *dict, const gchar *value)
+{
+  FilterXObject *new_value = _value_string(value);
+  cr_assert(filterx_object_setattr(dict, _attr_string("leaf"), &new_value));
+  filterx_object_unref(new_value);
+}
+
+static void
+_write_to_child(FilterXObject *container, const gchar *value)
+{
+  FilterXObject *child = _get_child(container);
+  _set_leaf(child, value);
+  filterx_object_unref(child);
+}
+
+static void
+_write_to_deep_child(FilterXObject *container, const gchar *value)
+{
+  FilterXObject *child = _get_child(container);
+  FilterXObject *deep = filterx_object_getattr(child, _attr_string("deep"));
+  filterx_object_unref(child);
+
+  cr_assert(filterx_object_is_ref(deep));
+  _set_leaf(deep, value);
+  filterx_object_unref(deep);
+}
+
+/* copy = source, and a write to the copy, which then has a dict or a list of its own */
+static FilterXObject *
+_copy_and_add_value(FilterXObject *source)
+{
+  FilterXObject *copy = filterx_object_copy(source);
+  FilterXObject *new_value = _value_string("new");
+
+  if (filterx_object_is_type_or_ref(copy, &FILTERX_TYPE_NAME(dict)))
+    cr_assert(filterx_object_setattr(copy, _attr_string("new"), &new_value));
+  else
+    cr_assert(filterx_object_set_subscript(copy, NULL, &new_value));
+  filterx_object_unref(new_value);
+
+  cr_assert(not(_unwrapped_values_equal(source, copy)));
+  return copy;
+}
+
+/* what the end of an evaluation does with the xrefs that are parents */
+static void
+_release_weak_refs(void)
+{
+  g_ptr_array_set_size(filterx_eval_get_context()->weak_refs, 0);
+}
+
+/* without a lookup of the children, which can change the stored xrefs */
+static void
+_assert_leaves(FilterXObject *container, const gchar *child_leaf, const gchar *deep_leaf)
+{
+  GString *json = scratch_buffers_alloc();
+  GString *expected = scratch_buffers_alloc();
+
+  cr_assert(filterx_object_to_json(container, json));
+  g_string_printf(expected, "{\"leaf\":\"%s\",\"deep\":{\"leaf\":\"%s\"}}", child_leaf, deep_leaf);
+  cr_assert(strstr(json->str, expected->str) != NULL, "%s is not in %s", expected->str, json->str);
+}
+
+Test(filterx_cow, test_filterx_cow_write_to_child_through_the_copy)
+{
+  for (gsize i = 0; i < G_N_ELEMENTS(nested_containers); i++)
+    {
+      FilterXObject *source = _nested_container_new(i);
+      FilterXObject *copy = _copy_and_add_value(source);
+
+      _write_to_child(copy, "copy");
+      _assert_leaves(source, "0", "0");
+      _assert_leaves(copy, "copy", "0");
+
+      _write_to_child(source, "source");
+      _assert_leaves(source, "source", "0");
+      _assert_leaves(copy, "copy", "0");
+
+      filterx_object_unref(copy);
+      filterx_object_unref(source);
+    }
+}
+
+Test(filterx_cow, test_filterx_cow_write_to_child_through_the_source)
+{
+  for (gsize i = 0; i < G_N_ELEMENTS(nested_containers); i++)
+    {
+      FilterXObject *source = _nested_container_new(i);
+      FilterXObject *copy = _copy_and_add_value(source);
+
+      _write_to_child(source, "source");
+      _assert_leaves(source, "source", "0");
+      _assert_leaves(copy, "0", "0");
+
+      filterx_object_unref(copy);
+      filterx_object_unref(source);
+    }
+}
+
+Test(filterx_cow, test_filterx_cow_write_to_child_through_the_copy_after_the_source_was_written)
+{
+  for (gsize i = 0; i < G_N_ELEMENTS(nested_containers); i++)
+    {
+      FilterXObject *source = _nested_container_new(i);
+      FilterXObject *copy = filterx_object_copy(source);
+
+      /* the source gets a new dict or list, so the copy is left with the one
+       * whose children have the source as their parent_container */
+      _write_to_child(source, "source");
+
+      filterx_object_set_dirty(source, FALSE);
+      filterx_object_set_dirty(copy, FALSE);
+      _write_to_child(copy, "copy");
+      cr_assert(filterx_object_is_dirty(copy));
+      cr_assert(not(filterx_object_is_dirty(source)));
+      _assert_leaves(source, "source", "0");
+      _assert_leaves(copy, "copy", "0");
+
+      _write_to_deep_child(copy, "copy");
+      _assert_leaves(source, "source", "0");
+      _assert_leaves(copy, "copy", "copy");
+
+      filterx_object_unref(copy);
+      filterx_object_unref(source);
+    }
+}
+
+Test(filterx_cow, test_filterx_cow_write_to_child_through_a_third_copy)
+{
+  for (gsize i = 0; i < G_N_ELEMENTS(nested_containers); i++)
+    {
+      FilterXObject *source = _nested_container_new(i);
+      FilterXObject *second = _copy_and_add_value(source);
+      FilterXObject *third = _copy_and_add_value(second);
+
+      _write_to_child(third, "third");
+      _assert_leaves(source, "0", "0");
+      _assert_leaves(second, "0", "0");
+      _assert_leaves(third, "third", "0");
+
+      _write_to_child(second, "second");
+      _write_to_child(source, "source");
+      _assert_leaves(source, "source", "0");
+      _assert_leaves(second, "second", "0");
+      _assert_leaves(third, "third", "0");
+
+      filterx_object_unref(third);
+      filterx_object_unref(second);
+      filterx_object_unref(source);
+    }
+}
+
+Test(filterx_cow, test_filterx_cow_write_to_child_that_is_shared_two_levels_deep)
+{
+  for (gsize i = 0; i < G_N_ELEMENTS(nested_containers); i++)
+    {
+      FilterXObject *source = _nested_container_new(i);
+      FilterXObject *copy = _copy_and_add_value(source);
+
+      _write_to_deep_child(copy, "copy");
+      _assert_leaves(source, "0", "0");
+      _assert_leaves(copy, "0", "copy");
+
+      _write_to_child(copy, "copy");
+      _write_to_deep_child(source, "source");
+      _assert_leaves(source, "0", "source");
+      _assert_leaves(copy, "copy", "copy");
+
+      filterx_object_unref(copy);
+      filterx_object_unref(source);
+    }
+}
+
+Test(filterx_cow, test_filterx_cow_write_to_child_after_the_source_is_freed)
+{
+  for (gsize i = 0; i < G_N_ELEMENTS(nested_containers); i++)
+    {
+      FilterXObject *source = _nested_container_new(i);
+      FilterXObject *copy = _copy_and_add_value(source);
+      _release_weak_refs();
+      filterx_object_unref(source);
+
+      _write_to_child(copy, "copy");
+      _write_to_deep_child(copy, "copy");
+      _assert_leaves(copy, "copy", "copy");
+
+      filterx_object_unref(copy);
+    }
+}
+
+Test(filterx_cow, test_filterx_cow_write_to_child_that_is_not_weak_referenced_any_more)
+{
+  for (gsize i = 0; i < G_N_ELEMENTS(nested_containers); i++)
+    {
+      FilterXObject *source = _nested_container_new(i);
+      FilterXObject *copy = _copy_and_add_value(source);
+      _release_weak_refs();
+
+      _write_to_child(copy, "copy");
+      _assert_leaves(source, "0", "0");
+      _assert_leaves(copy, "copy", "0");
+
+      filterx_object_unref(copy);
+      filterx_object_unref(source);
+    }
+}
+
+Test(filterx_cow, test_filterx_cow_write_to_child_after_the_copy_is_freed)
+{
+  for (gsize i = 0; i < G_N_ELEMENTS(nested_containers); i++)
+    {
+      FilterXObject *source = _nested_container_new(i);
+      FilterXObject *child = _get_child(source);
+      FilterXObject *child_value = filterx_ref_unwrap_ro(child);
+      filterx_object_unref(child);
+
+      FilterXObject *copy = _copy_and_add_value(source);
+      filterx_object_unref(copy);
+
+      filterx_object_set_dirty(source, FALSE);
+      child = _get_child(source);
+      _set_leaf(child, "source");
+      _assert_leaves(source, "source", "0");
+      cr_assert(filterx_object_is_dirty(source));
+
+      /* nothing shares the child any more, so the write does not copy it */
+      cr_assert(eq(ptr, filterx_ref_unwrap_ro(child), child_value));
+
+      filterx_object_unref(child);
+      filterx_object_unref(source);
+    }
+}
+
+Test(filterx_cow, test_filterx_cow_write_to_child_that_the_other_container_has_dropped)
+{
+  for (gsize i = 0; i < G_N_ELEMENTS(nested_containers); i++)
+    {
+      FilterXObject *source = _nested_container_new(i);
+      FilterXObject *copy = _copy_and_add_value(source);
+      FilterXObject *other_copy = _copy_and_add_value(source);
+      FilterXObject *key = _child_key(source);
+
+      cr_assert(filterx_object_unset_key(source, key));
+      _write_to_child(copy, "copy");
+      _assert_leaves(copy, "copy", "0");
+      _assert_leaves(other_copy, "0", "0");
+
+      FilterXObject *new_value = _value_string("replaced");
+      cr_assert(filterx_object_set_subscript(copy, key, &new_value));
+      filterx_object_unref(new_value);
+      _write_to_child(other_copy, "other");
+      _assert_leaves(other_copy, "other", "0");
+
+      filterx_object_unref(key);
+      filterx_object_unref(other_copy);
+      filterx_object_unref(copy);
+      filterx_object_unref(source);
+    }
+}
+
+Test(filterx_cow, test_filterx_cow_writes_through_two_reads_of_the_same_child)
+{
+  for (gsize i = 0; i < G_N_ELEMENTS(nested_containers); i++)
+    {
+      FilterXObject *source = _nested_container_new(i);
+      FilterXObject *copy = _copy_and_add_value(source);
+
+      FilterXObject *first = _get_child(copy);
+      FilterXObject *second = _get_child(copy);
+      _set_leaf(second, "second");
+      _assert_leaves(copy, "second", "0");
+      _set_leaf(first, "first");
+      _assert_leaves(copy, "first", "0");
+      _assert_leaves(source, "0", "0");
+
+      filterx_object_unref(second);
+      filterx_object_unref(first);
+      filterx_object_unref(copy);
+      filterx_object_unref(source);
+    }
+}
+
+Test(filterx_cow, test_filterx_cow_own_child_xref_of_a_heap_container_is_on_the_heap)
+{
+  FilterXAllocator arena = { 0 };
+  filterx_allocator_init_ext(&arena, FILTERX_ALLOCATOR_ID_PRIVATE, 1024);
+
+  for (gsize i = 0; i < G_N_ELEMENTS(nested_containers); i++)
+    {
+      FilterXObject *source = _nested_container_new(i);
+      FilterXObject *copy = _copy_and_add_value(source);
+      FilterXObject *key = _child_key(copy);
+
+      FilterXAllocatorState allocator_state;
+      filterx_eval_switch_allocator(&arena, &allocator_state);
+      FilterXObject *child = filterx_object_get_subscript(copy, key);
+      filterx_eval_restore_allocator(&allocator_state);
+      cr_assert(filterx_object_is_ref(child));
+      cr_assert(not(filterx_object_is_allocator_resident(child)));
+
+      filterx_object_unref(child);
+      filterx_object_unref(key);
+      filterx_object_unref(copy);
+      filterx_object_unref(source);
+    }
+
+  filterx_allocator_clear(&arena);
+}
+
+Test(filterx_cow, test_filterx_cow_write_to_child_of_the_bare_container)
+{
+  for (gsize i = 0; i < G_N_ELEMENTS(nested_containers); i++)
+    {
+      FilterXObject *source = _nested_container_new(i);
+      FilterXObject *copy = _copy_and_add_value(source);
+
+      /* the way of a function that walks a container and changes its children */
+      _write_to_child(filterx_ref_unwrap_rw(copy), "copy");
+      _assert_leaves(source, "0", "0");
+      _assert_leaves(copy, "copy", "0");
+
+      filterx_object_unref(copy);
+      filterx_object_unref(source);
+    }
+}
+
+Test(filterx_cow, test_filterx_cow_write_to_child_of_a_copied_literal)
+{
+  for (gsize i = 0; i < G_N_ELEMENTS(nested_containers); i++)
+    {
+      FilterXObject *literal = _nested_container_new(i);
+      filterx_config_freeze_object(configuration, &literal);
+
+      FilterXObject *first = _copy_and_add_value(literal);
+      FilterXObject *second = _copy_and_add_value(literal);
+
+      _write_to_child(first, "first");
+      _write_to_deep_child(second, "second");
+      _assert_leaves(literal, "0", "0");
+      _assert_leaves(first, "first", "0");
+      _assert_leaves(second, "0", "second");
+
+      filterx_object_unref(first);
+      filterx_object_unref(second);
+      _release_weak_refs();
+      _assert_leaves(literal, "0", "0");
+    }
+}
+
+Test(filterx_cow, test_filterx_cow_write_to_child_that_was_moved_out_of_the_copy)
+{
+  FilterXObject *source = _nested_container_new(0);
+  FilterXObject *copy = _copy_and_add_value(source);
+
+  FilterXObject *moved = filterx_object_move_key(copy, _attr_string("child"));
+  cr_assert(not(filterx_object_is_key_set(copy, _attr_string("child"))));
+
+  _set_leaf(moved, "moved");
+  _assert_leaves(source, "0", "0");
+
+  FilterXObject *other = filterx_dict_new();
+  cr_assert(filterx_object_setattr(other, _attr_string("child"), &moved));
+  filterx_object_unref(moved);
+  _assert_leaves(other, "moved", "0");
+
+  _write_to_child(other, "other");
+  _write_to_child(source, "source");
+  _assert_leaves(other, "other", "0");
+  _assert_leaves(source, "source", "0");
+
+  filterx_object_unref(other);
+  filterx_object_unref(copy);
+  filterx_object_unref(source);
+}
+
 static void
 _set_string_attr(FilterXObject *dict, const gchar *attr, const gchar *value)
 {

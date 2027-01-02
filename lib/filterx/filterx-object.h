@@ -49,6 +49,11 @@ struct _FilterXType
   FilterXObject *(*clone)(FilterXObject *self);
   FilterXObject *(*clone_container)(FilterXObject *self, FilterXObject *container, FilterXObject *child_of_interest,
                                     gboolean dup);
+  /* for containers that keep the child xrefs of their source when cloned,
+   * see "Shared child xrefs" in filterx-ref.c: replace the shared xref of
+   * one child (and return a new reference to it), or of all children */
+  FilterXObject *(*own_child)(FilterXObject *self, FilterXObject *container, FilterXObject *key);
+  void (*own_children)(FilterXObject *self, FilterXObject *container);
   gboolean (*truthy)(FilterXObject *self);
 
   /* attribute access */
@@ -189,7 +194,9 @@ struct _FilterXObject
   /* NOTE:
    *
    *     weak_referenced   -- marks that this object is referenced via a at
-   *                          least one weakref already.
+   *                          least one weakref already, and, unless it is
+   *                          preserved, a weak_refs array holds one of the
+   *                          references in ref_cnt
    *
    *     is_dirty          -- marks that the object was changed (mutable objects only)
    *

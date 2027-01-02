@@ -388,11 +388,20 @@ exit:
   return result;
 }
 
+void
+filterx_eval_release_weak_ref(FilterXObject *object)
+{
+  /* other threads can use a frozen object already */
+  if (!filterx_object_is_preserved(object))
+    object->weak_referenced = FALSE;
+  filterx_object_unref(object);
+}
+
 static GPtrArray *
 _thread_weak_refs(void)
 {
   if (!eval_weak_refs)
-    eval_weak_refs = g_ptr_array_new_full(32, (GDestroyNotify) filterx_object_unref);
+    eval_weak_refs = g_ptr_array_new_full(32, (GDestroyNotify) filterx_eval_release_weak_ref);
   return eval_weak_refs;
 }
 
@@ -644,7 +653,7 @@ filterx_eval_context_dup(FilterXEvalContext *context, FilterXEnvironment *config
   FilterXEvalContext *new_context = g_new0(FilterXEvalContext, 1);
 
   /* standalone context: not linked to where it was taken from */
-  new_context->weak_refs = g_ptr_array_new_full(32, (GDestroyNotify) filterx_object_unref);
+  new_context->weak_refs = g_ptr_array_new_full(32, (GDestroyNotify) filterx_eval_release_weak_ref);
   new_context->kept_envs = g_ptr_array_new_with_free_func((GDestroyNotify) filterx_env_unref);
   new_context->previous_context = NULL;
 
