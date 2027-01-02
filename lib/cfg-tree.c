@@ -1347,6 +1347,31 @@ error:
   return FALSE;
 }
 
+/* the head is the multiplexer of the conditional, with the false branch in it */
+static gboolean
+cfg_tree_compile_conditional_false_branch(CfgTree *self,
+                                          LogExprNode *node,
+                                          LogPipe **outer_pipe_head, LogPipe **outer_pipe_tail)
+{
+  LogExprNode *false_branch = log_expr_node_conditional_get_false_branch(node);
+
+  LogPipe *false_pipe_head, *false_pipe_tail;
+  if (!cfg_tree_compile_node(self, false_branch, &false_pipe_head, &false_pipe_tail))
+    return FALSE;
+
+  LogMultiplexer *fork_mpx = cfg_tree_new_mpx(self, node, "mpx(conditional)");
+
+  LogPipe *join_pipe = cfg_tree_new_pipe(self, node, "conditional-end");
+  join_pipe->flags |= PIF_JUNCTION_END;
+
+  log_multiplexer_add_next_hop(fork_mpx, false_pipe_head);
+  log_pipe_append(false_pipe_tail, join_pipe);
+
+  *outer_pipe_head = &fork_mpx->super;
+  *outer_pipe_tail = join_pipe;
+  return TRUE;
+}
+
 /**
  * cfg_tree_compile_conditional():
  **/
@@ -1357,13 +1382,12 @@ cfg_tree_compile_conditional(CfgTree *self,
 {
   LogPipe *join_pipe = NULL;    /* the pipe where parallel branches are joined in a junction */
   LogPipe *midpoint_pipe = NULL;
-  LogMultiplexer *fork_mpx = NULL;
+  LogPipe *fork_pipe = NULL;
 
   /* LC_XXX flags are currently only implemented for sequences, ensure that the grammar enforces this. */
   g_assert(node->flags == 0);
 
   LogExprNode *true_branch = node->children;
-  LogExprNode *false_branch = node->children->next;
   LogExprNode *filter_expr = node->children->next->next;
 
 
@@ -1371,18 +1395,8 @@ cfg_tree_compile_conditional(CfgTree *self,
   if (!cfg_tree_compile_node(self, true_branch, &true_pipe_head, &true_pipe_tail))
     goto error;
 
-  LogPipe *false_pipe_head, *false_pipe_tail;
-  if (!cfg_tree_compile_node(self, false_branch, &false_pipe_head, &false_pipe_tail))
+  if (!cfg_tree_compile_conditional_false_branch(self, node, &fork_pipe, &join_pipe))
     goto error;
-
-
-  fork_mpx = cfg_tree_new_mpx(self, node, "mpx(conditional)");
-
-  join_pipe = cfg_tree_new_pipe(self, node, "conditional-end");
-  join_pipe->flags |= PIF_JUNCTION_END;
-
-  log_multiplexer_add_next_hop(fork_mpx, false_pipe_head);
-  log_pipe_append(false_pipe_tail, join_pipe);
 
   if (filter_expr)
     {
@@ -1400,11 +1414,11 @@ cfg_tree_compile_conditional(CfgTree *self,
     }
 
 
-  log_multiplexer_prepend_next_hop(fork_mpx, true_pipe_head);
+  log_multiplexer_prepend_next_hop((LogMultiplexer *) fork_pipe, true_pipe_head);
   log_pipe_append(true_pipe_tail, join_pipe);
 
   if (outer_pipe_head)
-    *outer_pipe_head = &fork_mpx->super;
+    *outer_pipe_head = fork_pipe;
   if (outer_pipe_tail)
     *outer_pipe_tail = join_pipe;
 
