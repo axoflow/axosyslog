@@ -28,6 +28,7 @@
 #include "cfg-tree.h"
 #include "apphook.h"
 #include "logmsg/logmsg.h"
+#include "logmpx.h"
 #include "logpipe.h"
 
 /*
@@ -406,6 +407,18 @@ Test(cfg_tree, test_init_order_in_an_elif_chain)
   _start_elif_chain(&tree, &param);
 
   cr_assert(eq(str, init_order->str, "b1 b2 b3 else c3 c2 c1 after"));
+
+  _stop_elif_chain(&tree);
+}
+
+Test(cfg_tree, test_branches_of_an_elif_chain_are_in_one_multiplexer)
+{
+  ElifChainParameter param = { .compound = TRUE };
+  CfgTree tree;
+  LogPipe *start = _start_elif_chain(&tree, &param);
+  LogMultiplexer *mpx = (LogMultiplexer *) start->pipe_next;
+
+  cr_assert(eq(uint, mpx->next_hops->len, 4));
 
   _stop_elif_chain(&tree);
 }

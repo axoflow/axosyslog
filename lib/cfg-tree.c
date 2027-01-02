@@ -972,9 +972,8 @@ _is_junction_or_conditional(LogExprNode *node)
 
 /* mark the multiplexer whose next_hops are the alternatives of
  * flags(destination-failover): that of a junction or conditional of the
- * flagged log statement.  An elif chain is a nested conditional in the else
- * branch, which continues the same set of alternatives, so its multiplexer
- * is marked as well. */
+ * flagged log statement.  An elif continues the same set of alternatives, so
+ * if it has a multiplexer of its own, that is marked as well. */
 static void
 cfg_tree_mark_destination_failover_mpx(LogExprNode *node, LogPipe *pipe)
 {
@@ -985,7 +984,8 @@ cfg_tree_mark_destination_failover_mpx(LogExprNode *node, LogPipe *pipe)
 
   if (node->layout == ENL_CONDITIONAL)
     {
-      LogExprNode *elif = log_expr_node_conditional_get_elif(node);
+      /* the multiplexer is associated with the last conditional that has its branches in it */
+      LogExprNode *elif = log_expr_node_conditional_get_elif(pipe->expr_node);
       LogMultiplexer *mpx = (LogMultiplexer *) pipe;
 
       if (elif)
@@ -1389,14 +1389,28 @@ cfg_tree_compile_conditional(CfgTree *self,
 
   LogExprNode *true_branch = node->children;
   LogExprNode *filter_expr = node->children->next->next;
-
+  LogExprNode *elif = log_expr_node_conditional_get_elif(node);
 
   LogPipe *true_pipe_head, *true_pipe_tail;
   if (!cfg_tree_compile_node(self, true_branch, &true_pipe_head, &true_pipe_tail))
     goto error;
 
-  if (!cfg_tree_compile_conditional_false_branch(self, node, &fork_pipe, &join_pipe))
-    goto error;
+  /* The elif has the next alternatives of the same decision, so our true
+   * branch joins its multiplexer.
+   *
+   * A fallback branch does not: it is tried if the rest of the chain did not
+   * deliver the message, even if the message was dropped after the condition
+   * of a later branch matched, so the rest has to be a single alternative. */
+  if (elif && !(true_branch->flags & LC_FALLBACK))
+    {
+      if (!cfg_tree_compile_node(self, elif, &fork_pipe, &join_pipe))
+        goto error;
+    }
+  else
+    {
+      if (!cfg_tree_compile_conditional_false_branch(self, node, &fork_pipe, &join_pipe))
+        goto error;
+    }
 
   if (filter_expr)
     {
