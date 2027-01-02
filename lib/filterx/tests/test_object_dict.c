@@ -363,6 +363,69 @@ Test(filterx_dict, move_key_on_empty_dict_returns_null)
 }
 
 static void
+_assert_hinted_read(FilterXObject *dict, FilterXObject *attr, gint orig_hint,
+                    const gchar *expected_value, gint expected_hint)
+{
+  GAtomicCounter hint = { orig_hint };
+  FilterXObject *value = filterx_object_getattr_hinted(dict, attr, &hint);
+
+  cr_assert(not(zero(ptr, value)));
+  cr_assert(eq(str, filterx_string_get_value_as_cstr(value), expected_value));
+  cr_assert(eq(int, g_atomic_counter_get(&hint), expected_hint));
+  filterx_object_unref(value);
+}
+
+static void
+_assert_hinted_read_finds_nothing(FilterXObject *dict, FilterXObject *attr, gint orig_hint)
+{
+  GAtomicCounter hint = { orig_hint };
+
+  cr_assert(zero(ptr, filterx_object_getattr_hinted(dict, attr, &hint)));
+  cr_assert(eq(int, g_atomic_counter_get(&hint), orig_hint));
+}
+
+Test(filterx_dict, hinted_read_finds_the_key_with_any_hint)
+{
+  FilterXObject *dict = filterx_object_from_json("{\"a\": \"A\", \"b\": \"B\", \"c\": \"C\"}", -1, NULL);
+  FilterXObject *b = filterx_string_new("b", -1);
+  const gint hints[] = { 0, 1, 2, 3, G_MAXINT32, -1, G_MININT32 };
+
+  for (gsize i = 0; i < G_N_ELEMENTS(hints); i++)
+    _assert_hinted_read(dict, b, hints[i], "B", 1);
+
+  filterx_object_unref(b);
+  filterx_object_unref(dict);
+}
+
+Test(filterx_dict, hinted_read_of_a_key_that_was_unset)
+{
+  FilterXObject *dict = filterx_object_from_json("{\"a\": \"A\", \"b\": \"B\"}", -1, NULL);
+  FilterXObject *b = filterx_string_new("b", -1);
+
+  cr_assert(filterx_object_unset_key(dict, b));
+  _assert_hinted_read_finds_nothing(dict, b, 1);
+
+  FilterXObject *new_value = filterx_string_new("new B", -1);
+  cr_assert(filterx_object_set_subscript(dict, b, &new_value));
+  filterx_object_unref(new_value);
+  _assert_hinted_read(dict, b, 1, "new B", 2);
+
+  filterx_object_unref(b);
+  filterx_object_unref(dict);
+}
+
+Test(filterx_dict, hinted_read_of_an_empty_dict_finds_nothing)
+{
+  FilterXObject *dict = filterx_dict_new();
+  FilterXObject *a = filterx_string_new("a", -1);
+
+  _assert_hinted_read_finds_nothing(dict, a, 0);
+
+  filterx_object_unref(a);
+  filterx_object_unref(dict);
+}
+
+static void
 setup(void)
 {
   app_startup();
