@@ -365,7 +365,7 @@ filterx_expr_init_instance(FilterXExpr *self, const gchar *type, FilterXEffect e
 FilterXExpr *
 filterx_expr_new(void)
 {
-  FilterXExpr *self = g_new0(FilterXExpr, 1);
+  FilterXExpr *self = filterx_expr_alloc(FilterXExpr);
   filterx_expr_init_instance(self, "expr", FXE_READ);
   return self;
 }
