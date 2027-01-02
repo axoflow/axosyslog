@@ -511,6 +511,14 @@ _filterx_ref_getattr(FilterXObject *s, FilterXObject *attr)
 }
 
 static FilterXObject *
+_filterx_ref_getattr_hinted(FilterXObject *s, FilterXObject *attr, GAtomicCounter *hint)
+{
+  FilterXRef *self = (FilterXRef *) s;
+  FilterXObject *result = filterx_object_getattr_hinted(self->value, attr, hint);
+  return _filterx_ref_replace_shared_xref_with_a_shadow(result, s);
+}
+
+static FilterXObject *
 _filterx_ref_get_subscript(FilterXObject *s, FilterXObject *key)
 {
   FilterXRef *self = (FilterXRef *) s;
@@ -653,6 +661,7 @@ FILTERX_DEFINE_TYPE(ref, FILTERX_TYPE_NAME(object),
                     .format_json = _filterx_ref_format_json_append,
                     .truthy = _filterx_ref_truthy,
                     .getattr = _filterx_ref_getattr,
+                    .getattr_hinted = _filterx_ref_getattr_hinted,
                     .setattr = _filterx_ref_setattr,
                     .get_subscript = _filterx_ref_get_subscript,
                     .set_subscript = _filterx_ref_set_subscript,

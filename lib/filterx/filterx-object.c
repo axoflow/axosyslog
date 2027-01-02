@@ -76,6 +76,7 @@ _filterx_type_init_methods(FilterXType *type)
   INIT_TYPE_METHOD(type, clone);
   INIT_TYPE_METHOD(type, truthy);
   INIT_TYPE_METHOD(type, getattr);
+  INIT_TYPE_METHOD(type, getattr_hinted);
   INIT_TYPE_METHOD(type, setattr);
   INIT_TYPE_METHOD(type, get_subscript);
   INIT_TYPE_METHOD(type, set_subscript);
