@@ -350,6 +350,30 @@ def test_shared_child_dict_gets_unshared_at_the_first_setattr_on_clone(config, s
 ]""")
 
 
+def test_shared_child_dict_of_clone_can_be_changed_after_the_original_has_changed(config, syslog_ng):
+    (file_true, file_false, _) = create_config(
+        config, [
+            """
+                runtime_value = 'barvalue';
+                d = {
+                    'child': {
+                        'child_bar': runtime_value,
+                    },
+                };
+                d2 = d;
+                d.foo = 'foovalue';
+                d2.child.child_bar = 'bar-changed';
+                $MSG = [d, d2];
+            """,
+        ],
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert file_true.read_log() == """[{"child":{"child_bar":"barvalue"},"foo":"foovalue"},{"child":{"child_bar":"bar-changed"}}]"""
+
+
 def test_recursive_setattring_of_the_same_dict_is_storing_the_old_version(config, syslog_ng):
     (file_true, file_false, _) = create_config(
         config, [
@@ -781,6 +805,26 @@ def test_list_writes_after_a_copy_is_flattened_land_in_the_original(config, sysl
     assert file_true.get_stats()["processed"] == 1
     assert "processed" not in file_false.get_stats()
     assert file_true.read_log() == """[{"child":{"list":["changed"]}},{"child.list":["orig"]}]"""
+
+
+def test_flattened_list_writes_land_in_the_dict(config, syslog_ng):
+    (file_true, file_false, _) = create_config(
+        config, [
+            """
+                runtime_value = 'orig';
+                d = {'child': {'list': [runtime_value]}};
+                d2 = d;
+                flatten(d2);
+                d2['child.list'][0] = 'changed';
+                $MSG = [d, d2];
+            """,
+        ],
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert file_true.read_log() == """[{"child":{"list":["orig"]}},{"child.list":["changed"]}]"""
 
 
 def test_set_timestamp_and_set_pri_do_not_leak_into_sibling_paths(config, syslog_ng):

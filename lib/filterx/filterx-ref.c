@@ -225,8 +225,12 @@
  * copy-on-write mechanism.
  *
  * An xref is considered shared, iff:
- *  - its parent_container is pointing outside of the current hierarchy, OR
- *  - the parent container is shared (e.g. `fx_ref_cnt` > 1),
+ *  - the container that holds it is shared (e.g. `fx_ref_cnt` > 1)
+ *
+ * An xref that is not shared can still have a parent_container outside of
+ * the current hierarchy.  This is the case if its container was shared
+ * earlier, and the parent got a clone of the container since.  Lookups
+ * correct the parent_container of such an xref.
  *
  * Any expr that evaluates to an object in a hierarchical structure (e.g.
  * getattr or get_subscript) must check for shared xrefs and actively
@@ -468,8 +472,8 @@ _filterx_ref_truthy(FilterXObject *s)
  * Sometimes we are looking up values from a dict still shared between
  * multiple, independent copy-on-write hierarchies (see xref sharing in the
  * long comment at the top).  In these cases, the xref we retrieve as a
- * result of the lookup points outside of our current structure or its
- * parent itself is shared.
+ * result of the lookup is shared too, and its parent_container can point
+ * outside of our current structure.
  *
  * In these cases, we need a new ref instance, which has the proper
  * parent_container value, while still continuing to share the dict (e.g.
@@ -492,9 +496,12 @@ _filterx_ref_replace_shared_xref_with_a_shadow(FilterXObject *s, FilterXObject *
   FilterXRef *self = (FilterXRef *) s;
   FilterXRef *container = (FilterXRef *) c;
 
-  if (filterx_weakref_is_set_to(&self->parent_container, &container->super) &&
-      !_fx_ref_cnt_is_shared(container->value))
-    return s;
+  if (!_fx_ref_cnt_is_shared(container->value))
+    {
+      if (!filterx_weakref_is_set_to(&self->parent_container, c))
+        filterx_ref_set_parent_container(s, c);
+      return s;
+    }
 
   FilterXObject *result = filterx_ref_create_shadow(&self->super);
   filterx_object_unref(&self->super);
