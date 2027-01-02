@@ -543,6 +543,26 @@ def test_list_child_writes_cause_clone(config, syslog_ng):
     assert file_true.read_log() == """[1,2,3,[4,5,6]]--[1,2,3,[4,5,6,10]]"""
 
 
+def test_list_child_writes_after_a_change_of_the_list_cause_clone(config, syslog_ng):
+    (file_true, file_false, _) = create_config(
+        config, [
+            """
+                runtime_value = 'orig';
+                l = [{'child': runtime_value}, {'child': runtime_value}];
+                l2 = l;
+                l[] = 'added';
+                l[-2].child = 'changed';
+                $MSG = [l, l2];
+            """,
+        ],
+    )
+    syslog_ng.start(config)
+
+    assert file_true.get_stats()["processed"] == 1
+    assert "processed" not in file_false.get_stats()
+    assert file_true.read_log() == """[[{"child":"orig"},{"child":"changed"},"added"],[{"child":"orig"},{"child":"orig"}]]"""
+
+
 def test_list_child_of_child_writes_cause_clone(config, syslog_ng):
     (file_true, file_false, _) = create_config(
         config, [
