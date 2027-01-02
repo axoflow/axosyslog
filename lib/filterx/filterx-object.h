@@ -189,7 +189,9 @@ struct _FilterXObject
   /* NOTE:
    *
    *     weak_referenced   -- marks that this object is referenced via a at
-   *                          least one weakref already.
+   *                          least one weakref already, and, unless it is
+   *                          preserved, a weak_refs array holds one of the
+   *                          references in ref_cnt
    *
    *     is_dirty          -- marks that the object was changed (mutable objects only)
    *

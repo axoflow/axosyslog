@@ -269,6 +269,9 @@ filterx_eval_store_weak_ref(FilterXObject *object)
     }
 }
 
+/* the destroy notify of the weak_refs arrays */
+void filterx_eval_release_weak_ref(FilterXObject *object);
+
 #define FILTERX_EVAL_BEGIN_CONTEXT(eval_context, previous_context, msg, scope_var_layout) \
   do { \
     FilterXEvalContext *_prev_ctx = (FilterXEvalContext *)(previous_context); \
