@@ -452,7 +452,7 @@ _literal_dict_eval_early(FilterXLiteralContainer *self)
   gsize len = filterx_pointer_list_get_length(&self->elements);
   FilterXObject *dict_ref = filterx_dict_sized_new(len);
 
-  FilterXObject *dict = filterx_ref_unwrap_rw(dict_ref);
+  FilterXObject *dict = filterx_ref_unwrap_rw_shallow(dict_ref);
 
   for (gsize i = 0; i < len; i++)
     {
@@ -487,7 +487,7 @@ _literal_dict_eval(FilterXExpr *s)
     }
   else
     dict_ref = filterx_dict_new();
-  FilterXObject *dict = filterx_ref_unwrap_rw(dict_ref);
+  FilterXObject *dict = filterx_ref_unwrap_rw_shallow(dict_ref);
 
   gsize len = filterx_pointer_list_get_length(pl);
   for (gsize i = 0; i < len; i++)

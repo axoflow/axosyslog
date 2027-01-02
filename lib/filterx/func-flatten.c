@@ -220,7 +220,7 @@ _eval_fx_flatten(FilterXExpr *s)
 
   gboolean result = FALSE;
 
-  FilterXObject *dict = filterx_ref_unwrap_rw(obj);
+  FilterXObject *dict = filterx_ref_unwrap_rw_shallow(obj);
   if (!filterx_object_is_type(dict, &FILTERX_TYPE_NAME(mapping)))
     {
       filterx_eval_push_error_info_printf("Failed to flatten object",
