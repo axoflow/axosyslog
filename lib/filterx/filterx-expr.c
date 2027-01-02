@@ -210,6 +210,13 @@ _deinit_child_exprs(FilterXExpr *parent, FilterXExpr **child, gpointer user_data
   return TRUE;
 }
 
+static FilterXObject *
+_count_and_eval(FilterXExpr *self)
+{
+  stats_counter_inc(self->eval_count);
+  return self->original_eval(self);
+}
+
 gboolean
 filterx_expr_init(FilterXExpr *self, GlobalConfig *cfg)
 {
@@ -223,6 +230,10 @@ filterx_expr_init(FilterXExpr *self, GlobalConfig *cfg)
   /* init @self */
   if (!self->init(self, cfg))
     goto failure;
+
+  self->original_eval = self->eval;
+  if (self->eval_count)
+    self->eval = _count_and_eval;
 
   self->inited = TRUE;
   return TRUE;
@@ -241,6 +252,8 @@ filterx_expr_deinit(FilterXExpr *self, GlobalConfig *cfg)
 {
   if (!self || !self->inited)
     return;
+
+  self->eval = self->original_eval;
 
   if (self->deinit)
     self->deinit(self, cfg);
