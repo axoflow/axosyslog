@@ -302,6 +302,16 @@ filterx_eval_context_allocations_are_shared(FilterXEvalContext *context)
   return context->allocations_shared;
 }
 
+static inline gboolean
+filterx_eval_alloc_size_supported(gsize alloc_size)
+{
+  FilterXEvalContext *context = filterx_eval_get_context();
+
+  if (!context || !context->allocator)
+    return TRUE;
+  return filterx_allocator_alloc_size_supported(context->allocator, alloc_size);
+}
+
 static inline FilterXObject *
 filterx_eval_malloc_object(gsize object_size, gsize alloc_size)
 {

@@ -189,6 +189,17 @@ _dict_set(FilterXObject *dict, const gchar *key, FilterXObject *value)
 }
 
 static void
+_dict_set_integers(FilterXObject *dict, gint count)
+{
+  for (gint i = 0; i < count; i++)
+    {
+      gchar key[16];
+      g_snprintf(key, sizeof(key), "key%d", i);
+      _dict_set(dict, key, filterx_integer_new(i));
+    }
+}
+
+static void
 _list_append(FilterXObject *list, FilterXObject *value)
 {
   cr_assert(filterx_sequence_append(list, &value));
@@ -1329,6 +1340,64 @@ Test(filterx_retain, snapshot_syncs_an_in_place_mutation_of_an_earlier_block)
   filterx_scope_free(earlier_scope);
   filterx_scope_variable_layout_free(layout);
   filterx_scope_variable_layout_free(earlier_layout);
+}
+
+Test(filterx_retain, copy_of_a_large_dict_is_in_the_allocator_like_its_children)
+{
+  _enable_allocator();
+
+  FilterXObject *dict = filterx_dict_new();
+  _dict_set_integers(dict, 256);
+
+  FilterXObject *copy = filterx_object_copy(dict);
+  _dict_set(copy, "new", filterx_string_new("value", -1));
+  cr_assert_eq(filterx_ref_unwrap_ro(copy)->allocator_id, TEST_ALLOCATOR_ID);
+
+  filterx_object_unref(copy);
+  filterx_object_unref(dict);
+  _release_allocator_memory();
+}
+
+Test(filterx_retain, copy_of_a_dict_outgrows_its_table_in_the_allocator)
+{
+  _enable_allocator();
+
+  FilterXObject *dict = filterx_object_from_json("{\"a\":\"a\",\"c\":{\"ca\":\"ca\"}}", -1, NULL);
+  FilterXObject *copy = filterx_object_copy(dict);
+  _dict_set_integers(copy, 64);
+  cr_assert_eq(filterx_ref_unwrap_ro(copy)->allocator_id, TEST_ALLOCATOR_ID);
+
+  guint64 len;
+  cr_assert(filterx_object_len(copy, &len));
+  cr_assert_eq(len, 66);
+  FilterXObject *c = filterx_object_getattr_string(copy, "c");
+  assert_object_json_equals(c, "{\"ca\":\"ca\"}");
+  assert_object_json_equals(dict, "{\"a\":\"a\",\"c\":{\"ca\":\"ca\"}}");
+
+  filterx_object_unref(c);
+  filterx_object_unref(copy);
+  filterx_object_unref(dict);
+  _release_allocator_memory();
+}
+
+Test(filterx_retain, copy_of_a_dict_in_the_allocator_has_no_deleted_keys)
+{
+  _enable_allocator();
+
+  FilterXObject *dict = filterx_object_from_json("{\"a\":1,\"b\":2,\"c\":3}", -1, NULL);
+  FILTERX_STRING_DECLARE_ON_STACK(key, "b", -1);
+  cr_assert(filterx_object_unset_key(dict, key));
+  FILTERX_STRING_CLEAR_FROM_STACK(key);
+
+  FilterXObject *copy = filterx_object_copy(dict);
+  _dict_set(copy, "d", filterx_integer_new(4));
+  cr_assert_eq(filterx_ref_unwrap_ro(copy)->allocator_id, TEST_ALLOCATOR_ID);
+  assert_object_json_equals(copy, "{\"a\":1,\"c\":3,\"d\":4}");
+  assert_object_json_equals(dict, "{\"a\":1,\"c\":3}");
+
+  filterx_object_unref(copy);
+  filterx_object_unref(dict);
+  _release_allocator_memory();
 }
 
 static void
