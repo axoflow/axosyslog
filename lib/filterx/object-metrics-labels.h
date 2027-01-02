@@ -33,5 +33,6 @@ FilterXObject *filterx_object_metrics_labels_new(guint reserved_size);
 StatsClusterLabel *filterx_object_metrics_labels_get_value_ref(FilterXObject *s, gsize *len);
 FilterXObject *filterx_simple_function_metrics_labels(FilterXExpr *s, FilterXObject *args[], gsize args_len);
 FilterXObject *filterx_simple_function_dedup_metrics_labels(FilterXExpr *s, FilterXObject *args[], gsize args_len);
+FilterXExpr *filterx_function_dedup_metrics_labels_new(FilterXFunctionArgs *args, GError **error);
 
 #endif
