@@ -30,6 +30,7 @@ typedef struct _FilterXGetAttr
   FilterXExpr super;
   FilterXExpr *operand;
   FilterXObject *attr;
+  GAtomicCounter attr_hint;
 } FilterXGetAttr;
 
 static FilterXObject *
@@ -40,7 +41,7 @@ _do_getattr(FilterXObject *variable, FilterXObject *attr, FilterXExpr *expr)
       return NULL;
     }
 
-  FilterXObject *result = filterx_object_getattr(variable, attr);
+  FilterXObject *result = filterx_object_getattr_hinted(variable, attr, &((FilterXGetAttr *) expr)->attr_hint);
   if (!result)
     filterx_eval_push_error_static_info("Failed to get-attribute from object", "Failed to evaluate key");
 
